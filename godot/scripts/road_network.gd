@@ -9,11 +9,12 @@ enum RoadType {
 }
 
 # Vertical alignment of a segment: at grade, viaduct (고가) or bored tunnel (터널)
-enum Elev { TUNNEL = -1, GROUND = 0, ELEVATED = 1 }
+# GRADE: constant-grade alignment through rough terrain (regional highways) — bridges over valleys, tunnels through ridges
+enum Elev { TUNNEL = -1, GROUND = 0, ELEVATED = 1, GRADE = 2 }
 const ELEV_HEIGHT: float = 9.5
-const ELEV_COST_MUL := {-1: 5.0, 0: 1.0, 1: 2.6}
-const ELEV_UPKEEP_MUL := {-1: 2.6, 0: 1.0, 1: 1.8}
-const ELEV_NAMES := {-1: "터널", 0: "지상", 1: "고가"}
+const ELEV_COST_MUL := {-1: 5.0, 0: 1.0, 1: 2.6, 2: 3.5}
+const ELEV_UPKEEP_MUL := {-1: 2.6, 0: 1.0, 1: 1.8, 2: 2.0}
+const ELEV_NAMES := {-1: "터널", 0: "지상", 1: "고가", 2: "교량·터널"}
 
 const ROAD_SPECS := {
 	RoadType.TWO_LANE: {
@@ -149,10 +150,10 @@ static func split_cubic(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, t: f
 	return [[p0, a, ab, m], [m, bc, c, p3]]
 
 static func _finalize_controls(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, elev: int = 0) -> Dictionary:
-	if elev < 0:
-		# Bored tunnel: straight grade between the portals, independent of the terrain above
+	if elev < 0 or elev == 2:
+		# Bored tunnel / grade alignment: straight grade between the end nodes, independent of the terrain
 		return {"p1": Vector3(p1.x, lerpf(p0.y, p3.y, 1.0 / 3.0), p1.z), "p2": Vector3(p2.x, lerpf(p0.y, p3.y, 2.0 / 3.0), p2.z), "is_bridge": false}
-	if elev > 0:
+	if elev == 1:
 		# Viaduct: base line follows the terrain/water surface, the deck is lifted in sample_pos()
 		return {"p1": Vector3(p1.x, maxf(TerrainField.sample_height(p1.x, p1.z), TerrainField.WATER_LEVEL) + 0.25, p1.z),
 			"p2": Vector3(p2.x, maxf(TerrainField.sample_height(p2.x, p2.z), TerrainField.WATER_LEVEL) + 0.25, p2.z), "is_bridge": false}
@@ -543,7 +544,7 @@ func _pos_at(seg: Dictionary, t: float) -> Vector3:
 	var tc := clampf(t, 0.0, 1.0)
 	var p := eval_cubic(p0, seg["p1"], seg["p2"], p3, tc)
 	var ev: int = int(seg.get("elev", 0))
-	if ev > 0:
+	if ev == 1:
 		var base := maxf(maxf(p.y, TerrainField.sample_height(p.x, p.z) + 0.25), TerrainField.WATER_LEVEL + 0.25)
 		p.y = base + deck_lift(seg, tc)
 	elif ev < 0:
@@ -603,18 +604,39 @@ func t_at_distance(seg: Dictionary, dist: float) -> float:
 		acc += l
 	return 1.0
 
-func sample_lane_pose(seg: Dictionary, t: float, forward: bool) -> Dictionary:
-	var eval_t: float = clampf(t, 0.0, 1.0) if forward else 1.0 - clampf(t, 0.0, 1.0)
+# Lateral offset of a lane centre from the road centre line. lane < 0 = outermost (curb) lane, e.g. buses
+static func lane_offset(seg_type: int, lane: int) -> float:
+	var spec: Dictionary = ROAD_SPECS[seg_type]
+	var per_dir: int = maxi(1, int(spec["lanes"]) / 2)
+	var lw: float = float(spec["asphalt_w"]) / float(spec["lanes"])
+	var k: int = per_dir - 1 if lane < 0 else lane % per_dir
+	return (float(k) + 0.5) * lw
+
+func _lane_point(seg: Dictionary, eval_t: float, forward: bool, off: float) -> Vector3:
 	var center: Vector3 = sample_pos(seg, eval_t)
 	var tan_v: Vector3 = sample_tangent(seg, eval_t)
 	var dir: Vector3 = tan_v if forward else -tan_v
 	var right: Vector3 = Vector3(-dir.z, 0.0, dir.x).normalized()
-	var spec: Dictionary = ROAD_SPECS[seg["type"]]
-	var lane_off: float = spec["asphalt_w"] * 0.24
-	var pos := center + right * lane_off + Vector3(0.0, 0.35, 0.0)
+	var pos := center + right * off + Vector3(0.0, 0.35, 0.0)
 	if not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
 		pos.y = maxf(pos.y, TerrainField.sample_height(pos.x, pos.z) + 0.35)
-	return {"pos": pos, "dir": dir}
+	return pos
+
+# Position on the lane and the real travel direction (finite difference along the lane, so the body
+# follows terrain-draped grades, viaduct ramps and tunnel dips instead of the raw curve tangent)
+func sample_lane_pose(seg: Dictionary, t: float, forward: bool, lane: int = 0) -> Dictionary:
+	var tc := clampf(t, 0.0, 1.0)
+	var off := lane_offset(seg["type"], lane)
+	var step := clampf(2.0 / maxf(4.0, seg["length"]), 0.002, 0.25)   # ~2 m: front & rear axle of a car
+	var eval_t: float = tc if forward else 1.0 - tc
+	var pos := _lane_point(seg, eval_t, forward, off)
+	var ta := clampf(tc - step, 0.0, 1.0)
+	var tb := clampf(tc + step, 0.0, 1.0)
+	var dir: Vector3 = _lane_point(seg, tb if forward else 1.0 - tb, forward, off) - _lane_point(seg, ta if forward else 1.0 - ta, forward, off)
+	if dir.length_squared() < 1e-6:
+		var tan_v := sample_tangent(seg, eval_t)
+		dir = tan_v if forward else -tan_v
+	return {"pos": pos, "dir": dir.normalized()}
 
 # Speed-limit & congestion-weighted A* pathfinding across Bezier road graph
 func find_route(start_id: int, goal_id: int) -> Dictionary:

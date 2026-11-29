@@ -305,7 +305,7 @@ func rebuild_roads(sim: CitySimulation) -> void:
 	respawn_pedestrians(sim.roads)
 	for seg in sim.roads.segments.values():
 		var hw: float = RoadNetwork.half_total_width(seg["type"]) + 3.0
-		var tun: bool = int(seg.get("elev", 0)) < 0
+		var tun: bool = int(seg.get("elev", 0)) < 0 or int(seg.get("elev", 0)) == 2
 		for p in seg["poly"]:
 			if tun and TerrainField.sample_height(p.x, p.z) - p.y > 3.0:
 				continue
@@ -744,9 +744,19 @@ func _veh_kind(v: Dictionary) -> String:
 	var h: int = int(v["id"]) % 23
 	return "suv" if h < 8 else "sedan"
 
+var _veh_vis: Dictionary = {}     # vehicle id -> [pos, dir, frame]
+var _veh_last_us: int = 0
+var _veh_frame: int = 0
+
 func sync_vehicles(sim: CitySimulation) -> void:
 	if _veh_mm.is_empty():
 		return
+	var now := Time.get_ticks_usec()
+	var dt := clampf(float(now - _veh_last_us) / 1000000.0, 0.0, 0.1) if _veh_last_us > 0 else 0.0
+	_veh_last_us = now
+	_veh_frame += 1
+	var kp := 1.0 - exp(-dt * 9.0)
+	var kd := 1.0 - exp(-dt * 7.0)
 	var counts := {"sedan": 0, "suv": 0, "truck": 0, "bus": 0}
 	var nb: int = mini(sim.buses.size(), 60)
 	var n: int = mini(sim.vehicles.size(), MAX_VEHICLES - nb) + nb
@@ -755,14 +765,29 @@ func sync_vehicles(sim: CitySimulation) -> void:
 		var dir: Vector3 = v["dir"]
 		if dir.length_squared() < 1e-4:
 			dir = Vector3.FORWARD
+		var tpos: Vector3 = v["pos"]
+		# Exponential smoothing hides the lane/heading switch where a car moves onto the next segment;
+		# teleports (respawn, rerouting far away) snap immediately
+		var vid: int = v["id"]
+		var vis: Array = _veh_vis.get(vid, [])
+		if vis.is_empty() or (vis[0] as Vector3).distance_squared_to(tpos) > 400.0:
+			vis = [tpos, dir.normalized(), _veh_frame]
+		else:
+			var sp: Vector3 = (vis[0] as Vector3).lerp(tpos, kp)
+			var sd: Vector3 = (vis[1] as Vector3).lerp(dir.normalized(), kd)
+			if sd.length_squared() < 1e-4:
+				sd = dir.normalized()
+			vis = [sp, sd.normalized(), _veh_frame]
+		_veh_vis[vid] = vis
+		dir = vis[1]
 		var k := _veh_kind(v)
 		var idx: int = counts[k]
 		counts[k] = idx + 1
 		var mm: MultiMesh = _veh_mm[k]
 		var flat := Vector3(dir.x, 0.0, dir.z).normalized()
-		var pitch := asin(clampf(dir.normalized().y, -0.5, 0.5))
+		var pitch := asin(clampf(dir.normalized().y, -0.25, 0.25))
 		var basis := Basis(Vector3.UP, atan2(flat.x, flat.z)) * Basis(Vector3.RIGHT, -pitch)
-		var pos: Vector3 = v["pos"] - Vector3(0, 0.35, 0)
+		var pos: Vector3 = (vis[0] as Vector3) - Vector3(0, 0.35, 0)
 		mm.set_instance_transform(idx, Transform3D(basis, pos))
 		var col: Color = CAR_PALETTE[int(v["color_idx"]) % CAR_PALETTE.size()]
 		if k == "bus":
@@ -770,6 +795,10 @@ func sync_vehicles(sim: CitySimulation) -> void:
 		mm.set_instance_custom_data(idx, col)
 	for k in VEH_KINDS:
 		(_veh_mm[k] as MultiMesh).visible_instance_count = counts[k]
+	if _veh_frame % 120 == 0:
+		for vid in _veh_vis.keys():
+			if _veh_frame - int(_veh_vis[vid][2]) > 30:
+				_veh_vis.erase(vid)
 
 # GL Compatibility drops vertex colours on MultiMeshes without per-instance colours, so give every instance white
 static func _white_colors(mm: MultiMesh) -> void:
@@ -1206,10 +1235,13 @@ func _build_all_roads(net: RoadNetwork) -> void:
 			B.add_mesh_node(roads_root, "WalkR_%d" % seg["id"], _extrude_ribbon(net, seg, slices, hw, outer, 0.32, 0.70, t_start, t_end), B.mat_sidewalk_paver[seg["type"]])
 			B.add_mesh_node(roads_root, "WalkL_%d" % seg["id"], _extrude_ribbon(net, seg, slices, -outer, -hw, 0.32, 0.70, t_start, t_end), B.mat_sidewalk_paver[seg["type"]])
 
-		if elev > 0:
+		if elev == 1:
 			_build_viaduct(net, seg, spec, slices, t_start, t_end)
 		elif elev < 0:
 			_build_tunnel_portals(net, seg, spec)
+		elif elev == 2:
+			_build_viaduct(net, seg, spec, slices, t_start, t_end)
+			_build_grade_portals(net, seg, spec)
 		if spec.get("walls", false) and not seg["is_bridge"] and elev >= 0:
 			_build_sound_walls(net, seg, spec, slices, t_start, t_end)
 		if seg["is_bridge"]:
@@ -1664,6 +1696,35 @@ func _build_tunnel_portals(net: RoadNetwork, seg: Dictionary, spec: Dictionary) 
 
 		# Tunnel lights band
 		B.spawn_box(roads_root, face + Vector3(0, oh + 1.4, -0.0) - tan_v * 0.95, Vector3(ow * 0.5, 0.6, 0.1), yaw, B.mat_lamp_glow)
+
+# Grade alignments dive in and out of ridges: put a portal at every entry/exit along the segment
+func _build_grade_portals(net: RoadNetwork, seg: Dictionary, spec: Dictionary) -> void:
+	var steps := maxi(24, int(seg["length"] / 12.0))
+	var under := _tunnel_depth(net, seg, 0.0) > 1.2
+	for i in range(1, steps + 1):
+		var t := float(i) / float(steps)
+		var u := _tunnel_depth(net, seg, t) > 1.2
+		if u != under:
+			# Facing out of the hill: entering means the portal faces back along the road
+			_spawn_portal(net, seg, spec, t if u else float(i - 1) / float(steps), -1.0 if u else 1.0)
+		under = u
+
+func _spawn_portal(net: RoadNetwork, seg: Dictionary, spec: Dictionary, t: float, sgn: float) -> void:
+	var ow: float = spec["asphalt_w"] + 2.6
+	var c := net.sample_pos(seg, t)
+	var tan_v := net.sample_tangent(seg, t) * sgn
+	tan_v.y = 0.0
+	tan_v = tan_v.normalized()
+	var right := Vector3(-tan_v.z, 0, tan_v.x)
+	var yaw := atan2(tan_v.x, tan_v.z)
+	var face := c - tan_v * 0.5
+	var oh := 7.6
+	var wall_h := oh + 3.0
+	var side_w := 3.2
+	B.spawn_box(roads_root, face + right * (ow * 0.5 + side_w * 0.5) + Vector3(0, wall_h * 0.5 - 1.0, 0), Vector3(side_w, wall_h, 1.8), yaw, B.mat_concrete)
+	B.spawn_box(roads_root, face - right * (ow * 0.5 + side_w * 0.5) + Vector3(0, wall_h * 0.5 - 1.0, 0), Vector3(side_w, wall_h, 1.8), yaw, B.mat_concrete)
+	B.spawn_box(roads_root, face + Vector3(0, oh + (wall_h - oh) * 0.5 - 1.0, 0), Vector3(ow, wall_h - oh, 1.8), yaw, B.mat_concrete)
+	B.spawn_box(roads_root, c + tan_v * 3.0 + Vector3(0, oh * 0.5 - 0.6, 0), Vector3(ow, oh, 6.0), yaw, B.mat_tunnel_dark)
 
 func _build_sound_walls(net: RoadNetwork, seg: Dictionary, spec: Dictionary, slices: int, t0: float, t1: float) -> void:
 	var off: float = spec["asphalt_w"] * 0.5 + spec["sidewalk_w"] - 0.2
