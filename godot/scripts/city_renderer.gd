@@ -224,6 +224,38 @@ func _update_street_lights(delta: float) -> void:
 		else:
 			l.visible = false
 
+# School zones (red pavement near schools) and bus lanes (blue lines on routes) per road segment
+var _road_flags_key: String = ""
+func refresh_road_flags(sim: CitySimulation) -> void:
+	var schools: Array = []
+	for b in sim.buildings:
+		if b["type"] == "school":
+			schools.append(b["pos"])
+	var bus_segs: Dictionary = {}
+	for l in sim.bus_lines:
+		if l["ok"]:
+			for sid in l["segs"]:
+				bus_segs[sid] = true
+	var key := "%d:%d:%d:%d" % [schools.size(), bus_segs.size(), _road_mesh_entries.size(), sim.transit_version]
+	if key == _road_flags_key:
+		return
+	_road_flags_key = key
+	for entry in _road_mesh_entries:
+		var sid: int = entry["seg_id"]
+		if not sim.roads.segments.has(sid):
+			continue
+		var seg: Dictionary = sim.roads.segments[sid]
+		var mid: Vector3 = seg["poly"][seg["poly"].size() / 2]
+		var sz := 0.0
+		if RoadNetwork.ROAD_SPECS[seg["type"]]["sidewalks"]:
+			for sp in schools:
+				if Vector2(mid.x - sp.x, mid.z - sp.z).length() < 130.0:
+					sz = 1.0
+					break
+		var mat: ShaderMaterial = entry["mat"]
+		mat.set_shader_parameter("school_zone", sz)
+		mat.set_shader_parameter("bus_lane", 1.0 if (bus_segs.has(sid) and seg["type"] == RoadNetwork.RoadType.FOUR_LANE) else 0.0)
+
 func set_traffic_overlay(enabled: bool, sim: CitySimulation) -> void:
 	for entry in _road_mesh_entries:
 		var mat: ShaderMaterial = entry["mat"]
@@ -252,6 +284,8 @@ func rebuild_world(sim: CitySimulation) -> void:
 	var t1 := Time.get_ticks_msec()
 	respawn_pedestrians(sim.roads)
 	_build_valley_forest(sim)
+	_build_power_lines()
+	_road_flags_key = ""
 	var t2 := Time.get_ticks_msec()
 	for b in sim.buildings:
 		add_building(b)
@@ -263,6 +297,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 		print("PROFILE roads=%d forest=%d buildings=%d zones+veh=%d" % [t1 - t0, t2 - t1, t3 - t2, Time.get_ticks_msec() - t3])
 
 func rebuild_roads(sim: CitySimulation) -> void:
+	_road_flags_key = ""
 	_hover_target = null
 	_clear_children(roads_root)
 	_road_mesh_entries.clear()
@@ -552,7 +587,7 @@ func _building_overlay_color(b: Dictionary, mode: String) -> Color:
 			return neutral
 		"age":
 			if not b["zoned"] or _sim_ref == null: return neutral
-			var a := float(_sim_ref.building_age(b)) / float(CitySimulation.OLD_DAYS)
+			var a := float(_sim_ref.building_age(b)) / float(_sim_ref.old_days())
 			return Color(0.35, 0.85, 0.45).lerp(Color(0.95, 0.80, 0.30), clampf(a, 0.0, 1.0)).lerp(Color(0.55, 0.30, 0.15), clampf(a - 1.0, 0.0, 1.0))
 		"flood":
 			if b["status"] == "flooded": return Color(0.15, 0.40, 0.95)
@@ -1218,13 +1253,14 @@ func _build_all_roads(net: RoadNetwork) -> void:
 				var mast := B.make_cyl(0.14, 0.22, 6.8)
 				var mn := B.add_mesh_node(roads_root, "SigMast", mast, B.mat_roof_dark)
 				mn.position = pole_pos + Vector3(0, 3.4, 0)
-				B.spawn_box(roads_root, pole_pos + Vector3(-1.7 * sgn, 6.55, 0), Vector3(3.5, 0.20, 0.20), 0.0, B.mat_roof_dark)
-				# 3-aspect vertical signal head (Red / Amber / Green lenses inside dark housing!)
-				var hx: float = pole_pos.x - 2.6 * float(sgn)
-				B.spawn_box(roads_root, Vector3(hx, pole_pos.y + 6.05, pole_pos.z), Vector3(0.42, 1.15, 0.34), 0.0, B.mat_granite_dark)
-				B.spawn_box(roads_root, Vector3(hx, pole_pos.y + 6.38, pole_pos.z), Vector3(0.24, 0.22, 0.38), 0.0, B.mat_signal_red)
-				B.spawn_box(roads_root, Vector3(hx, pole_pos.y + 6.05, pole_pos.z), Vector3(0.24, 0.22, 0.38), 0.0, B.mat_signal_amber)
-				B.spawn_box(roads_root, Vector3(hx, pole_pos.y + 5.72, pole_pos.z), Vector3(0.24, 0.22, 0.38), 0.0, B.mat_signal_green)
+				B.spawn_box(roads_root, pole_pos + Vector3(-1.9 * sgn, 6.55, 0), Vector3(3.9, 0.20, 0.20), 0.0, B.mat_roof_dark)
+				# Korean-style horizontal 4-aspect signal head (적·황·좌회전 화살표·녹) hung from the mast arm
+				var hx: float = pole_pos.x - 2.9 * float(sgn)
+				var hy: float = pole_pos.y + 6.12
+				B.spawn_box(roads_root, Vector3(hx, hy, pole_pos.z), Vector3(1.55, 0.42, 0.34), 0.0, B.mat_granite_dark)
+				var lens_mats := [B.mat_signal_red, B.mat_signal_amber, B.mat_signal_green, B.mat_signal_green]
+				for li in range(4):
+					B.spawn_box(roads_root, Vector3(hx - 0.56 + float(li) * 0.373, hy, pole_pos.z), Vector3(0.24, 0.24, 0.38), 0.0, lens_mats[li])
 				# Pedestrian walk indicator box lower on the pole
 				B.spawn_box(roads_root, pole_pos + Vector3(0, 3.1, 0), Vector3(0.32, 0.48, 0.36), 0.0, B.mat_granite_dark)
 
@@ -1653,6 +1689,75 @@ func _animate_trains() -> void:
 			(tn as Node3D).position = p
 			if d.length_squared() > 0.01:
 				(tn as Node3D).rotation = Vector3(0, atan2(d.x, d.z), 0)
+
+# Transmission lines (송전탑) striding over the hills towards the city's substations
+func _build_power_lines() -> void:
+	var cx := TerrainField.WORLD_CENTER
+	var cz := TerrainField.WORLD_CENTER
+	var root := Node3D.new()
+	root.name = "PowerLines"
+	forest_root.add_child(root)
+	for line in [[Vector2(cx + 3400.0, cz - 3200.0), Vector2(cx + 950.0, cz - 700.0)], [Vector2(cx - 4200.0, cz - 2600.0), Vector2(cx - 1300.0, cz - 650.0)],
+			[Vector2(cx + 1500.0, cz + 4200.0), Vector2(cx + 900.0, cz + 900.0)]]:
+		var a: Vector2 = line[0]
+		var b: Vector2 = line[1]
+		var n := maxi(2, int(a.distance_to(b) / 330.0))
+		var prev_tops: Array = []
+		for i in range(n + 1):
+			var p2 := a.lerp(b, float(i) / float(n)) + Vector2(sin(float(i) * 1.7) * 30.0, cos(float(i) * 1.3) * 30.0)
+			var gy := TerrainField.sample_height(p2.x, p2.y)
+			if gy < TerrainField.WATER_LEVEL + 0.5:
+				prev_tops = []
+				continue
+			var base := Vector3(p2.x, gy, p2.y)
+			var dir := Vector3(b.x - a.x, 0, b.y - a.y).normalized()
+			var side := Vector3(-dir.z, 0, dir.x)
+			var th := 54.0
+			var tops: Array = _spawn_pylon(root, base, dir, side, th)
+			if prev_tops.size() == tops.size():
+				for k in range(tops.size()):
+					var p0: Vector3 = prev_tops[k]
+					var p1: Vector3 = tops[k]
+					var steps := 6
+					var last := p0
+					for s in range(1, steps + 1):
+						var u := float(s) / float(steps)
+						var cur := p0.lerp(p1, u)
+						cur.y -= 4.0 * 9.0 * u * (1.0 - u)
+						B.spawn_beam(root, last, cur, 0.22, B.mat_granite_dark)
+						last = cur
+			prev_tops = tops
+			_clear_trees_circle(base, 9.0)
+	B.batch(root, 1024.0)
+
+func _spawn_pylon(root: Node3D, base: Vector3, dir: Vector3, side: Vector3, th: float) -> Array:
+	var bw := 4.5
+	var tw := 1.2
+	var corners := [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]
+	var tops_c: Array = []
+	for c in corners:
+		var bot: Vector3 = base + side * c.x * bw + dir * c.y * bw
+		var top: Vector3 = base + side * c.x * tw + dir * c.y * tw + Vector3(0, th, 0)
+		B.spawn_beam(root, bot, top, 0.65, B.mat_aluminum)
+		tops_c.append(top)
+	# Lattice bracing
+	for lvl in [0.25, 0.5, 0.75]:
+		var w: float = lerpf(bw, tw, lvl)
+		var y: float = th * float(lvl)
+		for k in range(4):
+			var c0: Vector2 = corners[k]
+			var c1: Vector2 = corners[(k + 1) % 4]
+			B.spawn_beam(root, base + side * c0.x * w + dir * c0.y * w + Vector3(0, y, 0), base + side * c1.x * w + dir * c1.y * w + Vector3(0, y, 0), 0.32, B.mat_aluminum)
+	# Three cross-arms carrying the conductors
+	var out: Array = []
+	for k in range(3):
+		var y := th * (0.72 + float(k) * 0.12)
+		var arm := 7.5 - float(k) * 1.5
+		B.spawn_beam(root, base + side * -arm + Vector3(0, y, 0), base + side * arm + Vector3(0, y, 0), 0.5, B.mat_aluminum)
+		out.append(base + side * -arm + Vector3(0, y - 1.6, 0))
+		out.append(base + side * arm + Vector3(0, y - 1.6, 0))
+	B.spawn_beam(root, base + Vector3(0, th, 0), base + Vector3(0, th + 4.0, 0), 0.2, B.mat_aluminum)
+	return out
 
 static func _clear_children(node: Node) -> void:
 	for c in node.get_children():

@@ -10,6 +10,7 @@ signal building_removed(bid: int)
 signal building_updated(b: Dictionary)
 signal notify(text: String, kind: String)
 signal milestone_reached(idx: int)
+signal scenario_finished(won: bool, text: String)
 
 const DAY_SECONDS: float = 40.0
 const TICK: float = 1.0
@@ -109,6 +110,42 @@ const DEMO_SPEED: float = 6.0             # demographic years per calendar year 
 const OLD_DAYS: int = 90                  # buildings older than this are 노후 (redevelopment candidates)
 const PM_BASE := [32.0, 34.0, 38.0, 34.0, 27.0, 22.0, 16.0, 15.0, 15.0, 19.0, 26.0, 30.0]   # seasonal PM2.5 (Jan..Dec)
 const SEASON_NAMES := ["겨울", "겨울", "봄", "봄", "봄", "여름", "여름", "여름", "가을", "가을", "가을", "겨울"]
+# ---- City policies (정책): daily cost per 1,000 residents (minimum ₩60/day) ----
+const POLICIES := {
+	"recycling": {"name": "재활용 분리수거", "desc": "쓰레기 발생 25% 감소", "cost": 8, "ms": 1},
+	"transit_free": {"name": "대중교통 통합 환승 할인", "desc": "대중교통 분담률 +12%p · 운임 수입 절반", "cost": 12, "ms": 3},
+	"dust": {"name": "미세먼지 계절관리제", "desc": "지역 배출·고농도 미세먼지 40% 감소 · 산업 수요 감소", "cost": 14, "ms": 2},
+	"birth": {"name": "출산·양육 지원금", "desc": "출산율 35% 상승", "cost": 18, "ms": 2},
+	"public_housing": {"name": "공공임대주택 공급", "desc": "주거비 부담(PIR) 25% 완화 · 집값 상승 둔화", "cost": 16, "ms": 3},
+	"greenbelt": {"name": "개발제한구역(그린벨트) 관리", "desc": "미세먼지 -3 · 행복도 상승 · 주거 수요 감소", "cost": 6, "ms": 1},
+	"smart_signal": {"name": "스마트 신호 체계", "desc": "도로 혼잡 15% 감소", "cost": 10, "ms": 2},
+	"edu_zone": {"name": "교육국제화특구", "desc": "학군 점수 +15% · 업무 수요 상승", "cost": 12, "ms": 3},
+	"local_currency": {"name": "지역화폐 발행", "desc": "상업 수요 상승 · 상품 공급 원활", "cost": 12, "ms": 1},
+	"redevelop_ease": {"name": "재건축 규제 완화", "desc": "재건축 기준 60일·행정비 면제 · 집값 +5%", "cost": 5, "ms": 4}
+}
+
+# ---- Scenarios (시나리오): goals are reach (>=, <=), keep (keep>=, keep<=: lose if broken) or end (checked when time is up) ----
+const SCENARIOS := [
+	{"id": "newtown", "name": "1기 신도시 건설", "base": "new", "days": 44, "money": 160000,
+		"brief": "수도권 주택난을 해결하라! 빈 땅에 도로를 깔고 아파트 단지를 유치해 약 11개월 안에 인구 8,000명의 신도시를 만드세요.",
+		"goals": [{"m": "population", "op": ">=", "v": 8000, "label": "인구 8,000명"}, {"m": "complexes", "op": ">=", "v": 2, "label": "입주한 아파트 단지 2곳"},
+			{"m": "treasury", "op": "keep>=", "v": -20000, "label": "파산하지 않기 (자금 -₩20,000 이상)"}]},
+	{"id": "monsoon", "name": "장마철 홍수 대비", "base": "demo", "month": 6, "days": 16, "survive": true,
+		"brief": "올여름 기록적인 장마와 태풍이 예보되었습니다. 9월 말까지 강변 저지대를 지키세요. 빗물펌프장을 서둘러 지으세요!",
+		"goals": [{"m": "drain_pumps", "op": ">=", "v": 6, "label": "빗물펌프장 6곳 이상"}, {"m": "sc_flooded", "op": "keep<=", "v": 8, "label": "침수 피해 건물 8동 이하"}]},
+	{"id": "dust", "name": "미세먼지와의 전쟁", "base": "demo", "month": 3, "days": 12,
+		"brief": "봄철 고농도 미세먼지로 시민들이 고통받고 있습니다. 3~5월 평균 초미세먼지를 낮추세요. (정책·대중교통·산업 이전)",
+		"goals": [{"m": "pm_spring_avg", "op": "end<=", "v": 43, "label": "봄철(3~5월) 평균 초미세먼지 43㎍/㎥ 이하"},
+			{"m": "population", "op": "keep>=", "v": 20000, "label": "인구 20,000명 유지"}]},
+	{"id": "birth", "name": "저출산 극복 프로젝트", "base": "demo", "days": 32,
+		"brief": "합계출산율이 0.8대까지 떨어졌습니다. 주거비 부담을 낮추고 학군·복지를 개선해 출산율 1.30을 달성하세요.",
+		"goals": [{"m": "tfr", "op": ">=", "v": 1.30, "label": "합계출산율 1.30 이상"}, {"m": "treasury", "op": "keep>=", "v": -20000, "label": "파산하지 않기"}]},
+	{"id": "renewal", "name": "노후 도시 재생", "base": "demo", "setup": "old", "days": 28,
+		"brief": "준공 30년이 넘은 아파트와 주택이 도시를 뒤덮었습니다. 재건축·재개발로 도시를 되살리고 집값을 회복하세요.",
+		"goals": [{"m": "old_buildings", "op": "<=", "v": 60, "label": "노후 건물 60동 이하"}, {"m": "house_price", "op": ">=", "v": 2600, "label": "평균 집값 평당 2,600만원 이상"},
+			{"m": "population", "op": "keep>=", "v": 18000, "label": "인구 18,000명 유지"}]}
+]
+
 const TOWN_NAMES := ["새빛", "한솔", "푸른", "미래", "누리", "다솜", "해오름", "가온", "솔내", "별가람"]
 
 # ---- Public transit ----
@@ -228,6 +265,9 @@ func _reset_state() -> void:
 		"price_history": [], "pm_history": [], "age_history": [],
 		"old_buildings": 0,
 		"env_grace": 0,
+		"policies": {},
+		"upkeep_policy": 0,
+		"scenario": "", "sc_start": 0, "sc_bad": 0, "sc_done": {}, "sc_result": "", "sc_flooded": 0, "sc_pm_sum": 0.0, "sc_pm_n": 0,
 		"transit_riders": 0,
 		"income_transit": 0,
 		"upkeep_transit": 0,
@@ -495,6 +535,7 @@ func reset_and_build_demo() -> void:
 		_grow_all_instant()
 	for b in buildings:
 		b["fill"] = 1.0
+		b["lvl_progress"] = rng.randf_range(0.0, 0.9)   # stagger level-ups
 		b["far_mult"] = 1.0 + 0.3 * minf(sample_map("metro", b["pos"]), 1.0)
 		var lv := sample_map("lv", b["pos"])
 		b["level"] = clampi(_target_level(b, lv) - rng.randi_range(0, 1), 1, BUILDING_SPECS[b["type"]].get("max_lvl", 1))
@@ -511,6 +552,7 @@ func reset_and_build_demo() -> void:
 	state["n_child"] = pop0 * 0.12
 	state["n_work"] = pop0 * 0.70
 	state["n_old"] = pop0 * 0.18
+	state["fertility"] = _fertility()
 	run_tick(0.0)
 	run_tick(0.0)
 	_update_milestones(true)
@@ -1702,6 +1744,171 @@ func transit_upkeep() -> int:
 	return int(up)
 
 # ---------------------------------------------------------------------------
+# Scenarios
+# ---------------------------------------------------------------------------
+static func scenario_def(id: String) -> Dictionary:
+	for sc in SCENARIOS:
+		if sc["id"] == id:
+			return sc
+	return {}
+
+func start_scenario(id: String) -> void:
+	var sc := scenario_def(id)
+	if sc.is_empty():
+		return
+	if sc["base"] == "new":
+		new_city()
+	else:
+		reset_and_build_demo()
+	if sc.has("month"):
+		var base := (int(state["day"]) - 1) / DAYS_PER_YEAR * DAYS_PER_YEAR
+		state["day"] = base + (int(sc["month"]) - 1) * DAYS_PER_MONTH + 1
+	if sc.has("money"):
+		state["treasury"] = int(sc["money"])
+	if sc.get("setup", "") == "old":
+		for b in buildings:
+			if b["zoned"]:
+				b["born"] = int(state["day"]) - rng.randi_range(100, 220)
+		state["market"] = 0.92
+	if sc["base"] == "demo":
+		state["unlock_all"] = false
+		state["milestone"] = 0
+		_update_milestones(true)
+	state["scenario"] = id
+	state["sc_start"] = int(state["day"])
+	state["sc_done"] = {}
+	state["sc_result"] = ""
+	state["sc_flooded"] = 0
+	state["sc_pm_sum"] = 0.0
+	state["sc_pm_n"] = 0
+	state["city_name"] = sc["name"]
+	run_tick(0.0)
+	push_news("[시나리오] %s — %s" % [sc["name"], sc["brief"]], state["event_pos"], -1, "milestone")
+	world_changed.emit()
+
+func scenario_days_left() -> int:
+	var sc := scenario_def(state["scenario"])
+	if sc.is_empty():
+		return 0
+	return maxi(0, int(sc["days"]) - (int(state["day"]) - int(state["sc_start"])))
+
+func scenario_metric(m: String) -> float:
+	match m:
+		"population": return float(state["population"])
+		"treasury": return float(state["treasury"])
+		"tfr": return fertility_tfr()
+		"old_buildings": return float(state["old_buildings"])
+		"house_price": return float(state["house_price"])
+		"sc_flooded": return float(state["sc_flooded"])
+		"pm_spring_avg": return float(state["sc_pm_sum"]) / float(state["sc_pm_n"]) if int(state["sc_pm_n"]) > 0 else float(state["pm25"])
+		"complexes", "drain_pumps":
+			var t := "apt_complex" if m == "complexes" else "drain_pump"
+			var n := 0
+			for b in buildings:
+				if b["type"] == t and b["status"] == "active":
+					n += 1
+			return float(n)
+	return 0.0
+
+# Returns per-goal status for the HUD: [{label, value, target, state: "done"|"ok"|"pending"|"failed"}]
+func scenario_status() -> Array:
+	var out: Array = []
+	var sc := scenario_def(state["scenario"])
+	if sc.is_empty():
+		return out
+	var done: Dictionary = state["sc_done"]
+	for i in range(sc["goals"].size()):
+		var g: Dictionary = sc["goals"][i]
+		var v := scenario_metric(g["m"])
+		var op: String = g["op"]
+		var ok := (v >= float(g["v"])) if op.ends_with(">=") else (v <= float(g["v"]))
+		var st := "pending"
+		if op.begins_with("keep"):
+			st = "ok" if ok else "failed"
+		elif op.begins_with("end"):
+			st = "ok" if ok else "pending"
+		else:
+			st = "done" if (ok or done.has(str(i))) else "pending"
+		out.append({"label": g["label"], "value": v, "target": float(g["v"]), "state": st})
+	return out
+
+func _scenario_tick() -> void:
+	if state["scenario"] == "" or state["sc_result"] != "":
+		return
+	var sc := scenario_def(state["scenario"])
+	if sc.is_empty():
+		return
+	var st := scenario_status()
+	var done: Dictionary = state["sc_done"]
+	var all_reach := true
+	var has_end := false
+	for i in range(st.size()):
+		var g: Dictionary = st[i]
+		var op: String = sc["goals"][i]["op"]
+		if g["state"] == "done" and not done.has(str(i)):
+			done[str(i)] = true
+			push_news("[목표 달성] %s" % g["label"], state["event_pos"], -1, "milestone")
+		if g["state"] == "failed":
+			# Keep-goals must be broken for a sustained period (ignores one-tick dips)
+			state["sc_bad"] = int(state["sc_bad"]) + 1
+			if int(state["sc_bad"]) >= 12:
+				_finish_scenario(false, "실패: %s 조건을 지키지 못했습니다." % g["label"])
+			return
+		if not op.begins_with("keep") and not op.begins_with("end") and g["state"] != "done":
+			all_reach = false
+		if op.begins_with("end"):
+			has_end = true
+	state["sc_bad"] = 0
+	var time_up := scenario_days_left() <= 0
+	var must_wait: bool = has_end or sc.get("survive", false)
+	if all_reach and not must_wait:
+		_finish_scenario(true, "모든 목표를 달성했습니다! (%d일 소요)" % (int(state["day"]) - int(state["sc_start"])))
+	elif time_up:
+		var end_ok := true
+		for i in range(st.size()):
+			if str(sc["goals"][i]["op"]).begins_with("end") and st[i]["state"] != "ok":
+				end_ok = false
+		if all_reach and end_ok:
+			_finish_scenario(true, "기간 내 모든 목표를 지켜냈습니다!")
+		else:
+			_finish_scenario(false, "시간이 다 되었습니다. 목표를 모두 달성하지 못했습니다.")
+
+func _finish_scenario(won: bool, text: String) -> void:
+	state["sc_result"] = "win" if won else "lose"
+	push_news("[시나리오 %s] %s" % ["성공" if won else "실패", text], state["event_pos"], -1, "milestone")
+	scenario_finished.emit(won, text)
+
+func end_scenario() -> void:
+	state["scenario"] = ""
+	state["sc_result"] = ""
+
+# ---------------------------------------------------------------------------
+# Policies
+# ---------------------------------------------------------------------------
+func policy(k: String) -> bool:
+	return (state["policies"] as Dictionary).get(k, false)
+
+func policy_cost(k: String) -> int:
+	return maxi(60, int(float(POLICIES[k]["cost"]) * float(state["population"]) / 1000.0))
+
+func set_policy(k: String, on: bool) -> bool:
+	if on and not is_unlocked_ms(POLICIES[k]["ms"]):
+		notify.emit("인구 %s명 달성 시 시행할 수 있습니다" % MILESTONES[POLICIES[k]["ms"]]["pop"], "error")
+		return false
+	var p: Dictionary = state["policies"]
+	if on:
+		p[k] = true
+		push_news("[정책] %s 시행 — %s" % [POLICIES[k]["name"], POLICIES[k]["desc"]], state["event_pos"], -1, "info")
+	else:
+		p.erase(k)
+		push_news("[정책] %s 폐지" % POLICIES[k]["name"], state["event_pos"], -1, "info")
+	run_tick(0.0)
+	return true
+
+func old_days() -> int:
+	return 60 if policy("redevelop_ease") else OLD_DAYS
+
+# ---------------------------------------------------------------------------
 # Calendar & seasons
 # ---------------------------------------------------------------------------
 # Continuous month position 0..12 (0 = 1 January)
@@ -1762,9 +1969,14 @@ func _on_new_day() -> void:
 		state["pm_event"] = rng.randf_range(35.0, 80.0)
 		state["pm_event_days"] = rng.randi_range(1, 3)
 		push_news("[%s] 초미세먼지 농도가 크게 높아졌습니다. 외출을 자제하세요." % ("황사 경보" if yellow else "미세먼지 주의보"), state["event_pos"], -1, "warn")
+	if state["scenario"] != "" and m >= 3 and m <= 5:
+		state["sc_pm_sum"] = float(state["sc_pm_sum"]) + float(state["pm25"])
+		state["sc_pm_n"] = int(state["sc_pm_n"]) + 1
 	# Monsoon & typhoon floods (장마 · 태풍)
 	if state["flood_phase"] == "" and m >= 7 and m <= 9:
 		var p := 0.22 if m == 7 else 0.10
+		if state["scenario"] == "monsoon":
+			p *= 2.2
 		if rng.randf() < p:
 			_start_flood(rng.randf_range(1.0, 2.2) if m == 7 else rng.randf_range(1.6, 3.2), m != 7)
 	# Demographics: ageing, births, deaths (accelerated by DEMO_SPEED)
@@ -1772,7 +1984,8 @@ func _on_new_day() -> void:
 	var c: float = state["n_child"]
 	var w: float = state["n_work"]
 	var o: float = state["n_old"]
-	var fert := _fertility()
+	# Fertility responds slowly to policy and living conditions
+	var fert := lerpf(float(state["fertility"]), _fertility(), 0.12)
 	state["fertility"] = fert
 	var births := w * 0.0105 * fert * k
 	var grow_up := c / 15.0 * k
@@ -1784,10 +1997,13 @@ func _on_new_day() -> void:
 	state["n_old"] = maxf(0.0, o + retire - deaths)
 	# Housing market follows residential demand and affordability
 	var mk: float = state["market"]
-	mk *= 1.0 + 0.014 * (float(state["demand_r"]) - 0.45) - 0.004 * maxf(0.0, float(state["pir"]) - 12.0)
+	var mk_d := 0.014 * (float(state["demand_r"]) - 0.45) - 0.004 * maxf(0.0, float(state["pir"]) - 12.0)
+	if policy("public_housing") and mk_d > 0.0:
+		mk_d *= 0.5
+	mk *= 1.0 + mk_d
 	state["market"] = clampf(mk, 0.6, 3.0)
 	var inc_idx := maxf(0.4, 1.0 + 0.9 * (float(state["edu_well"]) + float(state["edu_high"])) - float(state["unemployment"]))
-	state["pir"] = float(state["house_price"]) * 25.0 / (4200.0 * inc_idx) if float(state["house_price"]) > 0.0 else 0.0
+	state["pir"] = float(state["house_price"]) * 25.0 / (4200.0 * inc_idx) * (0.75 if policy("public_housing") else 1.0) if float(state["house_price"]) > 0.0 else 0.0
 	for pair in [["price_history", state["house_price"]], ["pm_history", state["pm25"]]]:
 		var arr: Array = state[pair[0]]
 		arr.append(snappedf(float(pair[1]), 0.1))
@@ -1807,7 +2023,9 @@ func fertility_tfr() -> float:
 func _fertility() -> float:
 	# Korea-like low fertility: housing burden and unhappiness push it down, childcare & schools lift it
 	var f := 0.62 + 0.5 * (float(state["happiness"]) - 0.6) + 0.25 * float(state["school_avg"]) - 0.05 * maxf(0.0, float(state["pir"]) - 8.0)
-	return clampf(f, 0.25, 1.5)
+	if policy("birth"):
+		f *= 1.35
+	return clampf(f, 0.25, 1.8)
 
 func _reconcile_cohorts(pop: int) -> void:
 	var c: float = state["n_child"]
@@ -1849,14 +2067,15 @@ func _house_price(b: Dictionary, lv: float, sq: float, is_old: bool) -> float:
 		p *= 1.25
 	elif b["type"] == "res_low":
 		p *= 0.8
-	return p * float(state["market"])
+	return p * float(state["market"]) * (1.05 if policy("redevelop_ease") else 1.0)
 
 func _update_environment(tick_dt: float) -> void:
 	# PM2.5: seasonal background + local industry/traffic/population - transit, plus episodes
 	var m := month() - 1
-	var local := float(state["goods_prod"]) * 0.025 + (1.0 - float(state["traffic_flow"])) * 14.0 + float(state["population"]) / 12000.0 * 2.5 \
+	var local := (float(state["goods_prod"]) * 0.025 * (0.6 if policy("dust") else 1.0)) + (1.0 - float(state["traffic_flow"])) * 14.0 + float(state["population"]) / 12000.0 * 2.5 \
 		- float(state["transit_share"]) * 4.0
-	var target: float = float(PM_BASE[m]) + maxf(0.0, local) + float(state["pm_event"])
+	var target: float = float(PM_BASE[m]) + maxf(0.0, local) * (0.6 if policy("dust") else 1.0) + float(state["pm_event"]) * (0.5 if policy("dust") else 1.0) \
+		- (4.0 if policy("greenbelt") else 0.0)
 	state["pm25"] = lerpf(float(state["pm25"]), target, 0.12 if tick_dt > 0.0 else 1.0)
 	_flood_tick(tick_dt)
 
@@ -1926,6 +2145,8 @@ func _flood_check(b: Dictionary) -> void:
 	b["status"] = "flooded"
 	b["flood_d"] = d
 	state["flood_hits"] = int(state["flood_hits"]) + 1
+	if state["scenario"] != "":
+		state["sc_flooded"] = int(state["sc_flooded"]) + 1
 	building_updated.emit(b)
 
 func _flood_tick(tick_dt: float) -> void:
@@ -1995,16 +2216,16 @@ func redevelop_candidates(pos: Vector3, radius: float) -> Array:
 			continue
 		if Vector2(b["pos"].x - pos.x, b["pos"].z - pos.z).length() > radius:
 			continue
-		if building_age(b) >= OLD_DAYS:
+		if building_age(b) >= old_days():
 			out.append(b)
 	return out
 
 func redevelop_at(pos: Vector3, radius: float) -> int:
 	var cands := redevelop_candidates(pos, radius)
 	if cands.is_empty():
-		notify.emit("노후 건물(준공 %d일 이상)이 없습니다" % OLD_DAYS, "error")
+		notify.emit("노후 건물(준공 %d일 이상)이 없습니다" % old_days(), "error")
 		return 0
-	var cost := 1500 * cands.size()
+	var cost := 0 if policy("redevelop_ease") else 1500 * cands.size()
 	if state["treasury"] < cost:
 		notify.emit("자금이 부족합니다 (₩%d 필요)" % cost, "error")
 		return 0
@@ -2239,7 +2460,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var p_ratio := 1.0 if p_use <= 0.01 else clampf(p_prod / p_use, 0.0, 1.0)
 	var w_ratio := 1.0 if w_use <= 0.01 else clampf(w_prod / w_use, 0.0, 1.0)
 	# Garbage & sewage (grace period while the town is small)
-	var gar_prod := float(state["population"]) * 0.012 + float(state["total_jobs"]) * 0.008
+	var gar_prod := (float(state["population"]) * 0.012 + float(state["total_jobs"]) * 0.008) * (0.75 if policy("recycling") else 1.0)
 	state["garbage_prod"] = gar_prod
 	state["garbage_cap"] = gar_cap
 	var grace: bool = int(state["day"]) < int(state["env_grace"])
@@ -2255,6 +2476,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var child_share := float(state["n_child"]) / maxf(1.0, float(state["n_child"]) + float(state["n_work"]) + float(state["n_old"]))
 	var pir_pen := clampf((float(state["pir"]) - 12.0) * 0.01, 0.0, 0.08)
 	var flooding: bool = state["flood_phase"] == "rising" or state["flood_phase"] == "peak"
+	var greenbelt := policy("greenbelt")
 	var day_now: int = int(state["day"])
 	var old_n := 0
 	var price_sum := 0.0
@@ -2313,7 +2535,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 				building_updated.emit(b)
 			continue
 
-		var is_old: bool = day_now - int(b["born"]) >= OLD_DAYS
+		var is_old: bool = day_now - int(b["born"]) >= old_days()
 		if is_old:
 			old_n += 1
 		if is_res_type(b["type"]) and b["status"] == "active":
@@ -2352,7 +2574,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 				b["hagwon"] = hg
 				_maps_dirty = true
 		if is_res:
-			var sq := clampf(0.65 * minf(sample_map("edu", b["pos"]), 1.0) + 0.35 * minf(sample_map("hakwon", b["pos"]), 1.0), 0.0, 1.0)
+			var sq := clampf((0.65 * minf(sample_map("edu", b["pos"]), 1.0) + 0.35 * minf(sample_map("hakwon", b["pos"]), 1.0)) * (1.15 if policy("edu_zone") else 1.0), 0.0, 1.0)
 			b["school_q"] = sq
 			b["price"] = _house_price(b, lv, sq, is_old)
 
@@ -2372,6 +2594,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			happy -= maxf(0.0, float(state["unemployment"]) - 0.06) * 0.6 * unemp_w
 			# Stage 3: fine dust, NIMBY facilities, sewage, ageing & children, housing burden, old stock
 			happy -= pm_pen + 0.10 * minf(sample_map("nimby", b["pos"]), 1.0) + 0.10 * untreated + pir_pen
+			if greenbelt:
+				happy += 0.02
 			if city_pop > 1200 and old_share > 0.14:
 				happy += (0.06 * minf(sample_map("welfare", b["pos"]), 1.0) - 0.05 * (1.0 - health_cov)) * clampf(old_share / 0.2, 0.0, 1.5)
 			if city_pop > 1200 and child_share > 0.08 and sample_map("edu", b["pos"]) < 0.2:
@@ -2470,8 +2694,10 @@ func run_tick(tick_dt: float = 0.0) -> void:
 				b["level"] += 1
 				b["style"] = rng.randi_range(0, 11)
 				_apply_level_stats(b)
+				b["residents"] = int(b["cap_res"] * b["fill"])
+				b["jobs"] = int(b["cap_jobs"] * b["fill"])
 				building_updated.emit(b)
-				continue
+				probs_changed = false
 		if probs_changed:
 			building_updated.emit(b)
 
@@ -2514,7 +2740,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["goods_export"] = net_g if net_g > 0.0 else 0.0
 	state["goods_import"] = minf(-net_g, com_demand * IMPORT_CAP) if net_g < 0.0 else 0.0
 	var delivery := clampf((float(state["traffic_flow"]) - 0.45) / 0.35, 0.6, 1.0)
-	state["goods_ratio"] = 1.0 if com_demand <= 0.1 else minf(1.0, (ind_goods + state["goods_import"]) * delivery / com_demand)
+	state["goods_ratio"] = 1.0 if com_demand <= 0.1 else minf(1.0, (ind_goods + state["goods_import"]) * delivery / com_demand * (1.1 if policy("local_currency") else 1.0))
 	var import_cost := int(state["goods_import"] * IMPORT_COST)
 
 	var edu_cov := 0.0
@@ -2546,10 +2772,12 @@ func run_tick(tick_dt: float = 0.0) -> void:
 
 	# Public transit: mode share from residents within walking distance of stations & stops
 	var share := clampf(MAX_TRANSIT_SHARE * float(acc["transit_pop"]) / float(pop), 0.0, MAX_TRANSIT_SHARE) if pop > 0 else 0.0
+	if policy("transit_free") and share > 0.0:
+		share = minf(0.75, share + 0.12)
 	var riders := int(float(emp) * share * 2.0 + float(pop - workforce) * share * 0.6)
 	state["transit_share"] = share
 	state["transit_riders"] = riders
-	state["income_transit"] = int(float(riders) * FARE)
+	state["income_transit"] = int(float(riders) * FARE * (0.5 if policy("transit_free") else 1.0))
 	state["upkeep_transit"] = transit_upkeep()
 	_distribute_riders(riders)
 
@@ -2568,13 +2796,17 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["upkeep_roads"] = road_upkeep
 	state["upkeep_services"] = svc_upkeep
 	state["upkeep_import"] = import_cost
-	state["daily_upkeep"] = road_upkeep + svc_upkeep + import_cost + int(state["upkeep_transit"])
+	var pol_up := 0
+	for k in (state["policies"] as Dictionary).keys():
+		pol_up += policy_cost(k)
+	state["upkeep_policy"] = pol_up
+	state["daily_upkeep"] = road_upkeep + svc_upkeep + import_cost + int(state["upkeep_transit"]) + pol_up
 	state["daily_net"] = state["daily_income"] - state["daily_upkeep"]
 
 	var flow_sum := 0.0
 	for seg in roads.segments.values():
 		var rsp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
-		seg["congestion"] = seg["traffic"] / maxf(1.0, rsp["capacity"] * maxf(0.4, seg["length"] / 120.0))
+		seg["congestion"] = seg["traffic"] / maxf(1.0, rsp["capacity"] * maxf(0.4, seg["length"] / 120.0)) * (0.85 if policy("smart_signal") else 1.0)
 		flow_sum += clampf(1.0 - seg["congestion"] * 0.55, 0.25, 1.0)
 	state["traffic_flow"] = flow_sum / float(roads.segments.size()) if roads.segments.size() > 0 else 1.0
 
@@ -2596,6 +2828,10 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var di: float = 0.18 + clampf(unemployed / maxf(120.0, float(workforce)), 0.0, 1.0) * 0.9 + clampf(-net_g / maxf(20.0, com_demand), 0.0, 1.0) * 0.35 - tax_pressure(state["tax_ind"]) * 1.2
 	var educated: float = state["edu_well"] + state["edu_high"]
 	var do_: float = (0.05 + clampf(unemployed / maxf(120.0, float(workforce)), 0.0, 1.0) * 0.7) * clampf(educated * 2.2, 0.0, 1.2) - tax_pressure(state["tax_off"]) * 1.2
+	if policy("dust"): di -= 0.05
+	if policy("greenbelt"): dr -= 0.05
+	if policy("edu_zone"): do_ += 0.05
+	if policy("local_currency"): dc += 0.10
 	if not is_zone_unlocked(ZoneGrid.Zone.OFFICE):
 		di += do_ * 0.5
 	state["demand_r"] = clampf(dr, 0.0, 1.0)
@@ -2605,6 +2841,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 
 	_grow(tick_dt)
 	if tick_dt > 0.0:
+		_scenario_tick()
 		_update_milestones(false)
 		_city_chatter(tick_dt, p_ratio, w_ratio)
 

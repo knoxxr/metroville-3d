@@ -22,6 +22,8 @@ var _pending_tile := Vector2i(-1, -1)
 var flood_mi: MeshInstance3D
 var rain_fx: CPUParticles3D
 var _weather_t: float = 0.0
+var tutorial: Tutorial
+var _tut_t: float = 0.0
 var _pending_tile_t: float = 0.0
 var _autosave_t: float = 0.0
 const AUTOSAVE_SECONDS: float = 300.0
@@ -102,6 +104,11 @@ func _ready() -> void:
 	hud.save_requested.connect(_save_slot)
 	hud.load_requested.connect(_load_slot)
 	hud.map_mode_toggled.connect(func(): _set_map_mode(not _map_mode))
+	hud.scenario_requested.connect(_start_scenario)
+	hud.tutorial_requested.connect(_start_tutorial)
+	hud.tutorial_skip.connect(func(): if tutorial != null: _advance_tutorial())
+	hud.tutorial_quit.connect(func(): tutorial = null; hud.hide_tutorial())
+	sim.scenario_finished.connect(func(won, text): hud.show_scenario_result(won, text))
 	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
 	sim.zones_changed.connect(func(): renderer.refresh_zones(sim))
 	sim.building_added.connect(func(b): renderer.add_building(b))
@@ -169,6 +176,37 @@ func _update_weather(delta: float) -> void:
 	if _weather_t > 0.5:
 		_weather_t = 0.0
 		_apply_lighting()
+
+func _start_scenario(id: String) -> void:
+	_cancel_draw()
+	hud.reset_tools()
+	hud.show_inspector({})
+	tutorial = null
+	hud.hide_tutorial()
+	sim.start_scenario(id)
+	if CitySimulation.scenario_def(id)["base"] == "new":
+		cam.target = Vector3(TerrainField.WORLD_CENTER - 175.0, 24.0, TerrainField.WORLD_CENTER + 200.0)
+		cam.distance = 420.0
+		cam.pitch_deg = 42.0
+	else:
+		cam.set_downtown_view()
+	hud.refresh_telemetry(sim)
+
+func _start_tutorial() -> void:
+	_start_new_city()
+	sim.state["treasury"] = 90000
+	tutorial = Tutorial.new()
+	tutorial.start(self)
+	hud.show_tutorial_step(0, tutorial.steps.size(), tutorial.current())
+
+func _advance_tutorial() -> void:
+	tutorial.advance(self)
+	if tutorial.finished():
+		tutorial = null
+		hud.hide_tutorial()
+		hud.toast("튜토리얼을 마쳤습니다. 즐거운 도시 건설 되세요!")
+	else:
+		hud.show_tutorial_step(tutorial.idx, tutorial.steps.size(), tutorial.current())
 
 func _start_new_city() -> void:
 	_cancel_draw()
@@ -367,11 +405,18 @@ func _process(delta: float) -> void:
 	if _icon_timer >= 1.0:
 		_icon_timer = 0.0
 		renderer.rebuild_transit(sim)
+		renderer.refresh_road_flags(sim)
 		renderer.refresh_icons(sim)
 		renderer.refresh_infoview(sim)
 		renderer.refresh_zones(sim)
 
 	_update_hover()
+	if tutorial != null:
+		_tut_t += delta
+		if _tut_t > 0.3:
+			_tut_t = 0.0
+			if tutorial.check(self):
+				_advance_tutorial()
 	_pending_tile_t -= delta
 	if _speed_mult > 0.0:
 		_autosave_t += delta
@@ -440,7 +485,7 @@ func _update_hover() -> void:
 		"redevelop":
 			var cands := sim.redevelop_candidates(_hover_world, REDEVELOP_R)
 			renderer.show_brush(_hover_world, REDEVELOP_R, Color(0.95, 0.55, 0.2, 0.9))
-			hud.show_tooltip("재건축·재개발: 노후 건물 %d동 (준공 %d일 이상)\n클릭: 정비사업 착수 · 행정비 ₩%s\n1종→2종, 2종→3종, 근린상업→일반상업으로 상향" % [cands.size(), CitySimulation.OLD_DAYS, SkylinesHUD._fmt_num(1500 * cands.size())], _mouse_pos)
+			hud.show_tooltip("재건축·재개발: 노후 건물 %d동 (준공 %d일 이상)\n클릭: 정비사업 착수 · 행정비 ₩%s\n1종→2종, 2종→3종, 근린상업→일반상업으로 상향" % [cands.size(), sim.old_days(), SkylinesHUD._fmt_num(1500 * cands.size())], _mouse_pos)
 		"newtown":
 			var plan := sim.plan_new_town(_hover_world, _build_yaw)
 			var ring: Array[Vector3] = []
@@ -589,6 +634,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F1: hud.toggle_econ_panel()
 			KEY_F2: hud.toggle_milestone_panel()
 			KEY_F3: hud.toggle_stats_panel()
+			KEY_P: hud.toggle_policy_panel()
 			KEY_L: _cycle_lighting()
 			KEY_M: _set_map_mode(not _map_mode)
 			KEY_F5: _save_slot(SaveSystem.QUICK)
@@ -1164,6 +1210,18 @@ func _parse_cli_screenshot_args() -> void:
 			sim.state["snow"] = 0.9 if (mo == 12 or mo <= 2) else 0.0
 			sim.run_tick(0.0)
 		match arg:
+			"--preset=policy":
+				sim.state["unlock_all"] = true
+				sim.set_policy("recycling", true)
+				sim.set_policy("transit_free", true)
+				sim.set_policy("birth", true)
+				hud.toggle_policy_panel()
+			"--preset=scenario":
+				_start_scenario("monsoon")
+				for i in range(int(CitySimulation.DAY_SECONDS) * 2):
+					sim.step_frame(1.0, 1.0)
+			"--preset=tutorial":
+				_start_tutorial()
 			"--preset=flood":
 				sim.trigger_flood(2.6)
 				sim.state["flood_phase"] = "peak"
@@ -1505,6 +1563,12 @@ func _autotest() -> void:
 	hud.toggle_stats_panel()
 	await get_tree().process_frame
 	hud.toggle_stats_panel()
+	print("AUTOTEST stage4: policies")
+	sim.set_policy("recycling", true)
+	hud.toggle_policy_panel()
+	await get_tree().process_frame
+	hud.toggle_policy_panel()
+	print("AUTOTEST policies=", (sim.state["policies"] as Dictionary).keys(), " upkeep_policy=", sim.state["upkeep_policy"])
 	hud.reset_tools()
 	for mode in ["power", "water", "traffic", "landvalue", "happiness", "pollution", "level", "fire", "edu", "park", "zoning", "transit", "price", "school", "age", "flood", "none"]:
 		hud.set_active_infoview(mode)
@@ -1517,5 +1581,19 @@ func _autotest() -> void:
 	Input.warp_mouse(mm.position)
 	hud.toggle_econ_panel()
 	await get_tree().process_frame
+	print("AUTOTEST tutorial")
+	_start_tutorial()
+	await get_tree().process_frame
+	cam.distance += 200.0
+	for _f in range(30):
+		await get_tree().process_frame
+	print("AUTOTEST tutorial step=", tutorial.idx if tutorial != null else -1)
+	hud.tutorial_skip.emit()
+	hud.tutorial_quit.emit()
+	print("AUTOTEST scenario")
+	_start_scenario("newtown")
+	for _f in range(5):
+		await get_tree().process_frame
+	print("AUTOTEST scenario=", sim.state["scenario"], " status=", sim.scenario_status().size(), " days_left=", sim.scenario_days_left())
 	print("AUTOTEST done pop=", sim.state["population"], " money=", sim.state["treasury"])
 	_shot_frames_left = 6

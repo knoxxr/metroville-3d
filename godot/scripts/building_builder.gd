@@ -15,6 +15,11 @@ var mat_apt_white: ShaderMaterial
 var mat_apt_cream: ShaderMaterial
 var mat_apt_accents: Array[StandardMaterial3D] = []
 var mat_play: Array[StandardMaterial3D] = []
+var mat_neon_red: StandardMaterial3D
+var mat_sign_cols: Array[StandardMaterial3D] = []
+const SHOP_WORDS := ["약국", "치킨", "카페", "편의점", "병원", "노래방", "부동산", "은행", "분식", "미용실", "PC방", "안경", "꽃집",
+	"빵집", "정육점", "세탁소", "한의원", "치과", "태권도", "김밥", "국밥", "호프", "마트", "휴대폰"]
+const HAGWON_WORDS := ["수학학원", "영어학원", "입시학원", "논술학원", "과학학원", "국어학원"]
 var mat_junction: ShaderMaterial
 var mat_glass_blue: ShaderMaterial
 var mat_glass_gold: ShaderMaterial
@@ -86,6 +91,10 @@ func set_night_factor(night_val: float) -> void:
 	for m in facade_mats:
 		m.set_shader_parameter("night_factor", night_val)
 	mat_lamp_glow.emission_energy_multiplier = lerpf(0.5, 4.5, night_val)
+	if mat_neon_red != null:
+		mat_neon_red.emission_energy_multiplier = lerpf(0.4, 5.5, night_val)
+	for m in mat_sign_cols:
+		m.emission_energy_multiplier = lerpf(0.0, 1.6, night_val)
 
 # ---------------------------------------------------------------------------
 # Building entry point
@@ -139,6 +148,8 @@ func build_building(b: Dictionary) -> Node3D:
 				_build_skyscraper_detail(root, fw * 0.92, fw * 0.92, h, pick_facade_mat(b), btype, lvl, style)
 				if btype != "landmark":
 					_build_plaza_props(root, w, d, rng)
+	if b["status"] == "active" or b["status"] == "abandoned":
+		_korean_details(root, b, w, d, h, rng)
 	if b["status"] == "burning" and particles_enabled:
 		_add_smoke(root, Vector3(0, h + 1.0, 0), 1.8, true)
 		_add_smoke(root, Vector3(w * 0.25, h * 0.6, d * 0.3), 1.0, true)
@@ -266,7 +277,74 @@ func _gable(root: Node3D, center: Vector3, along_x: float, across: float, rise: 
 	if ridge_along_x:
 		n.rotation.y = PI * 0.5
 
+# ---------------------------------------------------------------------------
+# Korean street character: Hangul shop signs (간판), church neon crosses (교회 십자가)
+# ---------------------------------------------------------------------------
+func _korean_details(root: Node3D, b: Dictionary, w: float, d: float, h: float, rng: RandomNumberGenerator) -> void:
+	var t: String = b["type"]
+	var idh: int = (int(b["id"]) * 2654435761) % 1000
+	if (t == "com_low" or t == "mixed" or t == "com_high") and b["status"] == "active":
+		var words: Array = HAGWON_WORDS if b.get("hagwon", false) else SHOP_WORDS
+		var n := 1 if t == "com_high" else 2
+		for k in range(n):
+			var word: String = words[(idh / 7 + k * 5) % words.size()]
+			var sx := (w * 0.5 - 0.6) * (1.0 if k == 0 else -1.0)
+			var sh := minf(1.2 + 0.85 * float(word.length()), h * 0.8)
+			var sy := clampf(h * 0.55, sh * 0.5 + 2.6, maxf(sh * 0.5 + 2.6, h - sh * 0.5 - 0.5))
+			var cm: Material = mat_sign_cols[(idh + k * 3) % mat_sign_cols.size()]
+			spawn_box(root, Vector3(sx, sy, d * 0.5 + 0.4), Vector3(0.22, sh, 1.15), 0.0, cm)
+			var vt := ""
+			for ci in range(word.length()):
+				vt += word[ci] + ("\n" if ci < word.length() - 1 else "")
+			for face in [1.0, -1.0]:
+				var lb := Label3D.new()
+				lb.text = vt
+				lb.font_size = 72
+				lb.pixel_size = 0.0105
+				lb.outline_size = 10
+				lb.outline_modulate = Color(0, 0, 0, 0.6)
+				lb.line_spacing = -18.0
+				lb.position = Vector3(sx + 0.13 * face, sy, d * 0.5 + 0.4)
+				lb.rotation.y = PI * 0.5 * face
+				lb.visibility_range_end = 330.0
+				root.add_child(lb)
+	# A red neon cross on roughly one rooftop in nine low-rise blocks (lit at night)
+	if (t == "res_mid" or t == "com_low" or t == "mixed") and idh % 9 == 0:
+		var top := h + (1.0 if t != "res_mid" else 1.6)
+		var cz := -d * 0.2
+		spawn_box(root, Vector3(w * 0.25, top - 0.5, cz), Vector3(1.2, 1.0, 1.2), 0.0, mat_roof_dark)
+		spawn_box(root, Vector3(w * 0.25, top + 2.4, cz), Vector3(0.32, 4.8, 0.32), 0.0, mat_neon_red)
+		spawn_box(root, Vector3(w * 0.25, top + 3.5, cz), Vector3(2.2, 0.32, 0.32), 0.0, mat_neon_red)
+
+# 다가구 주택: two-to-three storey flat-roofed family house with green roof paint, water tank and outside stair
+func _build_dagagu(root: Node3D, w: float, d: float, h: float, lvl: int, rng: RandomNumberGenerator) -> void:
+	var bw := w * 0.72
+	var bd := d * 0.58
+	var bz := -d * 0.1
+	var hh := clampf(h, 6.6, 10.5)
+	var wall: Material = [mat_brick_red, mat_house_wall, mat_terracotta][rng.randi_range(0, 2)]
+	spawn_box(root, Vector3(0, 0.3 + hh * 0.5, bz), Vector3(bw, hh, bd), 0.0, wall)
+	spawn_box(root, Vector3(0, 0.3 + hh + 0.05, bz), Vector3(bw - 0.3, 0.12, bd - 0.3), 0.0, mat_roof_green)
+	for s in [-1.0, 1.0]:
+		spawn_box(root, Vector3(0, 0.3 + hh + 0.4, bz + s * (bd * 0.5 - 0.1)), Vector3(bw, 0.8, 0.2), 0.0, wall)
+		spawn_box(root, Vector3(s * (bw * 0.5 - 0.1), 0.3 + hh + 0.4, bz), Vector3(0.2, 0.8, bd), 0.0, wall)
+	var tank := add_mesh_node(root, "WaterTank", make_cyl(0.8, 0.8, 1.6), mat_aluminum)
+	tank.position = Vector3(bw * 0.25, 0.3 + hh + 0.9, bz - bd * 0.15)
+	# Outside stair climbing the side wall
+	var sx := bw * 0.5 + 0.7
+	spawn_beam(root, Vector3(sx, 0.4, bz + bd * 0.35), Vector3(sx, 0.3 + hh * 0.5, bz - bd * 0.3), 0.9, mat_concrete)
+	spawn_beam(root, Vector3(sx, 0.3 + hh * 0.5, bz - bd * 0.3), Vector3(sx, 0.3 + hh, bz + bd * 0.3), 0.9, mat_concrete)
+	# Windows with security bars feel: dark band, and a small front yard wall with gate
+	spawn_box(root, Vector3(0, 0.3 + hh * 0.62, bz + bd * 0.5 + 0.05), Vector3(bw * 0.7, 1.1, 0.08), 0.0, mat_car_glass)
+	spawn_box(root, Vector3(-w * 0.25, 0.95, d * 0.5 - 0.3), Vector3(w * 0.45, 1.3, 0.3), 0.0, mat_brick_red)
+	spawn_box(root, Vector3(w * 0.32, 0.95, d * 0.5 - 0.3), Vector3(w * 0.3, 1.3, 0.3), 0.0, mat_brick_red)
+	spawn_box(root, Vector3(w * 0.06, 1.0, d * 0.5 - 0.3), Vector3(1.6, 1.8, 0.1), 0.0, mat_blue_accent)
+	_yard_tree(root, Vector3(-w * 0.32, 0.3, d * 0.3), 0.8, rng)
+
 func _build_house(root: Node3D, w: float, d: float, h: float, style: int, lvl: int, rng: RandomNumberGenerator) -> void:
+	if style % 3 == 0 or lvl >= 3 and style % 3 == 1:
+		_build_dagagu(root, w, d, h, lvl, rng)
+		return
 	var wall_mat: Material = mat_house_wall
 	var roof_mat: Material = mat_roofs[rng.randi_range(0, mat_roofs.size() - 1)]
 	var stories := 1 if h < 8.0 else 2
@@ -951,6 +1029,13 @@ func _init_materials() -> void:
 		mat_apt_accents.append(std_mat(c, 0.5, 0.05))
 	for c in [Color(0.92, 0.26, 0.20), Color(0.98, 0.78, 0.16), Color(0.18, 0.52, 0.90), Color(0.30, 0.74, 0.32)]:
 		mat_play.append(std_mat(c, 0.55, 0.0))
+	mat_neon_red = _emissive(Color(1.0, 0.12, 0.10), 0.4)
+	for c in [Color(0.85, 0.12, 0.14), Color(0.10, 0.30, 0.72), Color(0.95, 0.70, 0.08), Color(0.10, 0.55, 0.30), Color(0.55, 0.15, 0.55), Color(0.92, 0.42, 0.10)]:
+		var sm := std_mat(c, 0.45, 0.0)
+		sm.emission_enabled = true
+		sm.emission = c
+		sm.emission_energy_multiplier = 0.0
+		mat_sign_cols.append(sm)
 	mat_wood_bench = std_mat(Color(0.50, 0.32, 0.17), 0.84, 0.0)
 	mat_wood_clad = std_mat(Color(0.58, 0.40, 0.24), 0.80, 0.0)
 	mat_industrial = std_mat(Color(0.56, 0.58, 0.60), 0.70, 0.30)

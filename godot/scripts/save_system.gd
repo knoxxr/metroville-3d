@@ -96,6 +96,9 @@ static func migrate(d: Dictionary) -> Dictionary:
 		# New state keys fall back to defaults; building construction dates are spread out
 		# in CitySimulation.load_dict() so older cities have redevelopment candidates.
 		fmt = 3
+	if fmt == 3:
+		# v1.4: policies and scenario progress live in the state dictionary (defaults: none / free play)
+		fmt = 4
 	d["save_format"] = fmt
 	return d
 
