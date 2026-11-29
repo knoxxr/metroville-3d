@@ -1161,7 +1161,10 @@ func _build_all_roads(net: RoadNetwork) -> void:
 		node_max_w[nid] = max_w
 		node_has_sidewalk[nid] = any_sw
 		if deg >= 3:
-			node_trim[nid] = max_w * 0.56 + 1.8
+			var max_sw := 0.0
+			for sid in node["segments"]:
+				max_sw = maxf(max_sw, RoadNetwork.ROAD_SPECS[net.segments[sid]["type"]]["sidewalk_w"])
+			node_trim[nid] = max_w * 0.5 + max_sw + 3.0
 		elif deg == 2:
 			node_trim[nid] = max_w * 0.42
 		else:
@@ -1214,57 +1217,180 @@ func _build_all_roads(net: RoadNetwork) -> void:
 		elif spec["sidewalks"] and elev >= 0:
 			_build_streetlamps(net, seg, spec, t_start, t_end)
 
-	# Clean unmarked weathered-asphalt intersection aprons + curbs + detailed 3-color traffic signal poles
+	# Intersections: polygon surface following each road's edges, filleted curb corners with sidewalks,
+	# and per-approach traffic signals (replaces the old round asphalt pads)
 	for node in net.nodes.values():
-		var deg: int = node["segments"].size()
-		if deg < 2:
-			continue
-		var nid: int = node["id"]
-		var apron_r: float = node_trim[nid] + 1.4
-
-		var j_mat: ShaderMaterial = B.mat_junction
-		var cyl := CylinderMesh.new()
-		cyl.top_radius = apron_r
-		cyl.bottom_radius = apron_r + 0.5
-		cyl.height = 0.52
-		cyl.radial_segments = 28
-		if net.node_level_full(nid, RoadNetwork.Elev.TUNNEL):
-			continue   # underground junction
-		var pad_y: float = maxf(node["pos"].y, TerrainField.sample_height(node["pos"].x, node["pos"].z))
-		if net.node_level_full(nid, RoadNetwork.Elev.ELEVATED):
-			var s0: Dictionary = net.segments[node["segments"][0]]
-			pad_y = net.sample_pos(s0, 0.0 if s0["start_id"] == nid else 1.0).y
-		var pad := B.add_mesh_node(roads_root, "Junction_%d" % nid, cyl, j_mat)
-		pad.position = Vector3(node["pos"].x, pad_y - 0.115, node["pos"].z)
-
-		if deg >= 3 and node_has_sidewalk[nid]:
-			var curb_cyl := CylinderMesh.new()
-			curb_cyl.top_radius = apron_r + 3.2
-			curb_cyl.bottom_radius = apron_r + 3.8
-			curb_cyl.height = 0.44
-			curb_cyl.radial_segments = 28
-			var curb_pad := B.add_mesh_node(roads_root, "JunctionCurb_%d" % nid, curb_cyl, B.mat_sidewalk)
-			curb_pad.position = Vector3(pad.position.x, pad.position.y - 0.10, pad.position.z)
-
-			# Detailed 3-Light Cantilever Traffic Signal Poles on diagonal corners
-			var corner: float = apron_r + 1.15
-			for sgn in [1.0, -1.0]:
-				var pole_pos := Vector3(pad.position.x + corner * 0.72 * sgn, pad.position.y + 0.25, pad.position.z + corner * 0.72 * sgn)
-				var mast := B.make_cyl(0.14, 0.22, 6.8)
-				var mn := B.add_mesh_node(roads_root, "SigMast", mast, B.mat_roof_dark)
-				mn.position = pole_pos + Vector3(0, 3.4, 0)
-				B.spawn_box(roads_root, pole_pos + Vector3(-1.9 * sgn, 6.55, 0), Vector3(3.9, 0.20, 0.20), 0.0, B.mat_roof_dark)
-				# Korean-style horizontal 4-aspect signal head (적·황·좌회전 화살표·녹) hung from the mast arm
-				var hx: float = pole_pos.x - 2.9 * float(sgn)
-				var hy: float = pole_pos.y + 6.12
-				B.spawn_box(roads_root, Vector3(hx, hy, pole_pos.z), Vector3(1.55, 0.42, 0.34), 0.0, B.mat_granite_dark)
-				var lens_mats := [B.mat_signal_red, B.mat_signal_amber, B.mat_signal_green, B.mat_signal_green]
-				for li in range(4):
-					B.spawn_box(roads_root, Vector3(hx - 0.56 + float(li) * 0.373, hy, pole_pos.z), Vector3(0.24, 0.24, 0.38), 0.0, lens_mats[li])
-				# Pedestrian walk indicator box lower on the pole
-				B.spawn_box(roads_root, pole_pos + Vector3(0, 3.1, 0), Vector3(0.32, 0.48, 0.36), 0.0, B.mat_granite_dark)
+		if node["segments"].size() >= 2:
+			_build_junction(net, node, node_trim, node_has_sidewalk[node["id"]])
 
 	B.batch(roads_root, 256.0)
+
+# Same trimming rule as the road ribbons (so junction edges meet the ribbons exactly)
+func _seg_trim_t(net: RoadNetwork, seg: Dictionary, node_trim: Dictionary) -> Vector2:
+	var seg_len: float = maxf(8.0, seg["length"])
+	var trim_s: float = minf(node_trim.get(seg["start_id"], 0.0), seg_len * 0.32)
+	var trim_e: float = minf(node_trim.get(seg["end_id"], 0.0), seg_len * 0.32)
+	var t0: float = trim_s / seg_len
+	var t1: float = 1.0 - trim_e / seg_len
+	if t1 <= t0 + 0.04:
+		return Vector2(0.0, 1.0)
+	return Vector2(t0, t1)
+
+static func _line_isect(p: Vector2, d: Vector2, q: Vector2, e: Vector2) -> Variant:
+	var den := d.x * e.y - d.y * e.x
+	if absf(den) < 1e-3:
+		return null
+	var w := q - p
+	var s := (w.x * e.y - w.y * e.x) / den
+	return p + d * s
+
+# Quadratic fillet from a to b around the curb corner (intersection of the two edge lines)
+static func _corner_curve(a: Vector3, da: Vector3, b: Vector3, db: Vector3, center: Vector3, n: int) -> Array:
+	var ctrl := Vector3((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5)
+	var hit = _line_isect(Vector2(a.x, a.z), Vector2(da.x, da.z), Vector2(b.x, b.z), Vector2(db.x, db.z))
+	if hit != null:
+		var h: Vector2 = hit
+		var lim := Vector2(a.x - center.x, a.z - center.z).length() + Vector2(b.x - center.x, b.z - center.z).length()
+		if Vector2(h.x - center.x, h.y - center.z).length() < lim:
+			ctrl = Vector3(h.x, ctrl.y, h.y)
+	var out: Array = []
+	for k in range(1, n):
+		var u := float(k) / float(n)
+		var p: Vector3 = a * (1.0 - u) * (1.0 - u) + ctrl * 2.0 * u * (1.0 - u) + b * u * u
+		p.y = lerpf(a.y, b.y, u)
+		out.append(p)
+	return out
+
+func _build_junction(net: RoadNetwork, node: Dictionary, node_trim: Dictionary, any_sw: bool) -> void:
+	var nid: int = node["id"]
+	if net.node_level_full(nid, RoadNetwork.Elev.TUNNEL):
+		return
+	var center: Vector3 = node["pos"]
+	var apps: Array = []
+	for sid in node["segments"]:
+		var seg: Dictionary = net.segments[sid]
+		var sp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
+		var tt := _seg_trim_t(net, seg, node_trim)
+		var at_start: bool = seg["start_id"] == nid
+		var t: float = tt.x if at_start else tt.y
+		var p := net.sample_pos(seg, t)
+		var ground: bool = not seg["is_bridge"] and int(seg.get("elev", 0)) == 0
+		if ground:
+			p.y = maxf(p.y, TerrainField.sample_height(p.x, p.z) + 0.16)
+		p.y += 0.16
+		var dir := net.sample_tangent(seg, t) * (1.0 if at_start else -1.0)
+		dir.y = 0.0
+		dir = dir.normalized()
+		var right := Vector3(-dir.z, 0.0, dir.x)
+		var hw: float = sp["asphalt_w"] * 0.5
+		var sw: float = sp["sidewalk_w"] if sp["sidewalks"] else 0.0
+		apps.append({"p": p, "dir": dir, "right": right, "hw": hw, "sw": sw, "ang": atan2(dir.z, dir.x),
+			"type": seg["type"], "ground": ground, "sidewalks": sp["sidewalks"]})
+	apps.sort_custom(func(x, y): return x["ang"] < y["ang"])
+	var n := apps.size()
+	var cy := 0.0
+	for a in apps:
+		cy += a["p"].y
+	var c := Vector3(center.x, cy / float(n), center.z)
+	# Boundary loop: each approach's left & right edge (slightly overlapping the ribbon), then the corner fillet
+	var ring: Array = []
+	var corners: Array = []   # per corner i (between approach i and i+1): [inner points]
+	for i in range(n):
+		var a: Dictionary = apps[i]
+		var b: Dictionary = apps[(i + 1) % n]
+		var la: Vector3 = a["p"] - a["right"] * a["hw"] + a["dir"] * 0.25
+		var ra: Vector3 = a["p"] + a["right"] * a["hw"] + a["dir"] * 0.25
+		var lb: Vector3 = b["p"] - b["right"] * b["hw"]
+		ring.append(la)
+		ring.append(ra)
+		var curve := _corner_curve(a["p"] + a["right"] * a["hw"], a["dir"], lb, b["dir"], c, 8)
+		corners.append(curve)
+		ring.append_array(curve)
+	# Asphalt surface (fan from the centre) with a skirt hiding any terrain seams
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for k in range(ring.size()):
+		var p0: Vector3 = ring[k]
+		var p1: Vector3 = ring[(k + 1) % ring.size()]
+		for v in [c, p0, p1]:
+			st.set_normal(Vector3.UP)
+			st.set_uv(Vector2(v.x, v.z) * 0.1)
+			st.add_vertex(v)
+		var d0 := p0 - Vector3(0, 0.6, 0)
+		var d1 := p1 - Vector3(0, 0.6, 0)
+		for v in [p0, p1, d1, p0, d1, d0]:
+			st.set_normal(Vector3.UP)
+			st.set_uv(Vector2(v.x, v.z) * 0.1)
+			st.add_vertex(v)
+	B.add_mesh_node(roads_root, "Junction_%d" % nid, st.commit(), B.mat_junction)
+	# Curb corners: sidewalk strips around each fillet, joining the approaches' sidewalks
+	if any_sw:
+		for i in range(n):
+			var a: Dictionary = apps[i]
+			var b: Dictionary = apps[(i + 1) % n]
+			var swa: float = a["sw"]
+			var swb: float = b["sw"]
+			if swa <= 0.0 and swb <= 0.0:
+				continue
+			var ia: Vector3 = a["p"] + a["right"] * a["hw"]
+			var ib: Vector3 = b["p"] - b["right"] * b["hw"]
+			var oa: Vector3 = ia + a["right"] * maxf(swa, 0.3)
+			var ob: Vector3 = ib - b["right"] * maxf(swb, 0.3)
+			var inner: Array = [ia] + corners[i] + [ib]
+			var outer: Array = [oa] + _corner_curve(oa, a["dir"], ob, b["dir"], c, 8) + [ob]
+			if outer.size() != inner.size():
+				continue
+			_curb_strip(inner, outer, B.mat_sidewalk_paver[a["type"] if a["sidewalks"] else b["type"]])
+	# Traffic signals: one horizontal head per approach, on a mast reaching over the approaching lanes
+	if n >= 3 and any_sw:
+		for a in apps:
+			if not a["sidewalks"] or not a["ground"]:
+				continue
+			var base: Vector3 = a["p"] - a["right"] * (a["hw"] + a["sw"] * 0.55) + a["dir"] * 0.6
+			base.y = TerrainField.sample_height(base.x, base.z) + 0.3
+			var mast := B.make_cyl(0.14, 0.22, 6.8)
+			var mn := B.add_mesh_node(roads_root, "SigMast", mast, B.mat_roof_dark)
+			mn.position = base + Vector3(0, 3.4, 0)
+			var reach: float = a["hw"] * 0.85 + a["sw"] * 0.55
+			var arm_end: Vector3 = base + a["right"] * reach + Vector3(0, 6.55, 0)
+			B.spawn_beam(roads_root, base + Vector3(0, 6.55, 0), arm_end, 0.2, B.mat_roof_dark)
+			var yaw := atan2(a["right"].x, a["right"].z) + PI * 0.5
+			var head: Vector3 = arm_end - a["right"] * 0.9 + Vector3(0, -0.35, 0)
+			B.spawn_box(roads_root, head, Vector3(1.55, 0.42, 0.34), yaw, B.mat_granite_dark)
+			var lens_mats := [B.mat_signal_red, B.mat_signal_amber, B.mat_signal_green, B.mat_signal_green]
+			for li in range(4):
+				B.spawn_box(roads_root, head + a["right"] * (-0.56 + float(li) * 0.373) + a["dir"] * 0.03, Vector3(0.24, 0.24, 0.36), yaw, lens_mats[li])
+			# Pedestrian signal & push-button box on the pole
+			B.spawn_box(roads_root, base + Vector3(0, 2.9, 0) + a["right"] * 0.25, Vector3(0.36, 0.6, 0.30), yaw, B.mat_granite_dark)
+			B.spawn_box(roads_root, base + Vector3(0, 3.05, 0) + a["right"] * 0.25 + a["dir"] * 0.16, Vector3(0.22, 0.18, 0.04), yaw, B.mat_signal_green)
+
+func _curb_strip(inner: Array, outer: Array, mat: Material) -> void:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var along := 0.0
+	for k in range(inner.size() - 1):
+		var i0: Vector3 = inner[k]
+		var i1: Vector3 = inner[k + 1]
+		var o0: Vector3 = outer[k]
+		var o1: Vector3 = outer[k + 1]
+		var lift := Vector3(0, 0.16, 0)
+		var v0 := along
+		along += i0.distance_to(i1) * 0.1
+		var v1 := along
+		var tops := [[i0 + lift, Vector2(0, v0)], [o1 + lift, Vector2(1, v1)], [o0 + lift, Vector2(1, v0)],
+			[i0 + lift, Vector2(0, v0)], [i1 + lift, Vector2(0, v1)], [o1 + lift, Vector2(1, v1)]]
+		for tv in tops:
+			st.set_normal(Vector3.UP)
+			st.set_uv(tv[1])
+			st.add_vertex(tv[0])
+		# Curb face towards the road and a skirt on the outside
+		for quad in [[i0 + lift, i1 + lift, i1 - Vector3(0, 0.55, 0), i0 - Vector3(0, 0.55, 0)], [o1 + lift, o0 + lift, o0 - Vector3(0, 0.55, 0), o1 - Vector3(0, 0.55, 0)]]:
+			for idx in [0, 1, 2, 0, 2, 3]:
+				st.set_normal(Vector3.UP)
+				st.set_uv(Vector2(0.02, v0))
+				st.add_vertex(quad[idx])
+	st.generate_normals()
+	B.add_mesh_node(roads_root, "CurbCorner", st.commit(), mat)
 
 func _extrude_ribbon(net: RoadNetwork, seg: Dictionary, slices: int, off_l: float, off_r: float, top_y: float, skirt_d: float, t_start: float = 0.0, t_end: float = 1.0) -> ArrayMesh:
 	var st := SurfaceTool.new()
