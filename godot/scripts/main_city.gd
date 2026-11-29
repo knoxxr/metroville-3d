@@ -36,6 +36,8 @@ var _icon_timer: float = 0.0
 var _tool: String = "inspect"   # inspect | road | zone | build | bulldoze | upgrade
 var _sub: String = ""
 var _road_type: int = RoadNetwork.RoadType.TWO_LANE
+var _elev: int = 0
+var _line_id: int = -1           # transit line being drawn (metro or bus tool)
 var _curved: bool = false
 var _brush: String = "fill"
 var _build_yaw: float = 0.0
@@ -79,6 +81,7 @@ func _ready() -> void:
 	hud.infoview_changed.connect(_set_infoview)
 	hud.tool_selected.connect(_on_tool_selected)
 	hud.road_curve_changed.connect(func(c): _curved = c; _cancel_draw())
+	hud.road_elev_changed.connect(func(e): _elev = e)
 	hud.zone_brush_changed.connect(func(b): _brush = b)
 	hud.bulldoze_building_requested.connect(func(bid): sim.bulldoze_by_id(bid))
 	hud.event_clicked.connect(_focus_event)
@@ -111,7 +114,10 @@ func _ready() -> void:
 		if arg == "--noae": cam_attr.auto_exposure_enabled = false
 		if arg == "--nodof": cam_attr.dof_blur_far_enabled = false
 		if arg == "--noprobe": probe.visible = false
+	var t_pre := Time.get_ticks_msec()
 	sim.reset_and_build_demo()
+	if OS.has_environment("MV_PROFILE"):
+		print("PROFILE pre_demo=%d demo+world=%d" % [t_pre - t_start, Time.get_ticks_msec() - t_pre])
 	_apply_lighting()
 	print("STARTUP_MS terrain=%d total=%d (%s)" % [t_terrain - t_start, Time.get_ticks_msec() - t_start, GameVersion.display()])
 	hud.refresh_telemetry(sim)
@@ -149,12 +155,15 @@ func _focus_event(pos: Vector3, bid: int) -> void:
 # ---------------------------------------------------------------------------
 func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 	_cancel_draw()
+	_finish_line()
 	_tool = tool_mode
 	_sub = sub_id
 	if tool_mode == "road" or tool_mode == "upgrade":
-		_road_type = {"two_lane": RoadNetwork.RoadType.TWO_LANE, "four_lane": RoadNetwork.RoadType.FOUR_LANE, "highway": RoadNetwork.RoadType.SIX_LANE_HIGHWAY}.get(sub_id, RoadNetwork.RoadType.TWO_LANE)
+		_road_type = {"two_lane": RoadNetwork.RoadType.TWO_LANE, "four_lane": RoadNetwork.RoadType.FOUR_LANE, "highway": RoadNetwork.RoadType.SIX_LANE_HIGHWAY,
+			"expressway": RoadNetwork.RoadType.EXPRESSWAY}.get(sub_id, RoadNetwork.RoadType.TWO_LANE)
 	cam.allow_left_pan = (_tool == "inspect")
-	cam.allow_right_orbit = not (_tool == "zone" or _tool == "road")
+	cam.allow_right_orbit = not (_tool == "zone" or _tool == "road" or _is_line_tool())
+	renderer.set_transit_overlay(_is_line_tool() or _tool == "transit_delete" or renderer.get_info_mode() == "transit" or _map_mode)
 	cam.cancel_drags()
 	renderer.hide_ghost()
 	renderer.hide_brush()
@@ -163,6 +172,105 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 	# Zoning grid visible whenever placing roads/zones (like classic city builders)
 	var show_grid := _tool == "zone" or _tool == "road" or renderer.get_info_mode() == "zoning"
 	renderer.set_zones_visible(show_grid, sim)
+
+func _is_line_tool() -> bool:
+	return _tool == "metro" or _tool == "bus"
+
+func _finish_line() -> void:
+	if _line_id < 0:
+		return
+	if _tool == "metro":
+		sim.metro_finish_line(_line_id)
+	elif _tool == "bus":
+		sim.bus_finish_line(_line_id)
+	_line_id = -1
+	renderer.update_road_preview([])
+	renderer.rebuild_transit(sim)
+
+func _line_click(pos: Vector3) -> void:
+	if _tool == "metro":
+		var fresh := _line_id < 0
+		if fresh:
+			_line_id = sim.metro_begin_line()
+		if not sim.metro_extend(_line_id, pos, _build_yaw) and fresh:
+			sim.metro_delete_line(_line_id)
+			_line_id = -1
+	else:
+		if not sim.is_unlocked_ms(CitySimulation.BUS_MS):
+			sim.notify.emit("인구 %s명 달성 시 해금" % CitySimulation.MILESTONES[CitySimulation.BUS_MS]["pop"], "error")
+			return
+		var fresh := _line_id < 0
+		if fresh:
+			_line_id = sim.bus_begin_line()
+		var err := sim.bus_add_stop(_line_id, pos)
+		if err != "":
+			sim.notify.emit(err, "error")
+			if fresh:
+				sim.bus_delete_line(_line_id)
+				_line_id = -1
+	renderer.rebuild_transit(sim)
+
+func _delete_line_at(pos: Vector3) -> void:
+	var st := sim.find_station_near(pos, 30.0)
+	if not st.is_empty():
+		for l in sim.station_lines(st["id"]):
+			sim.metro_delete_line(l["id"])
+			sim.notify.emit("지하철 %s 삭제" % l["name"], "info")
+	else:
+		var bl := sim.find_bus_line_near(pos)
+		if not bl.is_empty():
+			sim.bus_delete_line(bl["id"])
+	renderer.rebuild_transit(sim)
+
+func _update_line_hover() -> void:
+	var lines: Array = sim.metro_lines if _tool == "metro" else sim.bus_lines
+	var l := sim.find_line(lines, _line_id) if _line_id >= 0 else {}
+	var last := Vector3.INF
+	if not l.is_empty():
+		if _tool == "metro" and (l["stations"] as Array).size() > 0:
+			last = sim.get_building(l["stations"][l["stations"].size() - 1]).get("pos", Vector3.INF)
+		elif _tool == "bus" and (l["stops"] as Array).size() > 0:
+			last = l["stops"][l["stops"].size() - 1]
+	var cursor := _hover_world
+	var tip := ""
+	if _tool == "metro":
+		var st := sim.find_station_near(_hover_world)
+		if not st.is_empty():
+			cursor = st["pos"]
+			renderer.hide_ghost()
+			renderer.show_snap_marker(cursor, true)
+			tip = "기존 역 선택: %s" % ", ".join(sim.station_lines(st["id"]).map(func(x): return x["name"])) if not sim.station_lines(st["id"]).is_empty() else "기존 역 선택"
+		else:
+			var ev := sim.evaluate_placement("metro_station", _hover_world, _build_yaw)
+			renderer.show_ghost(ev, 6.0, CitySimulation.METRO_RADIUS)
+			renderer.show_snap_marker(Vector3.ZERO, false)
+			cursor = ev["pos"]
+			tip = "새 역 건설 ₩%s%s" % [SkylinesHUD._fmt_num(CitySimulation.BUILDING_SPECS["metro_station"]["cost"]), "" if ev["valid"] else "\n✖ " + ev["reason"]]
+		var head := ("%s · 역 %d개" % [l["name"], (l["stations"] as Array).size()]) if not l.is_empty() else "새 지하철 노선"
+		if last != Vector3.INF:
+			var dist := Vector2(last.x - cursor.x, last.z - cursor.z).length()
+			tip += "\n선로 %dm · ₩%s" % [int(dist), SkylinesHUD._fmt_num(sim.metro_track_cost(last, cursor))]
+		hud.show_tooltip("%s\n%s\n클릭: 역 추가 · 우클릭/Esc: 노선 완성" % [head, tip], _mouse_pos)
+	else:
+		var sn := sim.snap_bus_stop(_hover_world)
+		renderer.hide_ghost()
+		if sn.is_empty():
+			renderer.show_snap_marker(Vector3.ZERO, false)
+			hud.show_tooltip("보도가 있는 도로 위를 클릭해 정류장을 추가하세요", _mouse_pos)
+		else:
+			cursor = sn["road_pos"]
+			renderer.show_snap_marker(sn["pos"], true)
+			var head := ("%s · 정류장 %d곳" % [l["name"], (l["stops"] as Array).size()]) if not l.is_empty() else "새 버스 노선"
+			hud.show_tooltip("%s\n클릭: 정류장 추가 · 우클릭/Esc: 노선 완성 (순환 운행)" % head, _mouse_pos)
+	if last != Vector3.INF and cursor != Vector3.INF:
+		var pts: Array[Vector3] = []
+		for i in range(12):
+			var p := last.lerp(cursor, float(i) / 11.0)
+			p.y = TerrainField.sample_height(p.x, p.z) + 2.0
+			pts.append(p)
+		renderer.update_road_preview(pts, 5.0 if _tool == "metro" else 3.0, true)
+	else:
+		renderer.update_road_preview([])
 
 func _cancel_draw() -> void:
 	_draw_has_start = false
@@ -207,6 +315,7 @@ func _process(delta: float) -> void:
 	_icon_timer += delta
 	if _icon_timer >= 1.0:
 		_icon_timer = 0.0
+		renderer.rebuild_transit(sim)
 		renderer.refresh_icons(sim)
 		renderer.refresh_infoview(sim)
 		renderer.refresh_zones(sim)
@@ -277,6 +386,24 @@ func _update_hover() -> void:
 				hud.hide_tooltip()
 			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
 				_paint_at(_hover_world)
+		"complex":
+			var ev := sim.evaluate_complex(_sub, _hover_world, _build_yaw)
+			var cs: Dictionary = CitySimulation.COMPLEX_SIZES[_sub]
+			renderer.show_ghost(ev, 40.0, 0.0)
+			var tip := "아파트 %s · 약 %d세대 · 사업 승인 무료" % [cs["name"], int(CitySimulation.BUILDING_SPECS["apt_complex"]["res"] * float(cs["mul"]) / 2.5)]
+			tip += ("\n✖ " + ev["reason"]) if not ev["valid"] else "\n클릭: 단지 계획 승인 · R 회전"
+			hud.show_tooltip(tip, _mouse_pos)
+		"metro", "bus":
+			_update_line_hover()
+		"transit_delete":
+			var st := sim.find_station_near(_hover_world, 30.0)
+			var bl := sim.find_bus_line_near(_hover_world) if st.is_empty() else {}
+			if not st.is_empty() and not sim.station_lines(st["id"]).is_empty():
+				hud.show_tooltip("클릭: 노선 삭제 (%s)" % ", ".join(sim.station_lines(st["id"]).map(func(x): return x["name"])), _mouse_pos)
+			elif not bl.is_empty():
+				hud.show_tooltip("클릭: 버스 %s 삭제" % bl["name"], _mouse_pos)
+			else:
+				hud.show_tooltip("역이나 버스 정류장 위를 클릭하세요", _mouse_pos)
 		"build":
 			var ev := sim.evaluate_placement(_sub, _hover_world, _build_yaw)
 			var sp: Dictionary = CitySimulation.BUILDING_SPECS[_sub]
@@ -308,7 +435,7 @@ func _update_hover() -> void:
 					if _bulldozing:
 						sim.bulldoze_road(seg_id)
 				else:
-					var cost := int(sg["length"] / 10.0 * RoadNetwork.ROAD_SPECS[_road_type]["cost_10m"] * 0.6)
+					var cost := sim.upgrade_cost(sg, _road_type)
 					hud.show_tooltip("%s → %s 업그레이드 · ₩%s" % [RoadNetwork.ROAD_SPECS[sg["type"]]["name"], RoadNetwork.ROAD_SPECS[_road_type]["name"], SkylinesHUD._fmt_num(cost)], _mouse_pos)
 			else:
 				hud.hide_tooltip()
@@ -339,8 +466,9 @@ func _update_road_hover() -> void:
 	var sn := _snap_road_point(_hover_world)
 	var cursor: Vector3 = sn["pos"]
 	renderer.show_snap_marker(cursor, true)
+	var lvl_s := "" if _elev == 0 else " · %s" % RoadNetwork.ELEV_NAMES[_elev]
 	if not _draw_has_start:
-		hud.show_tooltip("%s\n클릭: 시작점%s" % [RoadNetwork.ROAD_SPECS[_road_type]["name"], " (교차로 연결)" if sn["snapped"] else ""], _mouse_pos)
+		hud.show_tooltip("%s%s\n클릭: 시작점%s\nPage Up/Down: 고가·지상·터널" % [RoadNetwork.ROAD_SPECS[_road_type]["name"], lvl_s, " (교차로 연결)" if sn["snapped"] else ""], _mouse_pos)
 		return
 	# Straight roads: snap length to whole zoning cells & angle to 5° when not snapped to a node
 	if not sn["snapped"] and not (_curved and not _draw_has_mid):
@@ -362,17 +490,27 @@ func _update_road_hover() -> void:
 	if _curved and not _draw_has_mid:
 		p3 = cursor
 	var c := RoadNetwork.controls_from_mid(p0, p3, mid)
+	var max_rise := 0.0
 	for i in range(24):
 		var t := float(i) / 23.0
 		var pt := RoadNetwork.eval_cubic(p0, c[0], c[1], p3, t)
-		pt.y = maxf(pt.y, TerrainField.sample_height(pt.x, pt.z))
+		var gy := TerrainField.sample_height(pt.x, pt.z)
+		max_rise = maxf(max_rise, gy - maxf(p0.y, p3.y))
+		if _elev > 0:
+			pt.y = maxf(gy, TerrainField.WATER_LEVEL) + RoadNetwork.ELEV_HEIGHT * clampf(minf(t, 1.0 - t) * 6.0, 0.0, 1.0)
+		elif _elev < 0:
+			pt.y = maxf(pt.y, gy) + 0.5
+		else:
+			pt.y = maxf(pt.y, gy)
 		pts.append(pt)
-	var cost := sim.road_cost(p0, p3, _road_type, mid)
+	var cost := sim.road_cost(p0, p3, _road_type, mid, _elev)
 	var ok: bool = sim.state["treasury"] >= cost and sim.is_road_unlocked(_road_type)
 	renderer.update_road_preview(pts, RoadNetwork.half_total_width(_road_type), ok)
 	var length := RoadNetwork.estimate_length(p0, c[0], c[1], p3, 16)
 	var hint := "클릭: 곡률점 지정" if (_curved and not _draw_has_mid) else "클릭: 건설 · 우클릭/Esc: 취소"
-	hud.show_tooltip("길이 %dm · ₩%s%s\n%s" % [int(length), SkylinesHUD._fmt_num(cost), "" if ok else " (자금 부족)", hint], _mouse_pos)
+	if _elev == 0 and max_rise > 22.0:
+		hint += "\n산을 넘습니다 — Page Down: 터널"
+	hud.show_tooltip("%s%s · 길이 %dm · ₩%s%s\n%s" % [RoadNetwork.ROAD_SPECS[_road_type]["name"], lvl_s, int(length), SkylinesHUD._fmt_num(cost), "" if ok else " (자금 부족)", hint], _mouse_pos)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
@@ -393,9 +531,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F9: _load_slot(SaveSystem.QUICK)
 			KEY_R:
 				_build_yaw += PI * 0.25
+			KEY_PAGEUP, KEY_PAGEDOWN:
+				if _tool == "road":
+					_elev = clampi(_elev + (1 if event.keycode == KEY_PAGEUP else -1), -1, 1)
+					hud.set_elev(_elev)
 			KEY_ESCAPE:
 				if _map_mode:
 					_set_map_mode(false)
+				elif _line_id >= 0:
+					_finish_line()
 				elif _draw_has_start:
 					_cancel_draw()
 				elif not hud.close_panels():
@@ -412,6 +556,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if _tool == "road" and mb.pressed:
 				_cancel_draw()
+			elif _is_line_tool() and mb.pressed:
+				_finish_line()
 			elif _tool == "zone":
 				_painting = -1 if mb.pressed else 0
 				if mb.pressed:
@@ -441,6 +587,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				_paint_at(hit["pos"])
 			"build":
 				sim.place_service(_sub, hit["pos"], _build_yaw)
+			"complex":
+				sim.place_complex(_sub, hit["pos"], _build_yaw)
+			"metro", "bus":
+				_line_click(hit["pos"])
+			"transit_delete":
+				_delete_line_at(hit["pos"])
 			"bulldoze":
 				_bulldozing = true
 				var b := _pick_building(mb.position)
@@ -466,7 +618,7 @@ func _road_click() -> void:
 		_draw_has_mid = true
 	else:
 		var mid = _draw_mid if (_curved and _draw_has_mid) else null
-		var res := sim.build_road(_draw_start, pos, _road_type, mid)
+		var res := sim.build_road(_draw_start, pos, _road_type, mid, _elev)
 		if not res.is_empty():
 			_draw_start = _snap_road_point(pos)["pos"]
 		_draw_has_mid = false
@@ -516,6 +668,7 @@ func _raycast_ground(screen_pos: Vector2) -> Dictionary:
 
 func _set_infoview(mode: String) -> void:
 	renderer.set_infoview(mode, sim)
+	renderer.set_transit_overlay(mode == "transit" or _map_mode or _is_line_tool())
 	var show_grid := _tool == "zone" or _tool == "road" or mode == "zoning"
 	renderer.set_zones_visible(show_grid, sim)
 
@@ -908,6 +1061,14 @@ func _parse_cli_screenshot_args() -> void:
 			_shot_path = arg.substr(13)
 			_shot_frames_left = 40
 	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--cam="):
+			# --cam=dx,dz,yaw,pitch,dist (offsets from the map centre) for precise debug shots
+			var v := arg.substr(6).split(",")
+			if v.size() >= 5:
+				var tx := TerrainField.WORLD_CENTER + float(v[0])
+				var tz := TerrainField.WORLD_CENTER + float(v[1])
+				cam.target = Vector3(tx, TerrainField.sample_height(tx, tz), tz)
+				cam.yaw_deg = float(v[2]); cam.pitch_deg = float(v[3]); cam.distance = float(v[4])
 		match arg:
 			"--preset=satellite":
 				cam.set_satellite_overview()
@@ -971,6 +1132,45 @@ func _parse_cli_screenshot_args() -> void:
 				cam.yaw_deg = 20.0; cam.pitch_deg = 26.0; cam.distance = 140.0
 			"--preset=autotest":
 				_autotest()
+			"--preset=complex":
+				for b in sim.buildings:
+					if b["type"] == "apt_complex":
+						cam.target = b["pos"] + Vector3(0, 20, 0)
+						cam.yaw_deg = rad_to_deg(b["yaw"]) + 30.0
+						break
+				cam.pitch_deg = 30.0; cam.distance = 260.0
+			"--preset=tunnel":
+				cam.target = Vector3(TerrainField.WORLD_CENTER + 420.0, 40.0, TerrainField.WORLD_CENTER - 1000.0)
+				cam.yaw_deg = 150.0; cam.pitch_deg = 24.0; cam.distance = 260.0
+			"--preset=viaduct":
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 760.0, 30.0, TerrainField.WORLD_CENTER - 300.0)
+				cam.yaw_deg = 340.0; cam.pitch_deg = 18.0; cam.distance = 190.0
+			"--preset=expressway":
+				var ez: float = TerrainField.WORLD_CENTER - 300.0
+				cam.target = Vector3(TerrainField.river_center_x(ez) - 60.0, 26.0, ez)
+				cam.yaw_deg = 250.0; cam.pitch_deg = 22.0; cam.distance = 170.0
+			"--preset=villa":
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 420.0, 28.0, TerrainField.WORLD_CENTER + 60.0)
+				cam.yaw_deg = 60.0; cam.pitch_deg = 28.0; cam.distance = 120.0
+			"--preset=station":
+				var best: Dictionary = {}
+				for b in sim.buildings:
+					if b["type"] == "metro_station" and (best.is_empty() or b["pos"].x > best["pos"].x):
+						best = b
+				if not best.is_empty():
+					cam.target = best["pos"] + Vector3(0, 4, 0)
+				cam.yaw_deg = 30.0; cam.pitch_deg = 42.0; cam.distance = 85.0
+			"--preset=transit":
+				hud.set_active_infoview("transit")
+				_set_infoview("transit")
+				cam.target = Vector3(TerrainField.WORLD_CENTER, 30.0, TerrainField.WORLD_CENTER)
+				cam.yaw_deg = 0.0; cam.pitch_deg = 60.0; cam.distance = 1500.0
+			"--preset=zonetool":
+				hud.select_tool_external("zoning")
+				hud.set_active_infoview("zoning")
+				_set_infoview("zoning")
+			"--preset=transittool":
+				hud.select_tool_external("transit")
 			"--preset=night":
 				_light_mode = LightPreset.NIGHT
 				_apply_lighting()
@@ -1009,7 +1209,8 @@ func _parse_cli_screenshot_args() -> void:
 # Scripted input play-test (drives the real mouse event path) — used by CI screenshots
 # ---------------------------------------------------------------------------
 func _send_click(world: Vector3, button: int = MOUSE_BUTTON_LEFT) -> void:
-	var sp := cam.unproject_position(world)
+	# Injected events are in window pixels; the viewport may be stretched (content scale)
+	var sp: Vector2 = get_viewport().get_final_transform() * cam.unproject_position(world)
 	var mm := InputEventMouseMotion.new()
 	mm.position = sp
 	mm.global_position = sp
@@ -1069,7 +1270,80 @@ func _autotest() -> void:
 	hud.select_tool_external("roads")
 	_on_tool_selected("upgrade", "four_lane")
 	await _send_click(Vector3(cx - 175.0, 24.0, cz + 100.0))
-	for mode in ["power", "water", "traffic", "landvalue", "happiness", "pollution", "level", "fire", "edu", "park", "zoning", "none"]:
+	print("AUTOTEST stage2: elevated road")
+	sim.state["unlock_all"] = true
+	cam.target = Vector3(cx - 170.0, 24.0, cz + 50.0)
+	cam.yaw_deg = 0.0; cam.pitch_deg = 70.0; cam.distance = 620.0
+	cam.snap_immediately()
+	for _f in range(45):
+		await get_tree().process_frame
+	for wp in [Vector3(cx - 100.0, 24.0, cz + 80.0), Vector3(cx - 100.0, 24.0, cz - 120.0), Vector3(cx - 330.0, 24.0, cz + 160.0)]:
+		var spp := cam.unproject_position(wp)
+		print("AUTOTEST probe ", spp, " over_ui=", hud.is_pointer_over_ui(spp))
+	hud.select_tool_external("roads")
+	_elev = 1
+	hud.set_elev(1)
+	var segs_before := sim.roads.segments.size()
+	await _send_click(Vector3(cx - 100.0, 24.0, cz + 80.0))
+	await _send_click(Vector3(cx - 100.0, 24.0, cz - 120.0))
+	await _send_click(Vector3(cx - 100.0, 24.0, cz - 120.0), MOUSE_BUTTON_RIGHT)
+	var elev_n := 0
+	for sg in sim.roads.segments.values():
+		if int(sg.get("elev", 0)) == 1:
+			elev_n += 1
+	print("AUTOTEST elevated segs=", elev_n, " (total ", segs_before, "->", sim.roads.segments.size(), ")")
+	_elev = 0
+	hud.set_elev(0)
+	print("AUTOTEST complex")
+	hud.select_tool_external("zoning")
+	_on_tool_selected("complex", "S")
+	var placed_c := false
+	for k in range(30):
+		var cp := Vector3(cx - 175.0 - 70.0 - float(k % 5) * 6.0, 24.0, cz + 60.0 - float(k / 5) * 12.0)
+		if sim.evaluate_complex("S", cp, _build_yaw)["valid"]:
+			await _send_click(cp)
+			placed_c = true
+			break
+	var nc := 0
+	for b in sim.buildings:
+		if b["type"] == "apt_complex": nc += 1
+	print("AUTOTEST complex placed=", nc, " tried=", placed_c)
+	print("AUTOTEST bus line")
+	sim.notify.connect(func(t, k): if k == "error": print("AUTOTEST notify: ", t))
+	cam.target = Vector3(cx - 175.0, 24.0, cz + 110.0)
+	cam.snap_immediately()
+	for _f in range(10):
+		await get_tree().process_frame
+	hud.select_tool_external("transit")
+	print("AUTOTEST tool=", _tool)
+	await _send_click(Vector3(cx - 175.0, 24.0, cz + 25.0))
+	await _send_click(Vector3(cx - 175.0, 24.0, cz + 135.0))
+	await _send_click(Vector3(cx - 175.0, 24.0, cz + 135.0), MOUSE_BUTTON_RIGHT)
+	print("AUTOTEST bus lines=", sim.bus_lines.size(), " buses=", sim.buses.size())
+	for l in sim.bus_lines:
+		print("AUTOTEST   line ok=", l["ok"], " open=", l["open"], " stops=", (l["stops"] as Array).size(), " segs=", (l["segs"] as Array).size(), " len=", int(l["length"]))
+	print("AUTOTEST metro line")
+	_on_tool_selected("metro", "")
+	var last_st := Vector3.ZERO
+	for base in [Vector3(cx - 300.0, 24.0, cz + 60.0), Vector3(cx - 40.0, 24.0, cz + 170.0)]:
+		for k in range(40):
+			var cand: Vector3 = base + Vector3(float(k % 8) * 9.0 - 36.0, 0.0, float(k / 8) * 9.0 - 18.0)
+			if sim.evaluate_placement("metro_station", cand, _build_yaw)["valid"]:
+				await _send_click(cand)
+				last_st = cand
+				break
+	await _send_click(last_st, MOUSE_BUTTON_RIGHT)
+	print("AUTOTEST metro lines=", sim.metro_lines.size(), " stations=", (sim.metro_lines[0]["stations"] as Array).size() if sim.metro_lines.size() > 0 else 0)
+	for i in range(20):
+		sim.step_frame(1.0, 1.0)
+		await get_tree().process_frame
+	print("AUTOTEST transit share=%.2f riders=%d" % [sim.state["transit_share"], sim.state["transit_riders"]])
+	_on_tool_selected("transit_delete", "")
+	if sim.bus_lines.size() > 0:
+		await _send_click(sim.bus_lines[0]["stops"][0])
+	print("AUTOTEST after delete bus lines=", sim.bus_lines.size())
+	hud.reset_tools()
+	for mode in ["power", "water", "traffic", "landvalue", "happiness", "pollution", "level", "fire", "edu", "park", "zoning", "transit", "none"]:
 		hud.set_active_infoview(mode)
 		_set_infoview(mode)
 		await get_tree().process_frame

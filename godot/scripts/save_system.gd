@@ -80,6 +80,17 @@ static func migrate(d: Dictionary) -> Dictionary:
 	if fmt == 0:
 		# pre-release saves had no format field; nothing to transform
 		fmt = 1
+	if fmt == 1:
+		# v1.2: road segments gain an elevation field (index 12) and the city gains transit lines.
+		# Missing values default to "at grade" / "no lines" in the loaders, so only the
+		# renamed zone colours/semantics change (zone ids are unchanged).
+		var sim: Dictionary = d.get("sim", {})
+		if not sim.has("metro_lines"):
+			sim["metro_lines"] = []
+		if not sim.has("bus_lines"):
+			sim["bus_lines"] = []
+		d["sim"] = sim
+		fmt = 2
 	d["save_format"] = fmt
 	return d
 

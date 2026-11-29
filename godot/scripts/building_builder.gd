@@ -7,6 +7,14 @@ extends RefCounted
 var mat_road_2: ShaderMaterial
 var mat_road_4: ShaderMaterial
 var mat_road_6: ShaderMaterial
+var mat_road_x: ShaderMaterial
+var mat_tunnel_dark: StandardMaterial3D
+var mat_sound_wall: StandardMaterial3D
+var mat_roof_green: StandardMaterial3D
+var mat_apt_white: ShaderMaterial
+var mat_apt_cream: ShaderMaterial
+var mat_apt_accents: Array[StandardMaterial3D] = []
+var mat_play: Array[StandardMaterial3D] = []
 var mat_junction: ShaderMaterial
 var mat_glass_blue: ShaderMaterial
 var mat_glass_gold: ShaderMaterial
@@ -97,7 +105,9 @@ func build_building(b: Dictionary) -> Node3D:
 	rng.seed = int(b["id"]) * 7919 + style * 31 + lvl
 
 	smoke_enabled = particles_enabled and b["status"] == "active"
-	if b["status"] == "building":
+	if btype == "apt_complex":
+		_build_complex(root, b, rng)
+	elif b["status"] == "building":
 		_build_construction(root, w, d, h, rng)
 	else:
 		_build_lot(root, btype, w, d, rng)
@@ -116,6 +126,9 @@ func build_building(b: Dictionary) -> Node3D:
 			"res_low": _build_house(root, w, d, h, style, lvl, rng)
 			"com_low": _build_shop(root, w, d, h, style, rng)
 			"res_high": _build_apartment(root, w, d, h, pick_facade_mat(b), style, rng)
+			"res_mid": _build_villa(root, w, d, h, style, rng)
+			"mixed": _build_mixed(root, w, d, h, pick_facade_mat(b), style, rng)
+			"metro_station": _build_metro_entrance(root, w, d)
 			"com_high", "office", "landmark":
 				var fw := minf(w, d)
 				_build_skyscraper_detail(root, fw * 0.92, fw * 0.92, h, pick_facade_mat(b), btype, lvl, style)
@@ -129,12 +142,12 @@ func build_building(b: Dictionary) -> Node3D:
 	batch(root)
 	var mi: MeshInstance3D = (root.get_meta("merged") if root.has_meta("merged") else null)
 	if mi != null:
-		var tints: Array = HOUSE_TINTS if btype == "res_low" or btype == "com_low" else TOWER_TINTS
+		var tints: Array = HOUSE_TINTS if btype == "res_low" or btype == "com_low" or btype == "res_mid" else TOWER_TINTS
 		var tint: Color = tints[rng.randi_range(0, tints.size() - 1)]
 		var abandoned: bool = b["status"] == "abandoned" or b["status"] == "burning"
 		if abandoned:
 			tint = tint * Color(0.78, 0.74, 0.70)
-		var shop: bool = btype == "com_low" or btype == "com_high"
+		var shop: bool = btype == "com_low" or btype == "com_high" or btype == "mixed"
 		var code := (128 if shop else 0) + (64 if abandoned else 0) + (int(b["id"]) * 37) % 64
 		var attr := Color(clampf(tint.r, 0.0, 1.0), clampf(tint.g, 0.0, 1.0), clampf(tint.b, 0.0, 1.0), 1.0 - float(code) / 255.0)
 		mi.mesh = _bake_facade_attr(mi.mesh, attr)
@@ -164,7 +177,13 @@ func pick_facade_mat(b: Dictionary) -> Material:
 		"com_high":
 			return [mat_glass_gold, mat_glass_blue, mat_glass_dark][st % 3]
 		"res_high":
-			return [mat_stone_white, mat_terracotta, mat_brick_red, mat_stone_white][st % 4]
+			return [mat_apt_white, mat_terracotta, mat_apt_cream, mat_stone_white][st % 4]
+		"mixed":
+			return [mat_glass_blue, mat_apt_white, mat_glass_dark, mat_apt_cream][st % 4]
+		"apt_complex":
+			return [mat_apt_white, mat_apt_cream][st % 2]
+		"res_mid":
+			return [mat_brick_red, mat_house_wall, mat_terracotta][st % 3]
 		"res_low":
 			return mat_house_wall
 		"com_low":
@@ -185,7 +204,8 @@ func _build_lot(root: Node3D, btype: String, w: float, d: float, rng: RandomNumb
 		"res_low", "park", "school", "university": surf = mat_lawn
 		"ind", "solar", "water": surf = mat_asphalt_lot
 		"wind": surf = mat_lawn
-		"res_high", "office", "com_high", "landmark", "hospital", "police", "fire", "com_low": surf = mat_paving
+		"res_high", "office", "com_high", "landmark", "hospital", "police", "fire", "com_low", "mixed", "metro_station": surf = mat_paving
+		"res_mid": surf = mat_asphalt_lot
 	spawn_box(root, Vector3(0, 0.26, 0), Vector3(w + 0.7, 0.12, d + 0.7), 0.0, surf)
 
 func _build_construction(root: Node3D, w: float, d: float, h: float, rng: RandomNumberGenerator) -> void:
@@ -395,6 +415,238 @@ func _build_apartment(root: Node3D, w: float, d: float, h: float, fmat: Material
 	spawn_box(root, Vector3(0, 3.6, tz + td * 0.5 + 1.4), Vector3(tw * 0.34, 0.25, 2.8), 0.0, mat_aluminum)
 	_build_plaza_props(root, w, d, rng)
 
+# ---------------------------------------------------------------------------
+# Korean housing types
+# ---------------------------------------------------------------------------
+# 다세대·빌라: open piloti parking at ground level, 4 floors above, green-painted flat roof with a steel water tank
+func _build_villa(root: Node3D, w: float, d: float, h: float, style: int, rng: RandomNumberGenerator) -> void:
+	var bw := w * 0.86
+	var bd := d * 0.74
+	var bz := -d * 0.06
+	var pil := 3.0
+	var fmat: Material = [mat_brick_red, mat_house_wall, mat_terracotta][style % 3]
+	# Piloti columns & slab
+	for ix in [-0.5, 0.0, 0.5]:
+		for iz in [-0.5, 0.5]:
+			spawn_box(root, Vector3(bw * float(ix) * 0.92, pil * 0.5, bz + bd * float(iz) * 0.9), Vector3(0.55, pil, 0.55), 0.0, mat_concrete)
+	spawn_box(root, Vector3(0, pil * 0.5, bz - bd * 0.32), Vector3(bw * 0.34, pil, bd * 0.32), 0.0, mat_concrete)   # stair core
+	spawn_box(root, Vector3(0, pil + 0.2, bz), Vector3(bw + 0.3, 0.4, bd + 0.3), 0.0, mat_concrete)
+	for k in range(2):
+		_parked_car(root, Vector3(-bw * 0.25 + float(k) * bw * 0.5, 0.3, bz + bd * 0.22), 0.0, rng)
+	var body_h := maxf(4.0, h - pil)
+	spawn_box(root, Vector3(0, pil + body_h * 0.5, bz), Vector3(bw, body_h, bd), 0.0, fmat)
+	# Front balconies (glazed) on alternating sides
+	var y := pil + 1.4
+	while y < h - 1.5:
+		spawn_box(root, Vector3(-bw * 0.22, y, bz + bd * 0.5 + 0.5), Vector3(bw * 0.42, 1.1, 1.0), 0.0, mat_car_glass)
+		spawn_box(root, Vector3(bw * 0.24, y, bz + bd * 0.5 + 0.5), Vector3(bw * 0.36, 1.1, 1.0), 0.0, mat_car_glass)
+		y += FLOOR_H_V
+	# Roof: parapet, green waterproofing, stair house, stainless water tank
+	spawn_box(root, Vector3(0, h + 0.08, bz), Vector3(bw - 0.4, 0.16, bd - 0.4), 0.0, mat_roof_green)
+	spawn_box(root, Vector3(0, h + 0.45, bz + bd * 0.5 - 0.1), Vector3(bw, 0.9, 0.2), 0.0, mat_concrete)
+	spawn_box(root, Vector3(0, h + 0.45, bz - bd * 0.5 + 0.1), Vector3(bw, 0.9, 0.2), 0.0, mat_concrete)
+	spawn_box(root, Vector3(0, h + 1.4, bz - bd * 0.28), Vector3(bw * 0.3, 2.8, bd * 0.26), 0.0, fmat)
+	var tank := add_mesh_node(root, "WaterTank", make_cyl(1.0, 1.0, 1.9), mat_aluminum)
+	tank.position = Vector3(bw * 0.28, h + 1.1, bz + bd * 0.12)
+	tank.rotation.z = PI * 0.5
+	spawn_box(root, Vector3(bw * 0.28, h + 0.3, bz + bd * 0.12), Vector3(1.8, 0.4, 1.4), 0.0, mat_granite_dark)
+
+const FLOOR_H_V := 2.9
+
+# 주상복합: retail podium with signage, residential tower above
+func _build_mixed(root: Node3D, w: float, d: float, h: float, fmat: Material, style: int, rng: RandomNumberGenerator) -> void:
+	var pw := w * 0.92
+	var pd := d * 0.86
+	var pod_h := 8.0
+	spawn_box(root, Vector3(0, pod_h * 0.5, 0), Vector3(pw, pod_h, pd), 0.0, mat_glass_dark)
+	spawn_box(root, Vector3(0, pod_h + 0.3, 0), Vector3(pw + 0.6, 0.6, pd + 0.6), 0.0, mat_concrete)
+	# Dense shop signs on the podium front (간판)
+	var n := 4 + style % 3
+	for i in range(n):
+		var x := -pw * 0.5 + pw * (float(i) + 0.5) / float(n)
+		spawn_box(root, Vector3(x, 3.6, pd * 0.5 + 0.25), Vector3(pw / float(n) * 0.86, 0.9, 0.2), 0.0, mat_awnings[(i + style) % mat_awnings.size()])
+		spawn_box(root, Vector3(x, 6.6, pd * 0.5 + 0.25), Vector3(pw / float(n) * 0.7, 0.8, 0.2), 0.0, mat_awnings[(i + style + 2) % mat_awnings.size()])
+	var tw := pw * 0.62
+	var td := pd * 0.58
+	var body_h := maxf(6.0, h - pod_h)
+	spawn_box(root, Vector3(0, pod_h + body_h * 0.5, -pd * 0.1), Vector3(tw, body_h, td), 0.0, fmat)
+	spawn_box(root, Vector3(0, h + 1.2, -pd * 0.1), Vector3(tw * 0.7, 2.4, td * 0.7), 0.0, mat_concrete)
+	spawn_box(root, Vector3(0, h - 1.2, -pd * 0.1 + td * 0.5 + 0.05), Vector3(tw * 0.9, 1.6, 0.1), 0.0, mat_apt_accents[style % mat_apt_accents.size()])
+	_roof_clutter(root, Vector3(0, pod_h + 0.6, pd * 0.3), pw * 0.8, pd * 0.25, rng, false)
+
+# Subway entrance (지하철 출입구): glazed canopy over the stairs, vent tower and a line badge
+func _build_metro_entrance(root: Node3D, w: float, d: float) -> void:
+	for sx in [-1.0, 1.0]:
+		var c := Vector3(sx * w * 0.24, 0, d * 0.05)
+		spawn_box(root, c + Vector3(0, 0.25, 0), Vector3(3.6, 0.5, 7.0), 0.0, mat_granite_dark)
+		spawn_box(root, c + Vector3(0, -0.6, 0.4), Vector3(2.8, 1.2, 5.6), 0.0, mat_tunnel_dark)
+		for side in [-1.0, 1.0]:
+			spawn_box(root, c + Vector3(side * 1.75, 1.6, 0), Vector3(0.12, 3.2, 6.8), 0.0, mat_car_glass)
+		spawn_box(root, c + Vector3(0, 3.3, 0), Vector3(4.0, 0.25, 7.4), 0.0, mat_aluminum)
+		spawn_box(root, c + Vector3(0, 3.0, -3.2), Vector3(3.6, 1.4, 0.15), 0.0, mat_car_glass)
+	# Ventilation tower and badge pole
+	spawn_box(root, Vector3(0, 1.6, -d * 0.32), Vector3(3.2, 3.2, 2.4), 0.0, mat_concrete)
+	spawn_box(root, Vector3(0, 3.3, -d * 0.32), Vector3(3.4, 0.2, 2.6), 0.0, mat_granite_dark)
+	var pole := add_mesh_node(root, "SignPole", make_cyl(0.12, 0.14, 5.0), mat_aluminum)
+	pole.position = Vector3(0, 2.5, d * 0.38)
+	var badge := add_mesh_node(root, "Badge", make_cyl(0.9, 0.9, 0.18), mat_blue_accent)
+	badge.position = Vector3(0, 5.1, d * 0.38)
+	badge.rotation.x = PI * 0.5
+	var lbl := Label3D.new()
+	lbl.text = "역"
+	lbl.font_size = 96
+	lbl.pixel_size = 0.012
+	lbl.outline_size = 0
+	lbl.position = Vector3(0, 5.1, d * 0.38 + 0.12)
+	lbl.visibility_range_end = 500.0
+	root.add_child(lbl)
+
+# ---------------------------------------------------------------------------
+# Apartment complex (아파트 단지): rows of slab/tower blocks with 동 numbers, ring road, parking,
+# playground, landscaping, a commercial building and gate at the entrance.
+# ---------------------------------------------------------------------------
+func complex_layout(w: float, d: float, h: float, seed_v: int) -> Array:
+	var r := RandomNumberGenerator.new()
+	r.seed = seed_v
+	var out: Array = []
+	var front_res := 26.0
+	var inset := 11.0
+	var z0 := -d * 0.5 + inset
+	var z1 := d * 0.5 - front_res
+	var avail_w := w - inset * 2.0
+	var row := 0
+	var z := z0
+	var num := 101
+	while true:
+		var tower := (row % 2 == 1) and r.randf() < 0.7
+		var depth := 22.0 if tower else 13.5
+		if z + depth > z1:
+			break
+		var blen := 22.0 if tower else 34.0
+		var gap := 12.0 if tower else 11.0
+		var n := maxi(1, int((avail_w + gap) / (blen + gap)))
+		var used := float(n) * blen + float(n - 1) * gap
+		var x := -used * 0.5 + blen * 0.5
+		for i in range(n):
+			var hh := h * r.randf_range(0.82, 1.0)
+			out.append({"x": x, "z": z + depth * 0.5, "w": blen, "d": depth, "h": hh, "tower": tower, "num": num})
+			num += 1
+			x += blen + gap
+		z += depth + maxf(14.0, h * 0.34)
+		row += 1
+	return out
+
+func _build_complex(root: Node3D, b: Dictionary, rng: RandomNumberGenerator) -> void:
+	var w: float = b["w"]
+	var d: float = b["d"]
+	var h: float = b["h"]
+	var status: String = b["status"]
+	spawn_box(root, Vector3(0, -1.6, 0), Vector3(w + 1.0, 3.6, d + 1.0), 0.0, mat_concrete)
+	if status == "planned":
+		# Cleared site with hoarding and a sales billboard (분양 예정)
+		spawn_box(root, Vector3(0, 0.22, 0), Vector3(w, 0.1, d), 0.0, mat_dirt)
+		for s in [-1.0, 1.0]:
+			spawn_box(root, Vector3(0, 1.2, s * d * 0.5), Vector3(w, 2.4, 0.15), 0.0, mat_apt_accents[0])
+			spawn_box(root, Vector3(s * w * 0.5, 1.2, 0), Vector3(0.15, 2.4, d), 0.0, mat_apt_accents[0])
+		spawn_box(root, Vector3(0, 6.0, d * 0.5 - 2.0), Vector3(16.0, 6.0, 0.4), 0.0, mat_white_mark)
+		spawn_box(root, Vector3(-5.0, 1.5, d * 0.5 - 2.0), Vector3(0.4, 3.0, 0.4), 0.0, mat_aluminum)
+		spawn_box(root, Vector3(5.0, 1.5, d * 0.5 - 2.0), Vector3(0.4, 3.0, 0.4), 0.0, mat_aluminum)
+		var lbl := Label3D.new()
+		lbl.text = "%s\n분양 예정" % b.get("name", "")
+		lbl.font_size = 72
+		lbl.pixel_size = 0.03
+		lbl.modulate = Color(0.10, 0.20, 0.40)
+		lbl.outline_size = 0
+		lbl.position = Vector3(0, 6.0, d * 0.5 - 1.75)
+		lbl.visibility_range_end = 1400.0
+		root.add_child(lbl)
+		return
+	var lay := complex_layout(w, d, h, int(b["id"]) * 131 + 7)
+	var building := status == "building"
+	spawn_box(root, Vector3(0, 0.22, 0), Vector3(w, 0.1, d), 0.0, mat_dirt if building else mat_lawn)
+	if not building:
+		# Ring road, parking bays and the entrance plaza
+		spawn_box(root, Vector3(0, 0.3, d * 0.5 - 15.0), Vector3(w - 10.0, 0.08, 7.0), 0.0, mat_asphalt_lot)
+		spawn_box(root, Vector3(-w * 0.5 + 5.5, 0.3, 0), Vector3(6.0, 0.08, d - 10.0), 0.0, mat_asphalt_lot)
+		spawn_box(root, Vector3(w * 0.5 - 5.5, 0.3, 0), Vector3(6.0, 0.08, d - 10.0), 0.0, mat_asphalt_lot)
+		spawn_box(root, Vector3(0, 0.3, -d * 0.5 + 5.0), Vector3(w - 10.0, 0.08, 5.0), 0.0, mat_asphalt_lot)
+		spawn_box(root, Vector3(0, 0.3, d * 0.5 - 4.0), Vector3(14.0, 0.08, 8.0), 0.0, mat_paving)
+		for i in range(int((w - 30.0) / 6.0)):
+			var px := -w * 0.5 + 15.0 + float(i) * 6.0
+			if absf(px) < 22.0:
+				continue
+			if rng.randf() < 0.72:
+				_parked_car(root, Vector3(px, 0.32, d * 0.5 - 20.5), PI * 0.5, rng)
+		# Perimeter hedge with a gap for the gate
+		spawn_box(root, Vector3(-w * 0.25 - 5.0, 0.8, d * 0.5 - 0.6), Vector3(w * 0.5 - 10.0, 1.4, 1.0), 0.0, mat_hedge)
+		spawn_box(root, Vector3(w * 0.25 + 5.0, 0.8, d * 0.5 - 0.6), Vector3(w * 0.5 - 10.0, 1.4, 1.0), 0.0, mat_hedge)
+		spawn_box(root, Vector3(0, 0.8, -d * 0.5 + 0.6), Vector3(w, 1.4, 1.0), 0.0, mat_hedge)
+		spawn_box(root, Vector3(-w * 0.5 + 0.6, 0.8, 0), Vector3(1.0, 1.4, d), 0.0, mat_hedge)
+		spawn_box(root, Vector3(w * 0.5 - 0.6, 0.8, 0), Vector3(1.0, 1.4, d), 0.0, mat_hedge)
+		# Gate pillars with the complex name
+		for s in [-1.0, 1.0]:
+			spawn_box(root, Vector3(s * 7.5, 2.0, d * 0.5 - 0.6), Vector3(1.6, 4.0, 1.6), 0.0, mat_granite_dark)
+		var gl := Label3D.new()
+		gl.text = String(b.get("name", ""))
+		gl.font_size = 64
+		gl.pixel_size = 0.02
+		gl.position = Vector3(0, 4.4, d * 0.5 - 0.4)
+		gl.modulate = Color(0.95, 0.92, 0.80)
+		gl.visibility_range_end = 700.0
+		root.add_child(gl)
+		# 단지 내 상가 (two-storey retail) beside the gate
+		var cw := minf(30.0, w * 0.26)
+		spawn_box(root, Vector3(w * 0.5 - cw * 0.5 - 8.0, 3.6, d * 0.5 - 9.0), Vector3(cw, 7.2, 9.0), 0.0, mat_shop_wall)
+		for i in range(4):
+			spawn_box(root, Vector3(w * 0.5 - cw - 8.0 + cw * (float(i) + 0.5) / 4.0, 2.8, d * 0.5 - 4.4), Vector3(cw / 4.0 * 0.8, 0.8, 0.2), 0.0, mat_awnings[i % mat_awnings.size()])
+		# Playground (놀이터) with sand and play equipment
+		var pg := Vector3(-w * 0.5 + 22.0, 0.0, d * 0.5 - 34.0)
+		spawn_box(root, pg + Vector3(0, 0.3, 0), Vector3(14.0, 0.1, 10.0), 0.0, mat_dirt)
+		spawn_box(root, pg + Vector3(-3.0, 1.4, 0), Vector3(2.4, 2.8, 2.4), 0.0, mat_play[0])
+		spawn_box(root, pg + Vector3(-1.0, 1.0, 0), Vector3(3.0, 0.2, 0.9), 0.4, mat_play[1])
+		spawn_box(root, pg + Vector3(3.0, 1.2, 2.0), Vector3(3.2, 0.15, 0.15), 0.0, mat_play[2])
+		spawn_box(root, pg + Vector3(3.0, 0.6, -2.0), Vector3(1.6, 1.2, 1.6), 0.0, mat_play[3])
+	var accent: Material = mat_apt_accents[int(b["id"]) % mat_apt_accents.size()]
+	var fmat: Material = pick_facade_mat(b)
+	for dong in lay:
+		var dp := Vector3(dong["x"], 0.0, dong["z"])
+		var dw: float = dong["w"]
+		var dd: float = dong["d"]
+		var dh: float = dong["h"]
+		if building:
+			var ch := dh * clampf(1.0 - float(b.get("build_t", 20.0)) / 44.0, 0.15, 0.9)
+			spawn_box(root, dp + Vector3(0, ch * 0.5, 0), Vector3(dw * 0.96, ch, dd * 0.9), 0.0, mat_concrete)
+			spawn_box(root, dp + Vector3(0, ch * 0.5, dd * 0.47), Vector3(dw, ch, 0.15), 0.0, mat_aluminum)
+			var cp := dp + Vector3(dw * 0.5 + 2.5, 0, 0)
+			spawn_box(root, cp + Vector3(0, (ch + 12.0) * 0.5, 0), Vector3(1.1, ch + 12.0, 1.1), 0.0, mat_crane)
+			spawn_beam(root, cp + Vector3(-4.0, ch + 12.0, 0), cp + Vector3(-dw * 0.9, ch + 12.0, 0), 0.7, mat_crane)
+			continue
+		# Piloti entrance band, body, rooftop crown with the accent colour
+		spawn_box(root, dp + Vector3(0, 1.6, 0), Vector3(dw * 0.94, 3.2, dd * 0.86), 0.0, mat_granite_dark)
+		spawn_box(root, dp + Vector3(0, 3.2 + (dh - 3.2) * 0.5, 0), Vector3(dw, dh - 3.2, dd), 0.0, fmat)
+		spawn_box(root, dp + Vector3(0, dh + 0.5, 0), Vector3(dw + 0.4, 1.0, dd + 0.4), 0.0, mat_concrete)
+		# Lift machine rooms on the roof, a thin accent crown and a brand band below the parapet
+		spawn_box(root, dp + Vector3(-dw * 0.22, dh + 2.0, 0), Vector3(dw * 0.16, 3.0, dd * 0.5), 0.0, mat_concrete)
+		spawn_box(root, dp + Vector3(dw * 0.22, dh + 2.0, 0), Vector3(dw * 0.16, 3.0, dd * 0.5), 0.0, mat_concrete)
+		spawn_box(root, dp + Vector3(0, dh + 1.15, 0), Vector3(dw + 0.5, 0.5, dd + 0.5), 0.0, accent)
+		spawn_box(root, dp + Vector3(0, dh + 0.1, 0), Vector3(dw - 1.0, 0.12, dd - 1.0), 0.0, mat_roof_green)
+		spawn_box(root, dp + Vector3(0, dh - 2.0, dd * 0.5 + 0.06), Vector3(dw * 0.98, 1.2, 0.12), 0.0, accent)
+		# End-wall accent stripe and 동 number (101동 …)
+		spawn_box(root, dp + Vector3(dw * 0.5 + 0.06, dh * 0.55, dd * 0.18), Vector3(0.12, dh * 0.8, 1.6), 0.0, accent)
+		var nl := Label3D.new()
+		nl.text = "%d" % dong["num"]
+		nl.font_size = 128
+		nl.pixel_size = 0.05
+		nl.modulate = Color(0.16, 0.20, 0.28)
+		nl.outline_size = 0
+		nl.position = dp + Vector3(dw * 0.5 + 0.14, dh - 5.0, -dd * 0.12)
+		nl.rotation.y = PI * 0.5
+		nl.visibility_range_end = 1600.0
+		root.add_child(nl)
+		# Trees between the blocks
+		for k in range(3):
+			_yard_tree(root, dp + Vector3(-dw * 0.4 + dw * 0.4 * float(k), 0.3, dd * 0.5 + 5.5), rng.randf_range(0.8, 1.1), rng)
+
 # Rooftop mechanical equipment: AC condensers, vents, solar arrays, dishes, access hatches
 func _roof_clutter(root: Node3D, c: Vector3, w: float, d: float, rng: RandomNumberGenerator, tall: bool) -> void:
 	var n := rng.randi_range(2, 5)
@@ -556,9 +808,11 @@ func _init_materials() -> void:
 	mat_road_2.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[0]["asphalt_w"])
 	mat_road_4.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[1]["asphalt_w"])
 	mat_road_6.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[2]["asphalt_w"])
+	mat_road_x = ShaderMaterial.new(); mat_road_x.shader = road_sh; mat_road_x.set_shader_parameter("lane_count", 4)
+	mat_road_x.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[3]["asphalt_w"])
 	mat_junction = ShaderMaterial.new(); mat_junction.shader = load("res://shaders/junction_asphalt.gdshader")
 	var an := TextureKit.asphalt_normal()
-	for rm in [mat_road_2, mat_road_4, mat_road_6, mat_junction]:
+	for rm in [mat_road_2, mat_road_4, mat_road_6, mat_road_x, mat_junction]:
 		rm.set_shader_parameter("asphalt_normal", an)
 
 	var sh: Shader = load("res://shaders/skyscraper_interior.gdshader")
@@ -571,6 +825,9 @@ func _init_materials() -> void:
 	mat_brick_red = _facade(sh, Color(0.62, 0.31, 0.25), Color(0.36, 0.44, 0.54), 0.26, 1.0, 0.46, 0.31)
 	mat_house_wall = _facade(sh, Color(0.93, 0.91, 0.86), Color(0.34, 0.44, 0.52), 0.25, 1.0, 0.42, 0.30)
 	mat_shop_wall = _facade(sh, Color(0.86, 0.80, 0.70), Color(0.34, 0.44, 0.52), 0.25, 1.0, 0.40, 0.28)
+	# Korean apartment facades: white / cream concrete with dense punched windows
+	mat_apt_white = _facade(sh, Color(0.93, 0.93, 0.91), Color(0.36, 0.48, 0.58), 0.22, 1.0, 0.50, 0.32)
+	mat_apt_cream = _facade(sh, Color(0.92, 0.88, 0.80), Color(0.36, 0.46, 0.56), 0.22, 1.0, 0.50, 0.32)
 
 	var sw_sh: Shader = load("res://shaders/sidewalk.gdshader")
 	for rt in RoadNetwork.ROAD_SPECS.keys():
@@ -597,6 +854,17 @@ func _init_materials() -> void:
 	mat_red_accent = std_mat(Color(0.78, 0.16, 0.15), 0.45, 0.05)
 	mat_blue_accent = std_mat(Color(0.12, 0.40, 0.74), 0.38, 0.1)
 	mat_white_mark = std_mat(Color(0.94, 0.95, 0.96), 0.65, 0.0)
+	mat_tunnel_dark = std_mat(Color(0.03, 0.03, 0.035), 1.0, 0.0)
+	mat_sound_wall = std_mat(Color(0.55, 0.72, 0.70), 0.15, 0.1)
+	mat_sound_wall.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat_sound_wall.albedo_color.a = 0.55
+	mat_sound_wall.cull_mode = BaseMaterial3D.CULL_DISABLED
+	# Green waterproof roof paint seen on most Korean flat roofs (옥상 방수 페인트)
+	mat_roof_green = std_mat(Color(0.30, 0.55, 0.38), 0.7, 0.0)
+	for c in [Color(0.10, 0.36, 0.62), Color(0.62, 0.16, 0.18), Color(0.16, 0.48, 0.34), Color(0.78, 0.52, 0.16), Color(0.36, 0.30, 0.56)]:
+		mat_apt_accents.append(std_mat(c, 0.5, 0.05))
+	for c in [Color(0.92, 0.26, 0.20), Color(0.98, 0.78, 0.16), Color(0.18, 0.52, 0.90), Color(0.30, 0.74, 0.32)]:
+		mat_play.append(std_mat(c, 0.55, 0.0))
 	mat_wood_bench = std_mat(Color(0.50, 0.32, 0.17), 0.84, 0.0)
 	mat_wood_clad = std_mat(Color(0.58, 0.40, 0.24), 0.80, 0.0)
 	mat_industrial = std_mat(Color(0.56, 0.58, 0.60), 0.70, 0.30)
