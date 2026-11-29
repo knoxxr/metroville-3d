@@ -13,6 +13,9 @@ signal view_preset_requested(preset: String)
 signal new_city_requested
 signal demo_requested
 signal quality_changed(level: int)
+signal save_requested(slot: String)
+signal load_requested(slot: String)
+signal map_mode_toggled
 
 const ACCENT := Color(0.18, 0.66, 0.92)
 const PANEL_BG := Color(0.07, 0.10, 0.15, 0.93)
@@ -85,6 +88,8 @@ var _ms_progress: ProgressBar
 var _ms_label: Label
 var _menu_panel: PanelContainer
 var _quality_buttons: Array[Button] = []
+var _slot_labels: Dictionary = {}
+var _btn_map: Button
 
 var _insp: PanelContainer
 var _insp_title: Label
@@ -314,6 +319,9 @@ func _build_top_left() -> void:
 	var b_ms := _icon_btn("milestone", Vector2(44, 44), "마일스톤 (F2)")
 	b_ms.pressed.connect(func(): _toggle_panel(_ms_panel))
 	hb.add_child(_reg(b_ms))
+	_btn_map = _icon_btn("map", Vector2(44, 44), "지도 · 토지 매입 (M)")
+	_btn_map.pressed.connect(func(): map_mode_toggled.emit())
+	hb.add_child(_reg(_btn_map))
 
 func _build_news() -> void:
 	var cc := CenterContainer.new()
@@ -938,14 +946,20 @@ func _refresh_milestones() -> void:
 func _build_menu_panel() -> void:
 	_menu_panel = _panel()
 	_menu_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_menu_panel.offset_left = -250; _menu_panel.offset_right = -14; _menu_panel.offset_top = 64
+	_menu_panel.offset_left = -380; _menu_panel.offset_right = -14; _menu_panel.offset_top = 64
 	_menu_panel.visible = false
 	_root.add_child(_reg(_menu_panel))
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(350, 540)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_menu_panel.add_child(sc)
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 6)
-	_menu_panel.add_child(vb)
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vb.custom_minimum_size.x = 330
+	sc.add_child(vb)
 	vb.add_child(_label("메뉴", 14, Color(0.70, 0.88, 1.0)))
-	var b_new := Button.new(); b_new.text = "새 도시 시작 (빈 땅 · ₩70,000)"; b_new.custom_minimum_size = Vector2(220, 36)
+	var b_new := Button.new(); b_new.text = "새 도시 시작 (빈 땅 · ₩60,000)"; b_new.custom_minimum_size = Vector2(220, 36)
 	_style_btn(b_new, Color(0.08, 0.40, 0.30))
 	b_new.pressed.connect(func(): _menu_panel.visible = false; new_city_requested.emit())
 	vb.add_child(b_new)
@@ -953,6 +967,27 @@ func _build_menu_panel() -> void:
 	_style_btn(b_demo, BTN_BG)
 	b_demo.pressed.connect(func(): _menu_panel.visible = false; demo_requested.emit())
 	vb.add_child(b_demo)
+	vb.add_child(_label("저장 · 불러오기 (F5 빠른 저장 · F9 빠른 열기)", 12, Color(0.70, 0.88, 1.0)))
+	for slot in SaveSystem.SLOTS + [SaveSystem.QUICK, SaveSystem.AUTO]:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		vb.add_child(row)
+		var lab := _label("", 11, TEXT_DIM)
+		lab.custom_minimum_size = Vector2(220, 0)
+		lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.add_child(lab)
+		_slot_labels[slot] = lab
+		var sl: String = slot
+		if slot in SaveSystem.SLOTS:
+			var bs := Button.new(); bs.text = "저장"; bs.custom_minimum_size = Vector2(46, 28); bs.focus_mode = Control.FOCUS_NONE
+			_style_btn(bs, Color(0.08, 0.40, 0.30))
+			bs.pressed.connect(func(): save_requested.emit(sl))
+			row.add_child(bs)
+		var bl := Button.new(); bl.text = "열기"; bl.custom_minimum_size = Vector2(46, 28); bl.focus_mode = Control.FOCUS_NONE
+		_style_btn(bl, BTN_BG)
+		bl.pressed.connect(func(): load_requested.emit(sl))
+		row.add_child(bl)
 	vb.add_child(_label("그래픽 품질 (최고: SDFGI 전역 조명)", 12, Color(0.70, 0.88, 1.0)))
 	var qh := HBoxContainer.new()
 	qh.add_theme_constant_override("separation", 4)
@@ -967,8 +1002,29 @@ func _build_menu_panel() -> void:
 		qb.pressed.connect(func(): quality_changed.emit(lv))
 		qh.add_child(qb)
 		_quality_buttons.append(qb)
-	var help := _label("팁: 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도\n· B 철거 · I 정보뷰 · R 건물 회전\n· Esc: 도구 취소", 12, TEXT_DIM)
+	var ver := _label("Metroville 3D %s · 세이브 포맷 %d · 지형 v%d" % [GameVersion.display(), GameVersion.SAVE_FORMAT, TerrainField.TERRAIN_VERSION], 11, Color(0.5, 0.6, 0.7))
+	ver.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ver.custom_minimum_size.x = 320
+	vb.add_child(ver)
+	var help := _label("팁: 지도(M)에서 1km 토지를 매입해 도시를 넓힐 수 있습니다. 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도\n· B 철거 · I 정보뷰 · R 건물 회전\n· Esc: 도구 취소", 12, TEXT_DIM)
+	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	help.custom_minimum_size.x = 320
 	vb.add_child(help)
+
+func refresh_save_slots() -> void:
+	var names := {"slot1": "슬롯 1", "slot2": "슬롯 2", "slot3": "슬롯 3", "quick": "빠른 저장", "autosave": "자동 저장"}
+	for slot in _slot_labels.keys():
+		var info := SaveSystem.info(slot)
+		var lab: Label = _slot_labels[slot]
+		if info.is_empty():
+			lab.text = "%s: 비어 있음" % names[slot]
+		else:
+			var dt := Time.get_datetime_dict_from_unix_time(int(info["saved_at"]) + 9 * 3600)
+			lab.text = "%s: %s · 인구 %s · %d일차\n  v%s · %02d/%02d %02d:%02d" % [names[slot], info.get("city", "?"), _fmt_num(int(info.get("population", 0))),
+				int(info.get("day", 0)), info.get("version", "?"), dt["month"], dt["day"], dt["hour"], dt["minute"]]
+
+func set_map_active(on: bool) -> void:
+	_style_btn(_btn_map, ACCENT if on else BTN_BG)
 
 func set_quality_label(_name: String, q: int) -> void:
 	for i in range(_quality_buttons.size()):
@@ -986,6 +1042,8 @@ func _toggle_panel(p: Control) -> void:
 		_refresh_econ(_sim.state)
 	if p == _ms_panel and show:
 		_refresh_milestones()
+	if p == _menu_panel and show:
+		refresh_save_slots()
 
 func toggle_infoview_panel() -> void:
 	_toggle_panel(_iv_panel)

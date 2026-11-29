@@ -180,6 +180,15 @@ static func draw_icon(ci: CanvasItem, key: String, c: Vector2, r: float, col: Co
 		"none", "eye":
 			ci.draw_colored_polygon(_p(c, r, [[-0.95, 0.0], [-0.5, -0.45], [0.0, -0.55], [0.5, -0.45], [0.95, 0.0], [0.5, 0.45], [0.0, 0.55], [-0.5, 0.45]]), col)
 			ci.draw_circle(c, r * 0.3, Color(0, 0, 0, 0.6))
+		"map":
+			ci.draw_colored_polygon(_p(c, r, [[-0.9, -0.7], [-0.3, -0.9], [0.3, -0.7], [0.9, -0.9], [0.9, 0.7], [0.3, 0.9], [-0.3, 0.7], [-0.9, 0.9]]), dim)
+			ci.draw_line(c + Vector2(-0.3, -0.9) * r, c + Vector2(-0.3, 0.7) * r, col, lw)
+			ci.draw_line(c + Vector2(0.3, -0.7) * r, c + Vector2(0.3, 0.9) * r, col, lw)
+			ci.draw_circle(c + Vector2(0.55, -0.2) * r, r * 0.16, col)
+		"save":
+			ci.draw_colored_polygon(_p(c, r, [[-0.8, -0.85], [0.55, -0.85], [0.85, -0.55], [0.85, 0.85], [-0.8, 0.85]]), col)
+			ci.draw_rect(Rect2(c + Vector2(-0.45, -0.85) * r, Vector2(0.8, 0.5) * r), Color(0, 0, 0, 0.45))
+			ci.draw_rect(Rect2(c + Vector2(-0.5, 0.15) * r, Vector2(1.0, 0.55) * r), Color(0, 0, 0, 0.3))
 		"chart":
 			ci.draw_line(c + Vector2(-0.85, 0.85) * r, c + Vector2(0.85, 0.85) * r, dim, lw)
 			ci.draw_polyline(_p(c, r, [[-0.8, 0.5], [-0.35, 0.1], [0.05, 0.3], [0.75, -0.65]]), col, lw * 1.2)

@@ -52,6 +52,9 @@ var _hover_target: GeometryInstance3D
 var _info_mode: String = "none"
 var _overlay_img: Image
 var _overlay_tex: ImageTexture
+var _tiles_img: Image
+var _tiles_tex: ImageTexture
+var map_mode: bool = false
 
 # Forest bookkeeping (so trees can be cleared when roads/buildings arrive)
 var _tree_layers: Array = []      # Array of {"mm": MultiMesh, "group": int, "off": Vector3, "twist": float}
@@ -123,6 +126,8 @@ func _ready() -> void:
 
 	_overlay_img = Image.create(CitySimulation.MAP_RES, CitySimulation.MAP_RES, false, Image.FORMAT_RGBA8)
 	_overlay_tex = ImageTexture.create_from_image(_overlay_img)
+	_tiles_img = Image.create(CitySimulation.TILES_N, CitySimulation.TILES_N, false, Image.FORMAT_RGBA8)
+	_tiles_tex = ImageTexture.create_from_image(_tiles_img)
 
 	_init_vehicle_multimeshes()
 	set_street_light_budget(street_lights_max)
@@ -426,14 +431,14 @@ func set_hover(sim: CitySimulation, bid: int, seg_id: int) -> void:
 	if target != null:
 		target.material_overlay = _hover_mat
 	elif _info_mode != "none":
-		set_infoview(_info_mode, sim)
+		refresh_infoview(sim)
 
 func clear_hover(sim: CitySimulation) -> void:
 	if _hover_target != null and is_instance_valid(_hover_target):
 		_hover_target.material_overlay = null
 	_hover_target = null
 	if _info_mode != "none":
-		set_infoview(_info_mode, sim)
+		refresh_infoview(sim)
 
 func update_road_preview(points: Array[Vector3], half_w: float = 4.5, valid: bool = true) -> void:
 	if points.size() < 2:
@@ -539,41 +544,52 @@ func set_infoview(mode: String, sim: CitySimulation) -> void:
 			terrain_mat.set_shader_parameter("overlay_strength", 1.0)
 
 func _paint_overlay(mode: String, sim: CitySimulation) -> void:
+	# Only the developed footprint is painted (the map is 512 x 512 over 16 km)
 	var res := CitySimulation.MAP_RES
-	var near := PackedByteArray()
-	near.resize(res * res)
+	_overlay_img.fill(Color(0, 0, 0, 0))
+	var near := {}
+	var lo := Vector2i(res, res)
+	var hi := Vector2i(-1, -1)
 	for c in sim.zones.cells.values():
-		near[CitySimulation.map_index(c["pos"].x, c["pos"].z)] = 1
+		var g := Vector2i(clampi(int(c["pos"].x / CitySimulation.MAP_CELL), 0, res - 1), clampi(int(c["pos"].z / CitySimulation.MAP_CELL), 0, res - 1))
+		near[g] = true
 	for b in sim.buildings:
-		near[CitySimulation.map_index(b["pos"].x, b["pos"].z)] = 1
-	var near2 := near.duplicate()
-	for z in range(1, res - 1):
-		for x in range(1, res - 1):
-			if near[z * res + x] == 1:
-				for dz in [-1, 0, 1]:
-					for dx in [-1, 0, 1]:
-						near2[(z + dz) * res + x + dx] = 1
+		var g := Vector2i(clampi(int(b["pos"].x / CitySimulation.MAP_CELL), 0, res - 1), clampi(int(b["pos"].z / CitySimulation.MAP_CELL), 0, res - 1))
+		near[g] = true
+	for g in near.keys():
+		lo = Vector2i(mini(lo.x, g.x), mini(lo.y, g.y))
+		hi = Vector2i(maxi(hi.x, g.x), maxi(hi.y, g.y))
+	if hi.x < 0:
+		_overlay_tex.update(_overlay_img)
+		return
+	var pad := 20
+	lo = Vector2i(maxi(0, lo.x - pad), maxi(0, lo.y - pad))
+	hi = Vector2i(mini(res - 1, hi.x + pad), mini(res - 1, hi.y + pad))
 	var key := ""
 	match mode:
 		"landvalue": key = "lv"
 		"pollution": key = "poll"
 		"fire", "police", "health", "edu", "park": key = mode
-	for z in range(res):
-		for x in range(res):
-			var i := z * res + x
+	if key == "":
+		_overlay_tex.update(_overlay_img)
+		return
+	for z in range(lo.y, hi.y + 1):
+		for x in range(lo.x, hi.x + 1):
+			var v: float = sim.map_at(key, z * res + x)
 			var col := Color(0, 0, 0, 0)
-			if key != "":
-				var v: float = sim.maps[key][i]
-				if key == "lv":
+			if key == "lv":
+				var nearby := near.has(Vector2i(x, z)) or near.has(Vector2i(x + 1, z)) or near.has(Vector2i(x - 1, z)) or near.has(Vector2i(x, z + 1)) or near.has(Vector2i(x, z - 1))
+				if nearby:
 					col = _ramp(v / 80.0)
-					col.a = 0.72 if near2[i] == 1 else 0.0
-				elif key == "poll":
-					col = Color(0.55, 0.36, 0.12)
-					col.a = clampf(v, 0.0, 1.0) * 0.9
-				else:
-					col = SVC_COLORS[key]
-					col.a = clampf(v, 0.0, 1.0) * 0.78
-			_overlay_img.set_pixel(x, z, col)
+					col.a = 0.72
+			elif key == "poll":
+				col = Color(0.55, 0.36, 0.12)
+				col.a = clampf(v, 0.0, 1.0) * 0.9
+			else:
+				col = SVC_COLORS[key]
+				col.a = clampf(v, 0.0, 1.0) * 0.78
+			if col.a > 0.0:
+				_overlay_img.set_pixel(x, z, col)
 	_overlay_tex.update(_overlay_img)
 
 func refresh_infoview(sim: CitySimulation) -> void:
@@ -587,6 +603,25 @@ func refresh_infoview(sim: CitySimulation) -> void:
 func refresh_icons(sim: CitySimulation) -> void:
 	for b in sim.buildings:
 		_update_icon(b)
+
+func set_map_mode(on: bool, sim: CitySimulation) -> void:
+	map_mode = on
+	refresh_tiles(sim)
+	if terrain_mat != null:
+		terrain_mat.set_shader_parameter("map_mode", 1.0 if on else 0.0)
+		terrain_mat.set_shader_parameter("tiles_tex", _tiles_tex)
+		terrain_mat.set_shader_parameter("tile_size", CitySimulation.TILE)
+	icons_root.visible = not on
+
+func refresh_tiles(sim: CitySimulation) -> void:
+	for tz in range(CitySimulation.TILES_N):
+		for tx in range(CitySimulation.TILES_N):
+			var t := Vector2i(tx, tz)
+			var owned := sim.owned_tiles.has(t)
+			var why := sim.can_buy_tile(t)
+			var buyable := not owned and (why == "" or why.begins_with("자금"))
+			_tiles_img.set_pixel(tx, tz, Color(1.0 if owned else 0.0, 1.0 if buyable else 0.0, 0.0, 1.0))
+	_tiles_tex.update(_tiles_img)
 
 func get_info_mode() -> String:
 	return _info_mode
@@ -695,7 +730,7 @@ func _init_vehicle_multimeshes() -> void:
 	rng.seed = 77
 	var boat_cols := [Color(0.95, 0.96, 0.97), Color(0.78, 0.16, 0.14), Color(0.12, 0.30, 0.58), Color(0.95, 0.80, 0.20)]
 	for i in range(BOAT_COUNT):
-		_boats.append({"z": rng.randf_range(1350.0, 3300.0), "dir": 1.0 if i % 2 == 0 else -1.0, "speed": rng.randf_range(5.0, 9.0), "col": boat_cols[i % boat_cols.size()]})
+		_boats.append({"z": TerrainField.WORLD_CENTER + rng.randf_range(-700.0, 4800.0), "dir": 1.0 if i % 2 == 0 else -1.0, "speed": rng.randf_range(5.0, 9.0), "col": boat_cols[i % boat_cols.size()]})
 
 # ---------------------------------------------------------------------------
 # Ambient life: pedestrians on sidewalks & boats on the river
@@ -767,9 +802,11 @@ func update_ambient(dt: float, net: RoadNetwork) -> void:
 	for i in range(_boats.size()):
 		var b: Dictionary = _boats[i]
 		var z: float = b["z"] + b["dir"] * b["speed"] * dt
-		if z > 3420.0 or z < 1250.0:
+		var zmin := TerrainField.WORLD_CENTER - 800.0
+		var zmax := TerrainField.WORLD_CENTER + 5200.0
+		if z > zmax or z < zmin:
 			b["dir"] = -b["dir"]
-			z = clampf(z, 1250.0, 3420.0)
+			z = clampf(z, zmin, zmax)
 		b["z"] = z
 		var lane: float = 14.0 * b["dir"]
 		var x := TerrainField.river_center_x(z) + lane
@@ -819,19 +856,20 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 	var add := func(species: String, xf: Transform3D, col: Color) -> void:
 		var key := "%s:%d:%d" % [species, int(xf.origin.x / chunk), int(xf.origin.z / chunk)]
 		if not groups.has(key):
-			groups[key] = {"species": species, "xfs": [] as Array[Transform3D], "cols": [] as Array[Color]}
+			var org := Vector3((floor(xf.origin.x / chunk) + 0.5) * chunk, 0.0, (floor(xf.origin.z / chunk) + 0.5) * chunk)
+			groups[key] = {"species": species, "xfs": [] as Array[Transform3D], "cols": [] as Array[Color], "origin": org}
 		groups[key]["xfs"].append(xf)
 		groups[key]["cols"].append(col)
 
 	# Trees: groves of conifers, broadleaf oaks and columnar poplars
 	var placed := 0
 	var attempts := 0
-	while placed < 7600 and attempts < 32000:
+	while placed < 38000 and attempts < 110000:
 		attempts += 1
-		var x := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
-		var z := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 420.0)
+		var x := rng.randf_range(120.0, TerrainField.WORLD_SIZE - 120.0)
+		var z := rng.randf_range(120.0, TerrainField.WORLD_SIZE - 120.0)
 		var y := TerrainField.sample_height(x, z)
-		if y < TerrainField.WATER_LEVEL + 1.4 or y > 122.0:
+		if y < TerrainField.WATER_LEVEL + 1.4 or y > 540.0:
 			continue
 		var grove_n := sin(x * 0.0042) * cos(z * 0.0045) + sin((x + z) * 0.008) * 0.5 + sin(x * 0.019 + z * 0.013) * 0.3
 		if grove_n < -0.15 and y < 40.0:
@@ -846,7 +884,7 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 		var b_xf := Basis(Vector3.UP, rng.randf_range(0.0, TAU)) * Basis(Vector3.RIGHT, rng.randf_range(-0.04, 0.04))
 		var xf := Transform3D(b_xf.scaled(Vector3(sc, sc * rng.randf_range(0.9, 1.18), sc)), Vector3(x, y - 0.35, z))
 		var r := rng.randf()
-		if y > 34.0 or r < 0.5:
+		if y > 90.0 or r < 0.5:
 			add.call("pine", xf, PINE_PALETTE[rng.randi() % PINE_PALETTE.size()])
 		elif r < 0.84:
 			add.call("oak", xf, OAK_PALETTE[rng.randi() % OAK_PALETTE.size()])
@@ -863,11 +901,11 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 					add.call("bush", Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(bs, bs * rng.randf_range(0.7, 1.0), bs)), bp), BUSH_PALETTE[rng.randi() % BUSH_PALETTE.size()])
 
 	# Scattered meadow shrubs and hedgerow clumps
-	for _i in range(5200):
+	for _i in range(16000):
 		var x := rng.randf_range(200.0, TerrainField.WORLD_SIZE - 200.0)
-		var z := rng.randf_range(200.0, TerrainField.WORLD_SIZE - 460.0)
+		var z := rng.randf_range(200.0, TerrainField.WORLD_SIZE - 200.0)
 		var y := TerrainField.sample_height(x, z)
-		if y < TerrainField.WATER_LEVEL + 1.0 or y > 95.0:
+		if y < TerrainField.WATER_LEVEL + 1.0 or y > 300.0:
 			continue
 		var p := Vector3(x, y, z)
 		if not _forest_spot_ok(sim, bbk, p, 0.5):
@@ -878,19 +916,19 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 	# Boulders on slopes, mountainsides and river banks
 	var rocks := 0
 	var ra := 0
-	while rocks < 1700 and ra < 20000:
+	while rocks < 6500 and ra < 60000:
 		ra += 1
 		var x := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
-		var z := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 400.0)
+		var z := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
 		var y := TerrainField.sample_height(x, z)
 		var nrm := TerrainField.sample_normal(x, z)
 		var shore := y > TerrainField.WATER_LEVEL - 0.5 and y < TerrainField.WATER_LEVEL + 2.5
-		if not (nrm.y < 0.93 or y > 60.0 or shore):
+		if not (nrm.y < 0.93 or y > 200.0 or shore):
 			continue
 		var p := Vector3(x, y, z)
 		if not _forest_spot_ok(sim, bbk, p, 1.0):
 			continue
-		var rs := rng.randf_range(0.5, 2.6) * (1.6 if y > 70.0 else 1.0)
+		var rs := rng.randf_range(0.5, 2.6) * (1.8 if y > 200.0 else 1.0)
 		var rb := Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3.RIGHT, rng.randf_range(-0.3, 0.3))
 		add.call("rock", Transform3D(rb.scaled(Vector3(rs * rng.randf_range(0.8, 1.4), rs * rng.randf_range(0.5, 0.9), rs)), p - Vector3(0, rs * 0.15, 0)), ROCK_PALETTE[rng.randi() % ROCK_PALETTE.size()])
 		rocks += 1
@@ -946,9 +984,10 @@ func _add_tree_layer(gi: int, mesh: Mesh, mat: Material, g: Dictionary, local_of
 	mm.mesh = mesh
 	mm.instance_count = xfs.size()
 	var twist_b := Basis(Vector3.UP, twist_y)
+	var org: Vector3 = g["origin"]
 	for i in range(xfs.size()):
 		var xf: Transform3D = xfs[i]
-		xf.origin += xf.basis * local_off
+		xf.origin += xf.basis * local_off - org
 		if absf(twist_y) > 0.01:
 			xf.basis = xf.basis * twist_b
 		mm.set_instance_transform(i, xf)
@@ -957,6 +996,14 @@ func _add_tree_layer(gi: int, mesh: Mesh, mat: Material, g: Dictionary, local_of
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
 	mmi.material_override = mat
+	mmi.position = org
+	# Engine HLOD: chunks fade out with distance (the terrain shader paints far forests as canopy colour)
+	var small: bool = mesh is ArrayMesh or (mesh is SphereMesh and (mesh as SphereMesh).radius < 1.5)
+	mmi.visibility_range_end = 2600.0 if small else 5200.0
+	mmi.visibility_range_end_margin = 300.0
+	mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+	if small:
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	forest_root.add_child(mmi)
 	_tree_layers.append({"mm": mm, "group": gi})
 

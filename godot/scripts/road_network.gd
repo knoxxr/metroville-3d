@@ -27,14 +27,54 @@ const MIN_PIECE_LEN: float = 7.0
 
 var nodes: Dictionary = {}      # int -> Dictionary
 var segments: Dictionary = {}   # int -> Dictionary
+# Spatial hash of segments by AABB (128 m buckets) so lookups scale to a 16 km region
+const SEG_BUCKET: float = 128.0
+var _seg_buckets: Dictionary = {}   # Vector2i -> Array[int]
 var _next_node_id: int = 1
 var _next_seg_id: int = 1
 
 func clear() -> void:
 	nodes.clear()
 	segments.clear()
+	_seg_buckets.clear()
 	_next_node_id = 1
 	_next_seg_id = 1
+
+# ---------------------------------------------------------------------------
+# Serialization
+# ---------------------------------------------------------------------------
+func to_dict() -> Dictionary:
+	var ns: Array = []
+	for n in nodes.values():
+		ns.append([n["id"], n["pos"].x, n["pos"].y, n["pos"].z, n["hw_conn"]])
+	var ss: Array = []
+	for g in segments.values():
+		ss.append([g["id"], g["start_id"], g["end_id"], g["p1"].x, g["p1"].y, g["p1"].z, g["p2"].x, g["p2"].y, g["p2"].z,
+			g["type"], g["is_bridge"], g.get("regional", false)])
+	return {"next_node": _next_node_id, "next_seg": _next_seg_id, "nodes": ns, "segments": ss}
+
+func from_dict(d: Dictionary) -> void:
+	clear()
+	for n in d.get("nodes", []):
+		var node := {"id": int(n[0]), "pos": Vector3(n[1], n[2], n[3]), "hw_conn": bool(n[4]), "segments": [] as Array[int]}
+		nodes[node["id"]] = node
+	for g in d.get("segments", []):
+		var sid := int(g[0])
+		var a := int(g[1])
+		var b := int(g[2])
+		if not nodes.has(a) or not nodes.has(b):
+			continue
+		var seg := {"id": sid, "start_id": a, "end_id": b, "p1": Vector3(g[3], g[4], g[5]), "p2": Vector3(g[6], g[7], g[8]),
+			"type": int(g[9]), "is_bridge": bool(g[10]), "length": 0.0, "traffic": 0.0, "congestion": 0.0}
+		if bool(g[11]):
+			seg["regional"] = true
+		segments[sid] = seg
+		nodes[a]["segments"].append(sid)
+		nodes[b]["segments"].append(sid)
+		_make_poly(seg)
+		_index_seg(seg, true)
+	_next_node_id = int(d.get("next_node", nodes.size() + 1))
+	_next_seg_id = int(d.get("next_seg", segments.size() + 1))
 
 static func half_total_width(road_type: int) -> float:
 	var sp: Dictionary = ROAD_SPECS[road_type]
@@ -110,6 +150,38 @@ static func _finalize_controls(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector
 		q2.y = TerrainField.sample_height(q2.x, q2.z) + 0.25
 	return {"p1": q1, "p2": q2, "is_bridge": crosses_water}
 
+func _bucket_range(r: Rect2) -> Array:
+	return [Vector2i(int(floor(r.position.x / SEG_BUCKET)), int(floor(r.position.y / SEG_BUCKET))),
+		Vector2i(int(floor(r.end.x / SEG_BUCKET)), int(floor(r.end.y / SEG_BUCKET)))]
+
+func _index_seg(seg: Dictionary, add: bool) -> void:
+	var br := _bucket_range((seg["aabb"] as Rect2).grow(24.0))
+	for bx in range(br[0].x, br[1].x + 1):
+		for bz in range(br[0].y, br[1].y + 1):
+			var k := Vector2i(bx, bz)
+			if add:
+				if not _seg_buckets.has(k):
+					_seg_buckets[k] = []
+				_seg_buckets[k].append(seg["id"])
+			elif _seg_buckets.has(k):
+				_seg_buckets[k].erase(seg["id"])
+
+# Segments whose AABB may intersect the rectangle
+func segments_near(r: Rect2) -> Array:
+	var out: Array = []
+	var seen: Dictionary = {}
+	var br := _bucket_range(r)
+	for bx in range(br[0].x, br[1].x + 1):
+		for bz in range(br[0].y, br[1].y + 1):
+			var k := Vector2i(bx, bz)
+			if not _seg_buckets.has(k):
+				continue
+			for sid in _seg_buckets[k]:
+				if not seen.has(sid) and segments.has(sid):
+					seen[sid] = true
+					out.append(segments[sid])
+	return out
+
 func _make_poly(seg: Dictionary) -> void:
 	var p0: Vector3 = nodes[seg["start_id"]]["pos"]
 	var p3: Vector3 = nodes[seg["end_id"]]["pos"]
@@ -147,6 +219,7 @@ func _add_raw_segment(n_start: Dictionary, n_end: Dictionary, p1: Vector3, p2: V
 	n_end["segments"].append(_next_seg_id)
 	_next_seg_id += 1
 	_make_poly(seg)
+	_index_seg(seg, true)
 	return seg
 
 func _existing_between(a: Dictionary, b: Dictionary) -> Dictionary:
@@ -177,6 +250,7 @@ func remove_segment(seg_id: int) -> void:
 	if not segments.has(seg_id):
 		return
 	var seg: Dictionary = segments[seg_id]
+	_index_seg(seg, false)
 	for nid in [seg["start_id"], seg["end_id"]]:
 		if nodes.has(nid):
 			var arr: Array = nodes[nid]["segments"]
@@ -216,7 +290,7 @@ func nearest_on_segments(pos: Vector3, radius: float, exclude: Array = []) -> Di
 	var best: Dictionary = {}
 	var best_d := radius
 	var p2 := Vector2(pos.x, pos.z)
-	for seg in segments.values():
+	for seg in segments_near(Rect2(p2 - Vector2(radius, radius), Vector2(radius, radius) * 2.0)):
 		if exclude.has(seg["id"]):
 			continue
 		var bb: Rect2 = seg["aabb"]
@@ -262,7 +336,7 @@ func find_crossings(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, is_bridg
 		pts.append(p)
 		minx = minf(minx, p.x); maxx = maxf(maxx, p.x); minz = minf(minz, p.z); maxz = maxf(maxz, p.z)
 	var bb := Rect2(minx, minz, maxx - minx, maxz - minz).grow(2.0)
-	for seg in segments.values():
+	for seg in segments_near(bb):
 		if not bb.intersects(seg["aabb"]):
 			continue
 		var poly: PackedVector3Array = seg["poly"]

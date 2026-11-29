@@ -108,7 +108,7 @@ func remove_segment_cells(seg_ids: Array) -> Array:
 
 func _road_clear(net: RoadNetwork, pos: Vector3, own_seg: int) -> bool:
 	var p2 := Vector2(pos.x, pos.z)
-	for seg in net.segments.values():
+	for seg in net.segments_near(Rect2(p2 - Vector2(40, 40), Vector2(80, 80))):
 		var hw: float = RoadNetwork.half_total_width(seg["type"]) + CELL * 0.5 - 0.6
 		var bb: Rect2 = seg["aabb"]
 		if not bb.grow(hw).has_point(p2):

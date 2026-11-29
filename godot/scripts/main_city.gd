@@ -16,6 +16,12 @@ var probe: ReflectionProbe
 var _probe_timer: float = 0.0
 var _probe_dirty: bool = false
 var _quality: int = 2
+var _map_mode: bool = false
+var _cam_before_map: Array = []
+var _pending_tile := Vector2i(-1, -1)
+var _pending_tile_t: float = 0.0
+var _autosave_t: float = 0.0
+const AUTOSAVE_SECONDS: float = 300.0
 const QUALITY_NAMES := ["낮음", "중간", "높음", "최고"]
 const SETTINGS_PATH := "user://settings.cfg"
 
@@ -49,8 +55,10 @@ var _shot_path: String = ""
 var _shot_frames_left: int = -1
 
 func _ready() -> void:
+	var t_start := Time.get_ticks_msec()
 	_setup_environment_and_sun()
 	_setup_terrain_and_water()
+	var t_terrain := Time.get_ticks_msec()
 
 	renderer = CityRenderer.new()
 	add_child(renderer)
@@ -83,6 +91,10 @@ func _ready() -> void:
 	sim.roads_changed.connect(func(): renderer.rebuild_roads(sim); _probe_dirty = true)
 	sim.building_added.connect(func(_b): _probe_dirty = true)
 	hud.quality_changed.connect(func(q): _apply_quality(q, true))
+	hud.save_requested.connect(_save_slot)
+	hud.load_requested.connect(_load_slot)
+	hud.map_mode_toggled.connect(func(): _set_map_mode(not _map_mode))
+	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
 	sim.zones_changed.connect(func(): renderer.refresh_zones(sim))
 	sim.building_added.connect(func(b): renderer.add_building(b))
 	sim.building_updated.connect(func(b): renderer.update_building(b))
@@ -101,6 +113,7 @@ func _ready() -> void:
 		if arg == "--noprobe": probe.visible = false
 	sim.reset_and_build_demo()
 	_apply_lighting()
+	print("STARTUP_MS terrain=%d total=%d (%s)" % [t_terrain - t_start, Time.get_ticks_msec() - t_start, GameVersion.display()])
 	hud.refresh_telemetry(sim)
 	_parse_cli_screenshot_args()
 
@@ -181,7 +194,9 @@ func _process(delta: float) -> void:
 
 	# Dynamic shadow range & depth-of-field follow the zoom level for crisp close-ups
 	var cd := cam.current_distance()
-	sun_light.directional_shadow_max_distance = clampf(cd * 2.6, 320.0, 2600.0)
+	sun_light.directional_shadow_max_distance = clampf(cd * 2.6, 320.0, 7000.0)
+	# Thin the depth fog when zoomed out over the whole region
+	world_env.environment.fog_density = (0.00006 if _quality >= 2 else 0.00011) * clampf(1800.0 / maxf(cd, 1.0), 0.25, 1.0)
 	cam_attr.dof_blur_far_distance = cd * 2.4 + 260.0
 	cam_attr.dof_blur_far_transition = cd * 1.8 + 200.0
 
@@ -197,6 +212,12 @@ func _process(delta: float) -> void:
 		renderer.refresh_zones(sim)
 
 	_update_hover()
+	_pending_tile_t -= delta
+	if _speed_mult > 0.0:
+		_autosave_t += delta
+		if _autosave_t >= AUTOSAVE_SECONDS:
+			_autosave_t = 0.0
+			_save_slot(SaveSystem.AUTO, true)
 
 	if _shot_frames_left > 0:
 		_shot_frames_left -= 1
@@ -211,6 +232,24 @@ func _process(delta: float) -> void:
 func _update_hover() -> void:
 	_mouse_pos = get_viewport().get_mouse_position()
 	var over_ui := hud.is_pointer_over_ui(_mouse_pos)
+	if _map_mode:
+		renderer.hide_ghost()
+		renderer.hide_brush()
+		if over_ui:
+			hud.hide_tooltip()
+			return
+		var mh := _raycast_ground(_mouse_pos)
+		if mh["hit"]:
+			var t := CitySimulation.tile_of(mh["pos"])
+			var tip := "토지 (%d, %d)" % [t.x, t.y]
+			if sim.owned_tiles.has(t):
+				tip += " · 소유"
+			else:
+				var why := sim.can_buy_tile(t)
+				tip += "\n매입가 ₩%s%s" % [SkylinesHUD._fmt_num(sim.tile_cost(t)), ("\n✖ " + why) if why != "" else "\n클릭하여 매입"]
+			tip += "\n소유 %d / 최대 %d칸 · 고도 %dm" % [sim.owned_tiles.size(), sim.max_tiles(), int(TerrainField.sample_height(mh["pos"].x, mh["pos"].z))]
+			hud.show_tooltip(tip, _mouse_pos)
+		return
 	if over_ui:
 		_hover_valid = false
 		renderer.hide_ghost()
@@ -349,10 +388,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F1: hud.toggle_econ_panel()
 			KEY_F2: hud.toggle_milestone_panel()
 			KEY_L: _cycle_lighting()
+			KEY_M: _set_map_mode(not _map_mode)
+			KEY_F5: _save_slot(SaveSystem.QUICK)
+			KEY_F9: _load_slot(SaveSystem.QUICK)
 			KEY_R:
 				_build_yaw += PI * 0.25
 			KEY_ESCAPE:
-				if _draw_has_start:
+				if _map_mode:
+					_set_map_mode(false)
+				elif _draw_has_start:
 					_cancel_draw()
 				elif not hud.close_panels():
 					hud.reset_tools()
@@ -386,6 +430,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		var hit := _raycast_ground(mb.position)
 		if not hit["hit"]:
+			return
+		if _map_mode:
+			_map_click(hit["pos"])
 			return
 		match _tool:
 			"road": _road_click()
@@ -465,15 +512,7 @@ func _pick_building(screen_pos: Vector2) -> Dictionary:
 func _raycast_ground(screen_pos: Vector2) -> Dictionary:
 	var from := cam.project_ray_origin(screen_pos)
 	var dir := cam.project_ray_normal(screen_pos)
-	var query := PhysicsRayQueryParameters3D.create(from, from + dir * 9200.0)
-	var res := get_world_3d().direct_space_state.intersect_ray(query)
-	if not res.is_empty():
-		return {"hit": true, "pos": res["position"]}
-	var plane := Plane(Vector3.UP, TerrainField.WATER_LEVEL)
-	var hit_p = plane.intersects_ray(from, dir)
-	if hit_p != null:
-		return {"hit": true, "pos": hit_p}
-	return {"hit": false}
+	return TerrainField.raycast(from, dir)
 
 func _set_infoview(mode: String) -> void:
 	renderer.set_infoview(mode, sim)
@@ -634,8 +673,12 @@ func _setup_environment_and_sun() -> void:
 	world_env.camera_attributes = cam_attr
 	add_child(world_env)
 
+const CHUNK_SIZE: float = 1024.0
+const LOD_STEPS := [16.0, 32.0, 64.0]
+const LOD_RANGES := [[0.0, 2600.0], [2600.0, 6800.0], [6800.0, 0.0]]
+
 func _setup_terrain_and_water() -> void:
-	var t_mesh := TerrainField.build_terrain_mesh(256)
+	TerrainField.ensure_grid()
 	terrain_mat = ShaderMaterial.new()
 	terrain_mat.shader = load("res://shaders/terrain_splat.gdshader")
 	terrain_mat.set_shader_parameter("water_level", TerrainField.WATER_LEVEL)
@@ -644,26 +687,56 @@ func _setup_terrain_and_water() -> void:
 	terrain_mat.set_shader_parameter("grass_normal", TextureKit.grass_normal())
 	terrain_mat.set_shader_parameter("rock_normal", TextureKit.rock_normal())
 	terrain_mat.set_shader_parameter("ground_detail", TextureKit.ground_detail())
+	terrain_mat.set_shader_parameter("height_tex", TerrainField.height_texture())
+	terrain_mat.set_shader_parameter("grid_step", TerrainField.GRID_STEP)
+	terrain_mat.set_shader_parameter("grid_n", TerrainField.GRID_N)
+	terrain_mat.set_shader_parameter("use_heightmap", true)
 
-	var terrain_mi := MeshInstance3D.new()
-	terrain_mi.name = "ValleyTerrain"
-	terrain_mi.mesh = t_mesh
-	terrain_mi.material_override = terrain_mat
-	add_child(terrain_mi)
+	# 16 x 16 chunks of 1 km, three LODs each switched by engine visibility ranges
+	var terrain_root := Node3D.new()
+	terrain_root.name = "Terrain"
+	add_child(terrain_root)
+	var lod_meshes: Array = []
+	for st in LOD_STEPS:
+		lod_meshes.append(TerrainField.build_chunk_grid(CHUNK_SIZE, st))
+	var n := int(TerrainField.WORLD_SIZE / CHUNK_SIZE)
+	for cz in range(n):
+		for cx in range(n):
+			var x0 := float(cx) * CHUNK_SIZE
+			var z0 := float(cz) * CHUNK_SIZE
+			var hr := TerrainField.chunk_height_range(x0, z0, CHUNK_SIZE)
+			for l in range(LOD_STEPS.size()):
+				var mi := MeshInstance3D.new()
+				mi.mesh = lod_meshes[l]
+				mi.material_override = terrain_mat
+				mi.position = Vector3(x0 + CHUNK_SIZE * 0.5, 0.0, z0 + CHUNK_SIZE * 0.5)
+				mi.custom_aabb = AABB(Vector3(-CHUNK_SIZE * 0.5, hr.x - 40.0, -CHUNK_SIZE * 0.5), Vector3(CHUNK_SIZE, hr.y - hr.x + 80.0, CHUNK_SIZE))
+				var rg: Array = LOD_RANGES[l]
+				mi.visibility_range_begin = rg[0]
+				mi.visibility_range_end = rg[1]
+				mi.visibility_range_begin_margin = 0.0
+				mi.visibility_range_end_margin = 0.0
+				if l == 2:
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				terrain_root.add_child(mi)
 
-	var body := StaticBody3D.new()
-	var col_shape := CollisionShape3D.new()
-	col_shape.shape = t_mesh.create_trimesh_shape()
-	body.add_child(col_shape)
-	terrain_mi.add_child(body)
+	# Cosmetic distant land beyond the map edge
+	var outer_mat: ShaderMaterial = terrain_mat.duplicate()
+	outer_mat.set_shader_parameter("use_heightmap", false)
+	var outer := MeshInstance3D.new()
+	outer.name = "OuterLand"
+	outer.mesh = TerrainField.build_outer_ring()
+	outer.material_override = outer_mat
+	outer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(outer)
 
-	var w_mesh := TerrainField.build_water_mesh(224)
+	var w_mesh := TerrainField.build_water_mesh(2)
 	water_mat = ShaderMaterial.new()
 	water_mat.shader = load("res://shaders/cities_water.gdshader")
 	water_mat.set_shader_parameter("ripple_tex", TextureKit.water_ripples())
 	water_mat.set_shader_parameter("swell_tex", TextureKit.water_swell())
 	var water_mi := MeshInstance3D.new()
-	water_mi.name = "RiverAndBayWater"
+	water_mi.name = "RiverAndSeaWater"
 	water_mi.mesh = w_mesh
 	water_mi.material_override = water_mat
 	water_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -671,16 +744,94 @@ func _setup_terrain_and_water() -> void:
 
 	var outer_sea := MeshInstance3D.new()
 	var sea_plane := PlaneMesh.new()
-	sea_plane.size = Vector2(14000.0, 14000.0)
+	sea_plane.size = Vector2(90000.0, 90000.0)
 	var sea_mat := StandardMaterial3D.new()
 	sea_mat.albedo_color = Color(0.05, 0.18, 0.28)
 	sea_mat.roughness = 0.08
 	sea_mat.metallic = 0.0
 	outer_sea.mesh = sea_plane
 	outer_sea.material_override = sea_mat
-	outer_sea.position = Vector3(TerrainField.WORLD_CENTER, TerrainField.WATER_LEVEL - 0.22, TerrainField.WORLD_CENTER)
+	outer_sea.position = Vector3(TerrainField.WORLD_CENTER, TerrainField.WATER_LEVEL - 0.4, TerrainField.WORLD_CENTER)
 	outer_sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(outer_sea)
+
+# ---------------------------------------------------------------------------
+# Map mode & land purchase
+# ---------------------------------------------------------------------------
+func _set_map_mode(on: bool) -> void:
+	if on == _map_mode:
+		return
+	_map_mode = on
+	_cancel_draw()
+	if on:
+		hud.reset_tools()
+		_cam_before_map = [cam.target, cam.yaw_deg, cam.pitch_deg, cam.distance]
+		cam.target = Vector3(TerrainField.WORLD_CENTER, 30.0, TerrainField.WORLD_CENTER)
+		cam.yaw_deg = 0.0
+		cam.pitch_deg = 80.0
+		cam.distance = 10500.0
+	elif _cam_before_map.size() == 4:
+		cam.target = _cam_before_map[0]
+		cam.yaw_deg = _cam_before_map[1]
+		cam.pitch_deg = _cam_before_map[2]
+		cam.distance = _cam_before_map[3]
+	renderer.set_map_mode(on, sim)
+	hud.set_map_active(on)
+	hud.hide_tooltip()
+
+func _map_click(pos: Vector3) -> void:
+	var t := CitySimulation.tile_of(pos)
+	if sim.owned_tiles.has(t):
+		return
+	var why := sim.can_buy_tile(t)
+	if why != "":
+		hud.toast(why)
+		return
+	if _pending_tile == t and _pending_tile_t > 0.0:
+		if sim.buy_tile(t):
+			renderer.refresh_tiles(sim)
+		_pending_tile = Vector2i(-1, -1)
+	else:
+		_pending_tile = t
+		_pending_tile_t = 4.0
+		hud.toast("토지 (%d, %d) 매입: ₩%s — 한 번 더 클릭하면 구매합니다" % [t.x, t.y, SkylinesHUD._fmt_num(sim.tile_cost(t))])
+
+# ---------------------------------------------------------------------------
+# Save / load
+# ---------------------------------------------------------------------------
+func _save_slot(slot: String, silent: bool = false) -> void:
+	var extra := {
+		"cam": [cam.target.x, cam.target.y, cam.target.z, cam.yaw_deg, cam.pitch_deg, cam.distance],
+		"light": _light_mode, "speed": _speed_mult
+	}
+	var err := SaveSystem.save(sim, slot, extra)
+	if err != "":
+		hud.toast(err)
+	elif not silent:
+		hud.toast("저장 완료 (%s) · %s" % [slot, GameVersion.display()])
+	hud.refresh_save_slots()
+
+func _load_slot(slot: String) -> void:
+	_set_map_mode(false)
+	_cancel_draw()
+	hud.reset_tools()
+	hud.show_inspector({})
+	var extra := {}
+	var err := SaveSystem.load_into(sim, slot, extra)
+	if err != "" and err != "OK_TERRAIN":
+		hud.toast(err)
+		return
+	if extra.has("cam"):
+		var c: Array = extra["cam"]
+		cam.target = Vector3(c[0], c[1], c[2])
+		cam.yaw_deg = c[3]; cam.pitch_deg = c[4]; cam.distance = c[5]
+		cam.snap_immediately()
+	if extra.has("light"):
+		_light_mode = int(extra["light"])
+		_apply_lighting()
+	_set_speed(float(extra.get("speed", 1.0)))
+	_autosave_t = 0.0
+	hud.toast("불러오기 완료: %s%s" % [sim.state["city_name"], " (지형이 바뀐 이전 버전 세이브입니다)" if err == "OK_TERRAIN" else ""])
 
 # ---------------------------------------------------------------------------
 # Graphics quality presets (engine feature toggles) & reflection probe
@@ -689,7 +840,7 @@ func _setup_reflection_probe() -> void:
 	# One large probe over the city gives glass towers and cars real reflections of the skyline
 	probe = ReflectionProbe.new()
 	probe.name = "CityReflectionProbe"
-	probe.size = Vector3(2400.0, 700.0, 2400.0)
+	probe.size = Vector3(3200.0, 900.0, 3200.0)
 	probe.position = Vector3(TerrainField.WORLD_CENTER, 70.0, TerrainField.WORLD_CENTER)
 	probe.origin_offset = Vector3.ZERO
 	probe.max_distance = 2600.0
@@ -766,6 +917,15 @@ func _parse_cli_screenshot_args() -> void:
 			"--preset=street":
 				cam.target = Vector3(TerrainField.WORLD_CENTER + 330.0, 28.0, TerrainField.WORLD_CENTER + 50.0)
 				cam.yaw_deg = 140.0; cam.pitch_deg = 22.0; cam.distance = 120.0
+			"--preset=menu":
+				_save_slot("slot1")
+				_load_slot("slot1")
+				hud._toggle_panel(hud._menu_panel)
+			"--preset=map":
+				call_deferred("_set_map_mode", true)
+			"--preset=region":
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 600.0, 30.0, TerrainField.WORLD_CENTER + 800.0)
+				cam.yaw_deg = 200.0; cam.pitch_deg = 30.0; cam.distance = 7000.0
 			"--preset=river":
 				cam.target = Vector3(TerrainField.river_center_x(2400.0), 18.0, 2400.0)
 				cam.yaw_deg = 60.0; cam.pitch_deg = 28.0; cam.distance = 110.0

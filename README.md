@@ -19,6 +19,12 @@ npm run build    # TypeScript 검사 + Vite 프로덕션 빌드 (dist/)
 ```
 
 ## 🎮 Godot 4.3 네이티브 에디션 (Windows `.exe` · Android `.apk`) — `godot/`
+현재 버전과 변경 내역은 [CHANGELOG.md](CHANGELOG.md)를 참고하세요. 버전은 `godot/project.godot`의 `config/version` 하나로 관리되며,
+`godot --headless --path godot -s res://tools/bump_version.gd -- minor`로 올립니다.
+
+- **16.4km 광역 지도**: 한국형 하천 분지(하구·갯벌·지천·산맥), 1km 토지 매입(M 지도 모드), 등고선 지도
+- **저장·불러오기**: 슬롯 3개, F5/F9 빠른 저장·불러오기, 5분 자동 저장 (세이브 포맷 버전 관리·자동 변환)
+
 도시 건설 장르의 정석적인 플레이 루프(도로 → 구역 → 성장 → 서비스 → 레벨업)를 갖춘 메인 에디션입니다.
 
 ### 게임성
@@ -56,4 +62,5 @@ npm run build    # TypeScript 검사 + Vite 프로덕션 빌드 (dist/)
 | Space · 1 · 2 · 3 | 일시정지 · 속도 |
 | B / I / F1 / F2 / L | 철거 / 정보 뷰 / 예산 / 마일스톤 / 조명 |
 | R | 공공시설 회전 (도로 근처에서는 자동 정렬) |
+| M / F5 / F9 | 지도·토지 매입 / 빠른 저장 / 빠른 불러오기 |
 | Esc | 도구 취소 |
