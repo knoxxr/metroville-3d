@@ -9,6 +9,10 @@ uniform vec3 shore_color : source_color = vec3(0.42, 0.50, 0.40);
 uniform vec3 sky_reflect_color : source_color = vec3(0.46, 0.68, 0.88);
 uniform vec3 foam_color : source_color = vec3(0.90, 0.95, 0.98);
 uniform float wave_speed = 0.6;
+uniform sampler2D ripple_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D swell_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+global uniform vec2 cloud_offset;
+global uniform float cloud_shadow;
 
 varying vec3 v_world_pos;
 varying float v_depth;
@@ -47,13 +51,16 @@ void fragment() {
 		discard;
 	}
 	float t = TIME * wave_speed;
-	float eps = 0.25;
-	float hc = wave_h(v_world_pos.xz, t);
-	float hx = wave_h(v_world_pos.xz + vec2(eps, 0.0), t);
-	float hz = wave_h(v_world_pos.xz + vec2(0.0, eps), t);
 	float cam_d = length(CAMERA_POSITION_WORLD - v_world_pos);
-	float amp = mix(0.55, 0.18, smoothstep(80.0, 1200.0, cam_d));
-	vec3 world_n = normalize(vec3((hc - hx) * amp, 1.0, (hc - hz) * amp));
+	// Two scrolling engine-generated normal maps (ripples + swell) at different scales/directions
+	vec2 xz = v_world_pos.xz;
+	vec3 n1 = texture(ripple_tex, xz * 0.045 + vec2(t * 0.020, t * 0.012)).rgb * 2.0 - 1.0;
+	vec3 n2 = texture(ripple_tex, xz * 0.071 - vec2(t * 0.014, -t * 0.019)).rgb * 2.0 - 1.0;
+	vec3 n3 = texture(swell_tex, xz * 0.008 + vec2(-t * 0.004, t * 0.006)).rgb * 2.0 - 1.0;
+	float amp = mix(1.0, 0.35, smoothstep(80.0, 1400.0, cam_d));
+	vec2 slope = (n1.xy + n2.xy) * 0.5 * amp + n3.xy * 0.8;
+	vec3 world_n = normalize(vec3(slope.x * 0.55, 1.0, slope.y * 0.55));
+	float hc = (n1.x + n2.y) * 0.5;
 
 	float depth_t = smoothstep(0.03, 0.75, v_depth);
 	vec3 body = mix(shallow_color, deep_color, depth_t);
@@ -76,8 +83,13 @@ void fragment() {
 	float foam = smoothstep(0.38, 0.85, shore * (0.55 + foam_noise * 0.75));
 	col = mix(col, foam_color, foam * 0.62);
 
+	// Drifting cumulus shadows
+	vec2 cp = v_world_pos.xz * 0.0016 + cloud_offset;
+	float cm = smoothstep(0.52, 0.78, vnoise(cp) * 0.6 + vnoise(cp * 2.3) * 0.3 + vnoise(cp * 5.1) * 0.1);
+	col *= 1.0 - cm * cloud_shadow * 0.7;
+
 	ALBEDO = col;
-	ROUGHNESS = mix(0.04, 0.5, foam);
+	ROUGHNESS = mix(0.03, 0.5, foam);
 	METALLIC = 0.0;
 	SPECULAR = mix(0.75, 0.3, foam);
 	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);

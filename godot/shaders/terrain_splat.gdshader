@@ -17,6 +17,13 @@ uniform sampler2D overlay_tex : source_color, filter_linear, repeat_disable;
 uniform float overlay_strength = 0.0;
 uniform float world_size = 4096.0;
 
+// Engine-generated detail maps (FastNoiseLite NoiseTexture2D)
+uniform sampler2D grass_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D rock_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D ground_detail : filter_linear_mipmap_anisotropic, repeat_enable;
+global uniform vec2 cloud_offset;
+global uniform float cloud_shadow;
+
 varying vec3 v_world_pos;
 varying vec3 v_world_norm;
 
@@ -120,13 +127,31 @@ void fragment() {
 	float wet_mask = 1.0 - smoothstep(water_level - 0.4, water_level + 1.0, h);
 	col *= mix(1.0, 0.62, wet_mask);
 
-	// Procedural micro-relief normal (grass tufts / rock bumps catch the low sun)
-	float e = 0.6;
-	float bump_amp = mix(0.35, 1.2, rock_mask) * smoothstep(420.0, 60.0, cam_d);
-	float n0 = vnoise(xz * 0.9) + 0.5 * vnoise(xz * 2.6);
-	float nx = vnoise((xz + vec2(e, 0.0)) * 0.9) + 0.5 * vnoise((xz + vec2(e, 0.0)) * 2.6);
-	float nz = vnoise((xz + vec2(0.0, e)) * 0.9) + 0.5 * vnoise((xz + vec2(0.0, e)) * 2.6);
-	vec3 wn = normalize(v_world_norm + vec3(-(nx - n0), 0.0, -(nz - n0)) * bump_amp);
+	// Detail normals: grass tufts on flat ground, triplanar rock strata on cliffs
+	float near_n = smoothstep(700.0, 40.0, cam_d);
+	vec3 gn = texture(grass_normal, xz * 0.21).rgb * 2.0 - 1.0;
+	vec3 gn2 = texture(grass_normal, xz * 0.047 + 0.37).rgb * 2.0 - 1.0;
+	vec2 gslope = (gn.xy * 0.55 + gn2.xy * 0.45) * mix(0.25, 0.9, near_n);
+	vec3 an = abs(v_world_norm);
+	vec3 bw = an / (an.x + an.y + an.z);
+	vec3 rx = texture(rock_normal, v_world_pos.zy * 0.06).rgb * 2.0 - 1.0;
+	vec3 ry = texture(rock_normal, xz * 0.06).rgb * 2.0 - 1.0;
+	vec3 rz = texture(rock_normal, v_world_pos.xy * 0.06).rgb * 2.0 - 1.0;
+	vec3 rock_n = normalize(v_world_norm
+		+ vec3(0.0, rx.y, rx.x) * bw.x * 1.4 + vec3(ry.x, 0.0, ry.y) * bw.y * 1.4 + vec3(rz.x, rz.y, 0.0) * bw.z * 1.4);
+	vec3 grass_n = normalize(v_world_norm + vec3(gslope.x, 0.0, gslope.y));
+	vec3 wn = normalize(mix(grass_n, rock_n, rock_mask));
+	// Albedo micro-variation from the engine detail texture (breaks up tiling noise)
+	float gd = texture(ground_detail, xz * 0.013).r;
+	float gd2 = texture(ground_detail, xz * 0.11).r;
+	col *= 0.86 + 0.22 * gd + 0.12 * (gd2 - 0.5) * near_n;
+	// Cavity darkening in the grass normal valleys
+	col *= 1.0 - (1.0 - gn.z) * 0.35 * near_n * (1.0 - rock_mask);
+
+	// Drifting cumulus shadows
+	vec2 cp = xz * 0.0016 + cloud_offset;
+	float cm = smoothstep(0.52, 0.78, vnoise(cp) * 0.6 + vnoise(cp * 2.3) * 0.3 + vnoise(cp * 5.1) * 0.1);
+	col *= 1.0 - cm * cloud_shadow;
 
 	// Info view: desaturate & lighten the world, then paint the heat map
 	if (overlay_strength > 0.001) {

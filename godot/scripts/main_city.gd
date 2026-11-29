@@ -12,6 +12,12 @@ var sky_mat: ShaderMaterial
 var water_mat: ShaderMaterial
 var terrain_mat: ShaderMaterial
 var cam_attr: CameraAttributesPractical
+var probe: ReflectionProbe
+var _probe_timer: float = 0.0
+var _probe_dirty: bool = false
+var _quality: int = 2
+const QUALITY_NAMES := ["낮음", "중간", "높음", "최고"]
+const SETTINGS_PATH := "user://settings.cfg"
 
 var _speed_mult: float = 1.0
 var _light_mode: int = LightPreset.DAY
@@ -49,6 +55,7 @@ func _ready() -> void:
 	renderer = CityRenderer.new()
 	add_child(renderer)
 	renderer.terrain_mat = terrain_mat
+	_setup_reflection_probe()
 
 	cam = SkylinesCamera.new()
 	add_child(cam)
@@ -72,13 +79,26 @@ func _ready() -> void:
 		else: cam.set_downtown_view()
 	)
 
-	sim.world_changed.connect(func(): renderer.rebuild_world(sim))
-	sim.roads_changed.connect(func(): renderer.rebuild_roads(sim))
+	sim.world_changed.connect(func(): renderer.rebuild_world(sim); _probe_dirty = true; _probe_timer = 0.5)
+	sim.roads_changed.connect(func(): renderer.rebuild_roads(sim); _probe_dirty = true)
+	sim.building_added.connect(func(_b): _probe_dirty = true)
+	hud.quality_changed.connect(func(q): _apply_quality(q, true))
 	sim.zones_changed.connect(func(): renderer.refresh_zones(sim))
 	sim.building_added.connect(func(b): renderer.add_building(b))
 	sim.building_updated.connect(func(b): renderer.update_building(b))
 	sim.building_removed.connect(func(bid): renderer.remove_building(bid))
 
+	_quality = _load_quality()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--quality="):
+			_quality = clampi(int(arg.substr(10)), 0, 3)
+	_apply_quality(_quality, false)
+	for arg in OS.get_cmdline_user_args():
+		if arg == "--notaa": get_viewport().use_taa = false
+		if arg == "--novolfog": world_env.environment.volumetric_fog_enabled = false
+		if arg == "--noae": cam_attr.auto_exposure_enabled = false
+		if arg == "--nodof": cam_attr.dof_blur_far_enabled = false
+		if arg == "--noprobe": probe.visible = false
 	sim.reset_and_build_demo()
 	_apply_lighting()
 	hud.refresh_telemetry(sim)
@@ -148,6 +168,14 @@ func _process(delta: float) -> void:
 	_cloud_t += delta * 0.004 * (0.5 + _speed_mult)
 	if sky_mat != null:
 		sky_mat.set_shader_parameter("cloud_time", _cloud_t)
+	# Cloud shadows drift across the ground in step with the sky layer
+	RenderingServer.global_shader_parameter_set("cloud_offset", Vector2(_cloud_t * 0.9, _cloud_t * 0.32))
+	# Reflection probe re-capture (throttled) after the skyline changes
+	_probe_timer -= delta
+	if _probe_dirty and _probe_timer <= 0.0 and probe != null and probe.visible:
+		_probe_dirty = false
+		_probe_timer = 20.0
+		probe.max_distance = 2600.0 if probe.max_distance < 2600.0 else 2599.0
 	if _light_mode == LightPreset.AUTO:
 		_apply_lighting()
 
@@ -498,9 +526,12 @@ func _apply_lighting() -> void:
 	env.fog_light_color = hor_col.lerp(Color(0.75, 0.82, 0.90), 0.3 * (1.0 - night))
 	env.ambient_light_color = Color(0.50, 0.60, 0.75).lerp(Color(0.10, 0.14, 0.26), night)
 	env.ambient_light_energy = lerpf(1.0, 0.62, night)
-	env.tonemap_exposure = lerpf(lerpf(0.95, 1.0, sunset), 1.25, night)
+	env.tonemap_exposure = lerpf(lerpf(0.95, 1.0, sunset), 0.95, night)
 
 	water_mat.set_shader_parameter("sky_reflect_color", hor_col * 0.9)
+	RenderingServer.global_shader_parameter_set("cloud_shadow", 0.30 * (1.0 - night) * (1.0 - sunset * 0.6))
+	sun_light.light_volumetric_fog_energy = lerpf(0.9, 1.5, sunset) * (1.0 - night)
+	env.volumetric_fog_albedo = Color(0.92, 0.94, 1.0).lerp(Color(1.0, 0.80, 0.62), sunset).lerp(Color(0.5, 0.55, 0.7), night)
 	renderer.set_night_factor(clampf(night * 1.2 + sunset * 0.25, 0.0, 1.0))
 	RenderingServer.global_shader_parameter_set("city_night", clampf(night * 1.3 + sunset * 0.2, 0.0, 1.0))
 
@@ -567,8 +598,33 @@ func _setup_environment_and_sun() -> void:
 	env.adjustment_contrast = 1.05
 	env.adjustment_brightness = 1.0
 
+	# Signed-distance-field global illumination (multi-bounce sky & sun light), toggled by quality preset
+	env.sdfgi_use_occlusion = true
+	env.sdfgi_read_sky_light = true
+	env.sdfgi_cascades = 6
+	env.sdfgi_min_cell_size = 0.6
+	env.sdfgi_y_scale = Environment.SDFGI_Y_SCALE_50_PERCENT
+	env.sdfgi_energy = 1.0
+	env.sdfgi_bounce_feedback = 0.45
+	env.sdfgi_normal_bias = 1.1
+	# Volumetric fog: sun shafts, light halos around street lamps at night, real aerial scattering
+	env.volumetric_fog_density = 0.00045
+	env.volumetric_fog_albedo = Color(0.92, 0.94, 1.0)
+	env.volumetric_fog_anisotropy = 0.55
+	env.volumetric_fog_length = 900.0
+	env.volumetric_fog_detail_spread = 2.2
+	env.volumetric_fog_gi_inject = 0.6
+	env.volumetric_fog_ambient_inject = 0.25
+	env.volumetric_fog_sky_affect = 0.0
+	env.volumetric_fog_temporal_reprojection_enabled = true
+
 	cam_attr = CameraAttributesPractical.new()
-	cam_attr.dof_blur_far_enabled = true
+	# Eye adaptation (auto exposure) for natural brightness from noon to night
+	cam_attr.auto_exposure_scale = 0.38
+	cam_attr.auto_exposure_speed = 0.7
+	cam_attr.auto_exposure_min_sensitivity = 75.0
+	cam_attr.auto_exposure_max_sensitivity = 135.0
+	cam_attr.dof_blur_far_enabled = false
 	cam_attr.dof_blur_far_distance = 1100.0
 	cam_attr.dof_blur_far_transition = 600.0
 	cam_attr.dof_blur_amount = 0.05
@@ -585,6 +641,9 @@ func _setup_terrain_and_water() -> void:
 	terrain_mat.set_shader_parameter("water_level", TerrainField.WATER_LEVEL)
 	terrain_mat.set_shader_parameter("city_center", Vector2(TerrainField.WORLD_CENTER, TerrainField.WORLD_CENTER))
 	terrain_mat.set_shader_parameter("world_size", TerrainField.WORLD_SIZE)
+	terrain_mat.set_shader_parameter("grass_normal", TextureKit.grass_normal())
+	terrain_mat.set_shader_parameter("rock_normal", TextureKit.rock_normal())
+	terrain_mat.set_shader_parameter("ground_detail", TextureKit.ground_detail())
 
 	var terrain_mi := MeshInstance3D.new()
 	terrain_mi.name = "ValleyTerrain"
@@ -601,6 +660,8 @@ func _setup_terrain_and_water() -> void:
 	var w_mesh := TerrainField.build_water_mesh(224)
 	water_mat = ShaderMaterial.new()
 	water_mat.shader = load("res://shaders/cities_water.gdshader")
+	water_mat.set_shader_parameter("ripple_tex", TextureKit.water_ripples())
+	water_mat.set_shader_parameter("swell_tex", TextureKit.water_swell())
 	var water_mi := MeshInstance3D.new()
 	water_mi.name = "RiverAndBayWater"
 	water_mi.mesh = w_mesh
@@ -622,6 +683,69 @@ func _setup_terrain_and_water() -> void:
 	add_child(outer_sea)
 
 # ---------------------------------------------------------------------------
+# Graphics quality presets (engine feature toggles) & reflection probe
+# ---------------------------------------------------------------------------
+func _setup_reflection_probe() -> void:
+	# One large probe over the city gives glass towers and cars real reflections of the skyline
+	probe = ReflectionProbe.new()
+	probe.name = "CityReflectionProbe"
+	probe.size = Vector3(2400.0, 700.0, 2400.0)
+	probe.position = Vector3(TerrainField.WORLD_CENTER, 70.0, TerrainField.WORLD_CENTER)
+	probe.origin_offset = Vector3.ZERO
+	probe.max_distance = 2600.0
+	probe.update_mode = ReflectionProbe.UPDATE_ONCE
+	probe.intensity = 0.85
+	probe.box_projection = false
+	probe.interior = false
+	probe.enable_shadows = true
+	probe.ambient_mode = ReflectionProbe.AMBIENT_DISABLED
+	add_child(probe)
+
+func _load_quality() -> int:
+	var cfg := ConfigFile.new()
+	var default_q := 1 if OS.has_feature("mobile") else 2
+	if cfg.load(SETTINGS_PATH) != OK:
+		return default_q
+	return clampi(int(cfg.get_value("graphics", "quality", default_q)), 0, 3)
+
+func _apply_quality(q: int, save: bool) -> void:
+	_quality = q
+	var env := world_env.environment
+	env.ssao_enabled = q >= 1
+	env.ssr_enabled = q >= 1
+	env.ssil_enabled = q >= 2
+	env.volumetric_fog_enabled = q >= 2
+	env.sdfgi_enabled = q >= 3
+	env.fog_density = 0.00006 if q >= 2 else 0.00011
+	env.glow_enabled = true
+	cam_attr.dof_blur_far_enabled = false
+	cam_attr.auto_exposure_enabled = q >= 2
+	if probe != null:
+		probe.visible = q >= 2
+		_probe_dirty = true
+		_probe_timer = 0.0
+	var vp := get_viewport()
+	vp.use_taa = q >= 2
+	vp.msaa_3d = Viewport.MSAA_2X if q >= 1 else Viewport.MSAA_DISABLED
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED if q >= 2 else Viewport.SCREEN_SPACE_AA_FXAA
+	RenderingServer.directional_shadow_atlas_set_size([2048, 4096, 4096, 8192][q], true)
+	RenderingServer.directional_soft_shadow_filter_set_quality([RenderingServer.SHADOW_QUALITY_SOFT_LOW, RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM, RenderingServer.SHADOW_QUALITY_SOFT_HIGH, RenderingServer.SHADOW_QUALITY_SOFT_ULTRA][q])
+	RenderingServer.positional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM)
+	RenderingServer.environment_set_ssao_quality([RenderingServer.ENV_SSAO_QUALITY_VERY_LOW, RenderingServer.ENV_SSAO_QUALITY_MEDIUM, RenderingServer.ENV_SSAO_QUALITY_HIGH, RenderingServer.ENV_SSAO_QUALITY_ULTRA][q], true, 0.5, 2, 50, 300)
+	RenderingServer.environment_set_volumetric_fog_volume_size(64 if q >= 3 else 48, 64 if q >= 3 else 48)
+	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if q >= 1 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun_light.light_angular_distance = 0.6 if q >= 2 else 0.0
+	renderer.set_street_light_budget([0, 16, 48, 96][q])
+	renderer.B.particles_enabled = q >= 1
+	hud.set_quality_label(QUALITY_NAMES[q], q)
+	if save:
+		var cfg := ConfigFile.new()
+		cfg.load(SETTINGS_PATH)
+		cfg.set_value("graphics", "quality", q)
+		cfg.save(SETTINGS_PATH)
+		hud.toast("그래픽 품질: %s" % QUALITY_NAMES[q])
+
+# ---------------------------------------------------------------------------
 # Headless screenshot presets (CI / docs)
 # ---------------------------------------------------------------------------
 func _parse_cli_screenshot_args() -> void:
@@ -630,7 +754,7 @@ func _parse_cli_screenshot_args() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--screenshot="):
 			_shot_path = arg.substr(13)
-			_shot_frames_left = 14
+			_shot_frames_left = 40
 	for arg in OS.get_cmdline_user_args():
 		match arg:
 			"--preset=satellite":
@@ -644,6 +768,20 @@ func _parse_cli_screenshot_args() -> void:
 			"--preset=river":
 				cam.target = Vector3(TerrainField.river_center_x(2400.0), 18.0, 2400.0)
 				cam.yaw_deg = 60.0; cam.pitch_deg = 28.0; cam.distance = 110.0
+			"--preset=industry":
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 330.0, 30.0, TerrainField.WORLD_CENTER - 270.0)
+				cam.yaw_deg = 200.0; cam.pitch_deg = 22.0; cam.distance = 170.0
+			"--preset=factory":
+				for b in sim.buildings:
+					if b["type"] == "ind":
+						cam.target = b["pos"] + Vector3(0, 10, 0)
+						break
+				cam.yaw_deg = 30.0; cam.pitch_deg = 18.0; cam.distance = 75.0
+			"--preset=nightstreet":
+				_light_mode = LightPreset.NIGHT
+				_apply_lighting()
+				cam.target = Vector3(TerrainField.WORLD_CENTER + 236.0, 26.0, TerrainField.WORLD_CENTER - 20.0)
+				cam.yaw_deg = 120.0; cam.pitch_deg = 26.0; cam.distance = 70.0
 			"--preset=macro":
 				cam.target = Vector3(TerrainField.WORLD_CENTER + 236.0, 26.0, TerrainField.WORLD_CENTER - 20.0)
 				cam.yaw_deg = 120.0; cam.pitch_deg = 24.0; cam.distance = 46.0

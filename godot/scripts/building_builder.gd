@@ -57,6 +57,9 @@ var mat_containers: Array[StandardMaterial3D] = []
 var mat_cars: Array[StandardMaterial3D] = []
 
 var mat_street_tree_fol: ShaderMaterial
+var smoke_enabled: bool = true
+var particles_enabled: bool = true
+
 var mat_pine: ShaderMaterial
 var mat_oak: ShaderMaterial
 
@@ -93,6 +96,7 @@ func build_building(b: Dictionary) -> Node3D:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(b["id"]) * 7919 + style * 31 + lvl
 
+	smoke_enabled = particles_enabled and b["status"] == "active"
 	if b["status"] == "building":
 		_build_construction(root, w, d, h, rng)
 	else:
@@ -548,6 +552,9 @@ func _init_materials() -> void:
 	mat_road_4.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[1]["asphalt_w"])
 	mat_road_6.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[2]["asphalt_w"])
 	mat_junction = ShaderMaterial.new(); mat_junction.shader = load("res://shaders/junction_asphalt.gdshader")
+	var an := TextureKit.asphalt_normal()
+	for rm in [mat_road_2, mat_road_4, mat_road_6, mat_junction]:
+		rm.set_shader_parameter("asphalt_normal", an)
 
 	var sh: Shader = load("res://shaders/skyscraper_interior.gdshader")
 	mat_glass_blue = _facade(sh, Color(0.80, 0.84, 0.89), Color(0.28, 0.50, 0.72), 0.13, 0.0, 0.42, 0.29)
@@ -630,6 +637,58 @@ func _init_materials() -> void:
 	mat_preview.albedo_color = Color(0.18, 0.80, 1.0, 0.6)
 	mat_preview.no_depth_test = true
 	mat_preview.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+# Particle smoke plume (CPUParticles3D works identically on Forward+ and GL Compatibility), excluded from batching
+var _smoke_mesh: QuadMesh
+var _smoke_ramp: Gradient
+var _smoke_curve: Curve
+
+func _add_smoke(root: Node3D, pos: Vector3, strength: float) -> void:
+	if _smoke_mesh == null:
+		_smoke_mesh = QuadMesh.new()
+		_smoke_mesh.size = Vector2(1, 1)
+		var dm := StandardMaterial3D.new()
+		dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		dm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		dm.vertex_color_use_as_albedo = true
+		dm.albedo_texture = TextureKit.soft_puff()
+		dm.roughness = 1.0
+		dm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_smoke_mesh.material = dm
+		_smoke_ramp = Gradient.new()
+		_smoke_ramp.set_color(0, Color(0.78, 0.78, 0.79, 0.0))
+		_smoke_ramp.set_color(1, Color(0.88, 0.89, 0.90, 0.0))
+		_smoke_ramp.add_point(0.10, Color(0.66, 0.66, 0.68, 0.75))
+		_smoke_ramp.add_point(0.55, Color(0.80, 0.81, 0.83, 0.40))
+		_smoke_curve = Curve.new()
+		_smoke_curve.max_value = 3.0
+		_smoke_curve.add_point(Vector2(0.0, 0.4))
+		_smoke_curve.add_point(Vector2(1.0, 3.0))
+	var p := CPUParticles3D.new()
+	p.name = "Smoke"
+	p.amount = int(26 * strength)
+	p.lifetime = 10.0
+	p.preprocess = 10.0
+	p.randomness = 0.4
+	p.mesh = _smoke_mesh
+	p.direction = Vector3(0, 1, 0)
+	p.spread = 9.0
+	p.initial_velocity_min = 2.2
+	p.initial_velocity_max = 3.6
+	p.gravity = Vector3(0.9, 0.3, 0.4)
+	p.damping_min = 0.25
+	p.damping_max = 0.5
+	p.scale_amount_min = 2.4
+	p.scale_amount_max = 3.8
+	p.scale_amount_curve = _smoke_curve
+	p.color_ramp = _smoke_ramp
+	p.angle_min = -180.0
+	p.angle_max = 180.0
+	p.local_coords = false
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	p.position = pos
+	p.set_meta("dyn", true)
+	root.add_child(p)
 
 func _emissive(col: Color, energy: float) -> StandardMaterial3D:
 	var m := std_mat(col, 0.2, 0.0)
@@ -742,6 +801,8 @@ func _build_factory_detail(root: Node3D, w: float, d: float, h: float, style: in
 	stack.position = Vector3(stack_x, stack_h * 0.5, -d * 0.28)
 	var band := add_mesh_node(root, "StackBand", make_cyl(0.95, 1.02, 2.4), mat_red_accent)
 	band.position = Vector3(stack_x, stack_h - 3.2, -d * 0.28)
+	if smoke_enabled:
+		_add_smoke(root, Vector3(stack_x, stack_h + 0.5, -d * 0.28), 1.0)
 	# Twin Metallic Storage Silos + Connecting Pipe
 	for sz in [0.08, 0.30]:
 		var silo := add_mesh_node(root, "Silo", make_cyl(2.1, 2.1, hall_h * 0.85), mat_aluminum)

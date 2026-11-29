@@ -13,6 +13,8 @@ uniform float punched = 0.0;   // 1 = residential punched windows with sills, 0 
 // Per-building variation is baked into vertex COLOR (works on Forward+ and GL Compatibility):
 // rgb = facade tint, a = 1 - (shopfront*128 + abandoned*64 + seed6) / 255
 varying vec3 v_world_pos;
+global uniform vec2 cloud_offset;
+global uniform float cloud_shadow;
 varying vec3 v_world_norm;
 varying float v_local_y;
 varying vec4 v_attr;
@@ -96,7 +98,7 @@ void fragment() {
 		float fres = 0.10 + 0.90 * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.4);
 		vec3 r_dir = reflect(-v, n);
 		vec3 sky_refl = mix(vec3(0.44, 0.60, 0.78), vec3(0.88, 0.93, 1.0), clamp(r_dir.y * 1.45 + 0.22, 0.0, 1.0));
-		vec3 glass_col = mix(room_col * glass_tint * 1.35, sky_refl, clamp(fres * 0.70, 0.0, 0.80));
+		vec3 glass_col = mix(room_col * glass_tint * 1.35, sky_refl, clamp(fres * 0.30, 0.0, 0.35));
 		glass_col *= mix(0.78, 1.0, inner_bevel);
 
 		float stone_grain = (vnoise(vec2(horiz * 1.3, v_world_pos.y * 1.3)) - 0.5) * 0.05 + (vnoise(vec2(horiz * 0.15, v_world_pos.y * 0.4)) - 0.5) * 0.05;
@@ -138,7 +140,10 @@ void fragment() {
 
 		float lit_room = step(0.55, room_rand) * night_factor * (1.0 - is_mullion) * (1.0 - is_blind * 0.45) * (1.0 - abandoned);
 		vec3 glow = night_glow_color * mix(vec3(1.0), vec3(0.75, 0.88, 1.15), step(0.8, room_rand));
-		EMISSION = glow * lit_room * (0.50 + 0.40 * back_uv.y);
+		EMISSION = glow * lit_room * (0.10 + 0.22 * back_uv.y + 0.45 * ceiling_strip) * (0.55 + 0.6 * room_rand) * (1.0 - is_blind * 0.5);
 		EMISSION += (shop + fascia) * night_factor * vec3(1.0, 0.85, 0.6) * 0.9 * (1.0 - abandoned);
 	}
+	vec2 cp = v_world_pos.xz * 0.0016 + cloud_offset;
+	float cm = smoothstep(0.52, 0.78, vnoise(cp) * 0.6 + vnoise(cp * 2.3) * 0.3 + vnoise(cp * 5.1) * 0.1);
+	ALBEDO *= 1.0 - cm * cloud_shadow;
 }

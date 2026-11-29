@@ -8,11 +8,18 @@ uniform vec3 paver_b : source_color = vec3(0.70, 0.68, 0.65);
 uniform vec3 curb_col : source_color = vec3(0.78, 0.78, 0.77);
 
 varying vec3 v_world;
+global uniform vec2 cloud_offset;
+global uniform float cloud_shadow;
 
 float hash21(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
 	p3 += dot(p3, p3.yzx + 33.33);
 	return fract((p3.x + p3.y) * p3.z);
+}
+
+float vnoise(vec2 p) {
+	vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash21(i), hash21(i + vec2(1, 0)), f.x), mix(hash21(i + vec2(0, 1)), hash21(i + vec2(1, 1)), f.x), f.y);
 }
 
 void vertex() {
@@ -44,6 +51,9 @@ void fragment() {
 	float cl = smoothstep(0.24, 0.30, across) * (1.0 - smoothstep(0.30, 0.42, across));
 	col *= 1.0 - cl * 0.18 * detail;
 
+	vec2 cp = v_world.xz * 0.0016 + cloud_offset;
+	float cm = smoothstep(0.52, 0.78, vnoise(cp) * 0.6 + vnoise(cp * 2.3) * 0.3 + vnoise(cp * 5.1) * 0.1);
+	col *= 1.0 - cm * cloud_shadow;
 	ALBEDO = col;
 	ROUGHNESS = mix(0.86, 0.7, curb);
 	SPECULAR = 0.35;

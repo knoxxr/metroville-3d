@@ -21,6 +21,12 @@ var _boat_mm: MultiMesh
 var _wake_mm: MultiMesh
 var _boats: Array = []
 var _anim_t: float = 0.0
+# Real dynamic street lighting: a pool of OmniLights assigned to the lamps nearest the camera focus
+var _lamp_pos: PackedVector3Array = PackedVector3Array()
+var _lamp_lights: Array[OmniLight3D] = []
+var _night: float = 0.0
+var _lamp_timer: float = 0.0
+var street_lights_max: int = 48
 var preview_mesh_inst: MeshInstance3D
 var preview_marker: MeshInstance3D
 
@@ -119,6 +125,7 @@ func _ready() -> void:
 	_overlay_tex = ImageTexture.create_from_image(_overlay_img)
 
 	_init_vehicle_multimeshes()
+	set_street_light_budget(street_lights_max)
 
 func _make_ring(mat: ShaderMaterial) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
@@ -131,6 +138,7 @@ func _make_ring(mat: ShaderMaterial) -> MeshInstance3D:
 	return mi
 
 func _process(delta: float) -> void:
+	_update_street_lights(delta)
 	for bid in _rotors.keys():
 		var rotor: Node3D = _rotors[bid]
 		if is_instance_valid(rotor):
@@ -144,6 +152,62 @@ func _process(delta: float) -> void:
 
 func set_night_factor(night_val: float) -> void:
 	B.set_night_factor(night_val)
+	_night = night_val
+
+func set_street_light_budget(n: int) -> void:
+	street_lights_max = n
+	while _lamp_lights.size() < n:
+		var l := OmniLight3D.new()
+		l.light_color = Color(1.0, 0.78, 0.52)
+		l.omni_range = 24.0
+		l.omni_attenuation = 1.4
+		l.light_energy = 0.0
+		l.shadow_enabled = false
+		l.light_specular = 0.6
+		l.visible = false
+		add_child(l)
+		_lamp_lights.append(l)
+	for i in range(_lamp_lights.size()):
+		if i >= n:
+			_lamp_lights[i].visible = false
+	_lamp_timer = 1.0
+
+func _update_street_lights(delta: float) -> void:
+	_lamp_timer += delta
+	if _lamp_timer < 0.25:
+		return
+	_lamp_timer = 0.0
+	var cam := get_viewport().get_camera_3d()
+	var active := _night > 0.08 and cam != null and street_lights_max > 0 and _lamp_pos.size() > 0
+	var focus := Vector3.ZERO
+	if active:
+		var cp := cam.global_position
+		var dir := -cam.global_basis.z
+		var gy := TerrainField.sample_height(cp.x, cp.z)
+		if cp.y - gy > 650.0 or dir.y > -0.05:
+			active = false
+		else:
+			focus = cp + dir * ((cp.y - gy - 4.0) / -dir.y)
+	if not active:
+		for l in _lamp_lights:
+			l.visible = false
+		return
+	var near: Array = []
+	var r2 := 380.0 * 380.0
+	for i in range(_lamp_pos.size()):
+		var p := _lamp_pos[i]
+		var d2 := (p.x - focus.x) * (p.x - focus.x) + (p.z - focus.z) * (p.z - focus.z)
+		if d2 < r2:
+			near.append(Vector2(d2, float(i)))
+	near.sort_custom(func(a, b): return a.x < b.x)
+	for i in range(street_lights_max):
+		var l := _lamp_lights[i]
+		if i < near.size():
+			l.visible = true
+			l.global_position = _lamp_pos[int(near[i].y)] - Vector3(0, 0.6, 0)
+			l.light_energy = 2.6 * clampf(_night * 1.3, 0.0, 1.0)
+		else:
+			l.visible = false
 
 func set_traffic_overlay(enabled: bool, sim: CitySimulation) -> void:
 	for entry in _road_mesh_entries:
@@ -923,6 +987,7 @@ func _clear_trees_circle(pos: Vector3, r: float) -> void:
 				mm.set_instance_transform(gi_i.y, zero)
 
 func _build_all_roads(net: RoadNetwork) -> void:
+	_lamp_pos = PackedVector3Array()
 	var node_trim: Dictionary = {}
 	var node_max_w: Dictionary = {}
 	var node_has_sidewalk: Dictionary = {}
@@ -1218,6 +1283,7 @@ func _spawn_arched_lamp(base_pos: Vector3, inward: Vector3, yaw: float) -> void:
 	B.spawn_box(roads_root, base_pos + Vector3(0, 0.4, 0), Vector3(0.42, 0.8, 0.42), yaw, B.mat_granite_dark)
 	B.spawn_beam(roads_root, base_pos + Vector3(0, 7.25, 0), base_pos + Vector3(0, 7.65, 0) + inward * 1.9, 0.14, B.mat_aluminum)
 	B.spawn_box(roads_root, base_pos + Vector3(0, 7.55, 0) + inward * 1.95, Vector3(0.55, 0.18, 0.90), yaw, B.mat_lamp_glow)
+	_lamp_pos.append(base_pos + Vector3(0, 7.45, 0) + inward * 1.95)
 
 func _spawn_street_tree(pos: Vector3) -> void:
 	var h := fposmod(pos.x * 0.37 + pos.z * 0.23, 1.0)

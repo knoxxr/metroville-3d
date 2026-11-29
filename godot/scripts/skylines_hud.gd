@@ -12,6 +12,7 @@ signal event_clicked(pos: Vector3, bid: int)
 signal view_preset_requested(preset: String)
 signal new_city_requested
 signal demo_requested
+signal quality_changed(level: int)
 
 const ACCENT := Color(0.18, 0.66, 0.92)
 const PANEL_BG := Color(0.07, 0.10, 0.15, 0.93)
@@ -83,6 +84,7 @@ var _ms_box: VBoxContainer
 var _ms_progress: ProgressBar
 var _ms_label: Label
 var _menu_panel: PanelContainer
+var _quality_buttons: Array[Button] = []
 
 var _insp: PanelContainer
 var _insp_title: Label
@@ -951,8 +953,29 @@ func _build_menu_panel() -> void:
 	_style_btn(b_demo, BTN_BG)
 	b_demo.pressed.connect(func(): _menu_panel.visible = false; demo_requested.emit())
 	vb.add_child(b_demo)
+	vb.add_child(_label("그래픽 품질 (최고: SDFGI 전역 조명)", 12, Color(0.70, 0.88, 1.0)))
+	var qh := HBoxContainer.new()
+	qh.add_theme_constant_override("separation", 4)
+	vb.add_child(qh)
+	for qi in range(4):
+		var qb := Button.new()
+		qb.text = ["낮음", "중간", "높음", "최고"][qi]
+		qb.custom_minimum_size = Vector2(52, 30)
+		qb.focus_mode = Control.FOCUS_NONE
+		_style_btn(qb, BTN_BG)
+		var lv := qi
+		qb.pressed.connect(func(): quality_changed.emit(lv))
+		qh.add_child(qb)
+		_quality_buttons.append(qb)
 	var help := _label("조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도\n· B 철거 · I 정보뷰 · R 건물 회전\n· Esc: 도구 취소", 12, TEXT_DIM)
 	vb.add_child(help)
+
+func set_quality_label(_name: String, q: int) -> void:
+	for i in range(_quality_buttons.size()):
+		_style_btn(_quality_buttons[i], ACCENT if i == q else BTN_BG)
+
+func toast(text: String) -> void:
+	_on_notify(text, "milestone")
 
 func _toggle_panel(p: Control) -> void:
 	var show := not p.visible
