@@ -192,6 +192,28 @@ static func draw_icon(ci: CanvasItem, key: String, c: Vector2, r: float, col: Co
 		"chart":
 			ci.draw_line(c + Vector2(-0.85, 0.85) * r, c + Vector2(0.85, 0.85) * r, dim, lw)
 			ci.draw_polyline(_p(c, r, [[-0.8, 0.5], [-0.35, 0.1], [0.05, 0.3], [0.75, -0.65]]), col, lw * 1.2)
+		"recycle":
+			for k in range(3):
+				var a := TAU * float(k) / 3.0 - PI * 0.5
+				var p0 := c + Vector2(cos(a), sin(a)) * r * 0.62
+				var p1 := c + Vector2(cos(a + 2.0), sin(a + 2.0)) * r * 0.62
+				ci.draw_line(p0, p1, col, lw * 1.6)
+				ci.draw_circle(p1, r * 0.13, col)
+		"city":
+			ci.draw_rect(Rect2(c + Vector2(-0.9, -0.2) * r, Vector2(0.5, 1.05) * r), dim)
+			ci.draw_rect(Rect2(c + Vector2(-0.3, -0.85) * r, Vector2(0.55, 1.7) * r), col)
+			ci.draw_rect(Rect2(c + Vector2(0.35, -0.45) * r, Vector2(0.55, 1.3) * r), dim)
+			ci.draw_line(c + Vector2(-0.95, 0.88) * r, c + Vector2(0.95, 0.88) * r, col, lw)
+		"shield":
+			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.95], [0.8, -0.6], [0.65, 0.35], [0.0, 0.95], [-0.65, 0.35], [-0.8, -0.6]]), col)
+			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.45], [0.18, 0.0], [0.0, 0.45], [-0.18, 0.0]]), Color(0, 0, 0, 0.4))
+		"price":
+			ci.draw_colored_polygon(_p(c, r, [[-0.8, 0.0], [0.0, -0.8], [0.8, 0.0], [0.6, 0.0], [0.6, 0.85], [-0.6, 0.85], [-0.6, 0.0]]), dim)
+			ci.draw_polyline(_p(c, r, [[-0.5, 0.5], [-0.15, 0.15], [0.1, 0.35], [0.55, -0.2]]), col, lw * 1.4)
+		"age":
+			ci.draw_circle(c, r * 0.85, dim)
+			ci.draw_line(c, c + Vector2(0, -0.6) * r, col, lw * 1.3)
+			ci.draw_line(c, c + Vector2(0.45, 0.2) * r, col, lw * 1.3)
 		"villa":
 			ci.draw_rect(Rect2(c + Vector2(-0.7, -0.75) * r, Vector2(1.4, 1.2) * r), col)
 			for i in range(2):
@@ -253,6 +275,24 @@ static func _glyph_polys(kind: String) -> Array:
 		"fire":
 			return [PackedVector2Array([Vector2(0.0, -0.62), Vector2(0.30, -0.12), Vector2(0.38, 0.22), Vector2(0.20, 0.52), Vector2(-0.20, 0.52),
 				Vector2(-0.38, 0.22), Vector2(-0.28, -0.08), Vector2(-0.12, 0.12)])]
+		"garbage":
+			return [PackedVector2Array([Vector2(-0.34, -0.22), Vector2(0.34, -0.22), Vector2(0.26, 0.52), Vector2(-0.26, 0.52)]),
+				PackedVector2Array([Vector2(-0.44, -0.40), Vector2(0.44, -0.40), Vector2(0.44, -0.28), Vector2(-0.44, -0.28)]),
+				PackedVector2Array([Vector2(-0.12, -0.52), Vector2(0.12, -0.52), Vector2(0.12, -0.40), Vector2(-0.12, -0.40)])]
+		"flood":
+			var wv: Array = []
+			for row in range(2):
+				var pts := PackedVector2Array()
+				var y0 := -0.12 + float(row) * 0.34
+				for k in range(9):
+					var x := -0.5 + float(k) / 8.0
+					pts.append(Vector2(x, y0 + sin(float(k) * 1.6) * 0.07))
+				for k in range(8, -1, -1):
+					var x := -0.5 + float(k) / 8.0
+					pts.append(Vector2(x, y0 + 0.14 + sin(float(k) * 1.6) * 0.07))
+				wv.append(pts)
+			wv.append(PackedVector2Array([Vector2(-0.3, -0.25), Vector2(0.0, -0.55), Vector2(0.3, -0.25)]))
+			return wv
 		"abandoned":
 			return [PackedVector2Array([Vector2(-0.48, -0.36), Vector2(-0.36, -0.48), Vector2(0.48, 0.36), Vector2(0.36, 0.48)]),
 				PackedVector2Array([Vector2(0.36, -0.48), Vector2(0.48, -0.36), Vector2(-0.36, 0.48), Vector2(-0.48, 0.36)])]
@@ -266,6 +306,8 @@ static func make_problem_icon(kind: String, sz: int) -> Image:
 		"pollution": bg = Color(0.50, 0.36, 0.16)
 		"abandoned": bg = Color(0.24, 0.24, 0.27)
 		"fire": bg = Color(0.95, 0.40, 0.08)
+		"garbage": bg = Color(0.38, 0.52, 0.22)
+		"flood": bg = Color(0.12, 0.42, 0.86)
 	var polys := _glyph_polys(kind)
 	var ss := 3
 	for y in range(sz):

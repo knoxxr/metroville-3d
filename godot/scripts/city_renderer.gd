@@ -14,6 +14,7 @@ var terrain_mat: ShaderMaterial
 var _transit_version: int = -1
 var _train_paths: Array = []      # [{pts: PackedVector3Array, cum: PackedFloat32Array, len, color, nodes: [MeshInstance3D]}]
 var _overlay_line_mats: Dictionary = {}
+var _sim_ref: CitySimulation
 
 const VEH_KINDS := ["sedan", "suv", "truck", "bus"]
 const MAX_PEDS: int = 520
@@ -327,6 +328,9 @@ func _update_icon(b: Dictionary) -> void:
 		elif not b["has_water"]: kind = "water"
 		elif probs.has("goods"): kind = "goods"
 		elif probs.has("pollution"): kind = "pollution"
+		elif probs.has("garbage"): kind = "garbage"
+	if b["status"] == "flooded":
+		kind = "flood"
 	if kind == "":
 		if _icons.has(bid):
 			(_icons[bid] as Node).queue_free()
@@ -536,6 +540,24 @@ func _building_overlay_color(b: Dictionary, mode: String) -> Color:
 			return neutral
 		"pollution":
 			return Color(0.62, 0.44, 0.18) if b["type"] == "ind" else neutral
+		"price":
+			if b["zoned"] and CitySimulation.is_res_type(b["type"]):
+				return _ramp(float(b.get("price", 0.0)) / 2600.0)
+			return neutral
+		"school":
+			if b["type"] == "school" or b["type"] == "university": return Color(0.55, 0.35, 0.95)
+			if b.get("hagwon", false): return Color(0.95, 0.45, 0.85)
+			if b["zoned"] and CitySimulation.is_res_type(b["type"]):
+				return _ramp(float(b.get("school_q", 0.0)))
+			return neutral
+		"age":
+			if not b["zoned"] or _sim_ref == null: return neutral
+			var a := float(_sim_ref.building_age(b)) / float(CitySimulation.OLD_DAYS)
+			return Color(0.35, 0.85, 0.45).lerp(Color(0.95, 0.80, 0.30), clampf(a, 0.0, 1.0)).lerp(Color(0.55, 0.30, 0.15), clampf(a - 1.0, 0.0, 1.0))
+		"flood":
+			if b["status"] == "flooded": return Color(0.15, 0.40, 0.95)
+			if b["type"] == "drain_pump": return Color(0.25, 0.85, 0.55)
+			return neutral
 		"transit":
 			if b["type"] == "metro_station": return Color(0.15, 0.85, 0.45)
 			if b["zoned"] and CitySimulation.is_res_type(b["type"]):
@@ -556,6 +578,7 @@ func _apply_building_overlay(b: Dictionary) -> void:
 
 func set_infoview(mode: String, sim: CitySimulation) -> void:
 	_info_mode = mode
+	_sim_ref = sim
 	for b in sim.buildings:
 		_apply_building_overlay(b)
 	set_traffic_overlay(mode == "traffic", sim)
@@ -597,14 +620,25 @@ func _paint_overlay(mode: String, sim: CitySimulation) -> void:
 		"pollution": key = "poll"
 		"fire", "police", "health", "edu", "park": key = mode
 		"transit": key = "transit"
+		"flood": key = "flood"
 	if key == "":
 		_overlay_tex.update(_overlay_img)
 		return
 	for z in range(lo.y, hi.y + 1):
 		for x in range(lo.x, hi.x + 1):
-			var v: float = sim.map_at(key, z * res + x) if key != "transit" else 0.0
+			var v: float = sim.map_at(key, z * res + x) if (key != "transit" and key != "flood") else 0.0
 			var col := Color(0, 0, 0, 0)
-			if key == "transit":
+			if key == "flood":
+				var wx := (float(x) + 0.5) * CitySimulation.MAP_CELL
+				var wz := (float(z) + 0.5) * CitySimulation.MAP_CELL
+				var gh := TerrainField.sample_height(wx, wz)
+				var risk := TerrainField.WATER_LEVEL + 3.2 - gh
+				var dr := minf(sim.map_at("drain", z * res + x), 1.0)
+				if risk > 0.0 and gh > TerrainField.WATER_LEVEL:
+					col = Color(0.15, 0.35, 0.95, clampf(risk / 3.2, 0.25, 0.85)).lerp(Color(0.25, 0.85, 0.50, 0.6), dr)
+				elif dr > 0.05:
+					col = Color(0.25, 0.85, 0.50, dr * 0.35)
+			elif key == "transit":
 				var mv := minf(sim.map_at("metro", z * res + x), 1.0)
 				var bv := minf(sim.map_at("bus", z * res + x), 1.0)
 				if mv > 0.02:
@@ -619,6 +653,9 @@ func _paint_overlay(mode: String, sim: CitySimulation) -> void:
 			elif key == "poll":
 				col = Color(0.55, 0.36, 0.12)
 				col.a = clampf(v, 0.0, 1.0) * 0.9
+				var nb := minf(sim.map_at("nimby", z * res + x), 1.0)
+				if nb > col.a:
+					col = Color(0.60, 0.25, 0.70, nb * 0.6)
 			else:
 				col = SVC_COLORS[key]
 				col.a = clampf(v, 0.0, 1.0) * 0.78

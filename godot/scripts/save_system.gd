@@ -91,6 +91,11 @@ static func migrate(d: Dictionary) -> Dictionary:
 			sim["bus_lines"] = []
 		d["sim"] = sim
 		fmt = 2
+	if fmt == 2:
+		# v1.3: calendar, demographics, housing market, environment and building ages.
+		# New state keys fall back to defaults; building construction dates are spread out
+		# in CitySimulation.load_dict() so older cities have redevelopment candidates.
+		fmt = 3
 	d["save_format"] = fmt
 	return d
 

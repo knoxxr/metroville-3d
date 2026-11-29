@@ -19,9 +19,13 @@ var _quality: int = 2
 var _map_mode: bool = false
 var _cam_before_map: Array = []
 var _pending_tile := Vector2i(-1, -1)
+var flood_mi: MeshInstance3D
+var rain_fx: CPUParticles3D
+var _weather_t: float = 0.0
 var _pending_tile_t: float = 0.0
 var _autosave_t: float = 0.0
 const AUTOSAVE_SECONDS: float = 300.0
+const REDEVELOP_R: float = 70.0
 const QUALITY_NAMES := ["낮음", "중간", "높음", "최고"]
 const SETTINGS_PATH := "user://settings.cfg"
 
@@ -70,6 +74,7 @@ func _ready() -> void:
 	cam = SkylinesCamera.new()
 	add_child(cam)
 	cam.make_current()
+	_setup_rain()
 
 	hud = SkylinesHUD.new()
 	add_child(hud)
@@ -123,6 +128,48 @@ func _ready() -> void:
 	hud.refresh_telemetry(sim)
 	_parse_cli_screenshot_args()
 
+func _setup_rain() -> void:
+	rain_fx = CPUParticles3D.new()
+	rain_fx.name = "Rain"
+	rain_fx.amount = 1600
+	rain_fx.lifetime = 1.1
+	rain_fx.local_coords = false
+	rain_fx.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	rain_fx.emission_box_extents = Vector3(90.0, 2.0, 90.0)
+	rain_fx.direction = Vector3(0.12, -1.0, 0.05)
+	rain_fx.spread = 3.0
+	rain_fx.gravity = Vector3(0, -30.0, 0)
+	rain_fx.initial_velocity_min = 42.0
+	rain_fx.initial_velocity_max = 52.0
+	var drop := BoxMesh.new()
+	drop.size = Vector3(0.05, 1.8, 0.05)
+	var dm := StandardMaterial3D.new()
+	dm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	dm.albedo_color = Color(0.78, 0.84, 0.92, 0.35)
+	dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	drop.material = dm
+	rain_fx.mesh = drop
+	rain_fx.emitting = false
+	add_child(rain_fx)
+
+# Weather & seasons on top of the time-of-day lighting
+func _update_weather(delta: float) -> void:
+	RenderingServer.global_shader_parameter_set("season", sim.season_factors())
+	var lvl: float = sim.state["flood_level"]
+	flood_mi.visible = lvl > 0.05
+	flood_mi.position.y = lvl - 0.03
+	var rain: float = sim.state["rain"]
+	var cd := cam.current_distance()
+	var raining := rain > 0.15 and cd < 1500.0
+	rain_fx.emitting = raining
+	if raining:
+		var f := cam.global_position.lerp(cam.target, 0.65)
+		rain_fx.global_position = Vector3(f.x, f.y + 45.0, f.z)
+	_weather_t += delta
+	if _weather_t > 0.5:
+		_weather_t = 0.0
+		_apply_lighting()
+
 func _start_new_city() -> void:
 	_cancel_draw()
 	hud.reset_tools()
@@ -163,6 +210,7 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 			"expressway": RoadNetwork.RoadType.EXPRESSWAY}.get(sub_id, RoadNetwork.RoadType.TWO_LANE)
 	cam.allow_left_pan = (_tool == "inspect")
 	cam.allow_right_orbit = not (_tool == "zone" or _tool == "road" or _is_line_tool())
+	renderer.update_road_preview([])
 	renderer.set_transit_overlay(_is_line_tool() or _tool == "transit_delete" or renderer.get_info_mode() == "transit" or _map_mode)
 	cam.cancel_drags()
 	renderer.hide_ghost()
@@ -304,7 +352,10 @@ func _process(delta: float) -> void:
 	var cd := cam.current_distance()
 	sun_light.directional_shadow_max_distance = clampf(cd * 2.6, 320.0, 7000.0)
 	# Thin the depth fog when zoomed out over the whole region
-	world_env.environment.fog_density = (0.00006 if _quality >= 2 else 0.00011) * clampf(1800.0 / maxf(cd, 1.0), 0.25, 1.0)
+	var pm_f := clampf((float(sim.state["pm25"]) - 25.0) / 60.0, 0.0, 1.0)
+	world_env.environment.fog_density = (0.00006 if _quality >= 2 else 0.00011) * clampf(1800.0 / maxf(cd, 1.0), 0.25, 1.0) \
+		* (1.0 + 3.0 * pm_f + 1.5 * float(sim.state["rain"]))
+	_update_weather(delta)
 	cam_attr.dof_blur_far_distance = cd * 2.4 + 260.0
 	cam_attr.dof_blur_far_transition = cd * 1.8 + 200.0
 
@@ -386,6 +437,18 @@ func _update_hover() -> void:
 				hud.hide_tooltip()
 			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
 				_paint_at(_hover_world)
+		"redevelop":
+			var cands := sim.redevelop_candidates(_hover_world, REDEVELOP_R)
+			renderer.show_brush(_hover_world, REDEVELOP_R, Color(0.95, 0.55, 0.2, 0.9))
+			hud.show_tooltip("재건축·재개발: 노후 건물 %d동 (준공 %d일 이상)\n클릭: 정비사업 착수 · 행정비 ₩%s\n1종→2종, 2종→3종, 근린상업→일반상업으로 상향" % [cands.size(), CitySimulation.OLD_DAYS, SkylinesHUD._fmt_num(1500 * cands.size())], _mouse_pos)
+		"newtown":
+			var plan := sim.plan_new_town(_hover_world, _build_yaw)
+			var ring: Array[Vector3] = []
+			for k in range(5):
+				var cp: Vector3 = plan["corners"][k % 4]
+				ring.append(cp + Vector3(0, 2.0, 0))
+			renderer.update_road_preview(ring, 9.0, plan["valid"])
+			hud.show_tooltip("신도시 택지개발 (660m × 660m)\n간선도로·아파트 단지 4곳·중심상업지·학교·공원\n사업비 ₩%s%s" % [SkylinesHUD._fmt_num(plan["cost"]), ("\n✖ " + plan["reason"]) if not plan["valid"] else "\n클릭: 착공 · R: 회전"], _mouse_pos)
 		"complex":
 			var ev := sim.evaluate_complex(_sub, _hover_world, _build_yaw)
 			var cs: Dictionary = CitySimulation.COMPLEX_SIZES[_sub]
@@ -525,6 +588,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_I: hud.toggle_infoview_panel()
 			KEY_F1: hud.toggle_econ_panel()
 			KEY_F2: hud.toggle_milestone_panel()
+			KEY_F3: hud.toggle_stats_panel()
 			KEY_L: _cycle_lighting()
 			KEY_M: _set_map_mode(not _map_mode)
 			KEY_F5: _save_slot(SaveSystem.QUICK)
@@ -589,6 +653,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				sim.place_service(_sub, hit["pos"], _build_yaw)
 			"complex":
 				sim.place_complex(_sub, hit["pos"], _build_yaw)
+			"redevelop":
+				sim.redevelop_at(hit["pos"], REDEVELOP_R)
+			"newtown":
+				if sim.build_new_town(hit["pos"], _build_yaw):
+					renderer.update_road_preview([])
 			"metro", "bus":
 				_line_click(hit["pos"])
 			"transit_delete":
@@ -714,8 +783,19 @@ func _apply_lighting() -> void:
 	sky_mat.set_shader_parameter("night", night)
 	sky_mat.set_shader_parameter("sunset", sunset)
 
+	# Weather: overcast rain and yellow-grey fine-dust haze (미세먼지)
+	var rain: float = sim.state.get("rain", 0.0)
+	var pm_f := clampf((float(sim.state.get("pm25", 20.0)) - 25.0) / 60.0, 0.0, 1.0)
+	var grey := Color(0.56, 0.59, 0.63).lerp(Color(0.05, 0.07, 0.10), night)
+	var haze := Color(0.80, 0.76, 0.64).lerp(Color(0.12, 0.11, 0.10), night)
+	top_col = top_col.lerp(grey, rain * 0.75).lerp(haze, pm_f * 0.55)
+	hor_col = hor_col.lerp(grey, rain * 0.6).lerp(haze, pm_f * 0.8)
+	sky_mat.set_shader_parameter("zenith_color", top_col)
+	sky_mat.set_shader_parameter("horizon_color", hor_col)
+	sky_mat.set_shader_parameter("cloud_coverage", lerpf(0.46, 0.95, rain))
+	sun_light.light_energy *= 1.0 - 0.6 * rain - 0.2 * pm_f
 	var env := world_env.environment
-	env.fog_light_color = hor_col.lerp(Color(0.75, 0.82, 0.90), 0.3 * (1.0 - night))
+	env.fog_light_color = hor_col.lerp(Color(0.75, 0.82, 0.90), 0.3 * (1.0 - night) * (1.0 - pm_f))
 	env.ambient_light_color = Color(0.50, 0.60, 0.75).lerp(Color(0.10, 0.14, 0.26), night)
 	env.ambient_light_energy = lerpf(1.0, 0.62, night)
 	env.tonemap_exposure = lerpf(lerpf(0.95, 1.0, sunset), 0.95, night)
@@ -894,6 +974,14 @@ func _setup_terrain_and_water() -> void:
 	water_mi.material_override = water_mat
 	water_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(water_mi)
+	# Flood-plain water layer: raised with the river during 장마/태풍 floods
+	flood_mi = MeshInstance3D.new()
+	flood_mi.name = "FloodWater"
+	flood_mi.mesh = TerrainField.build_water_mesh(2, 3.6)
+	flood_mi.material_override = water_mat
+	flood_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	flood_mi.visible = false
+	add_child(flood_mi)
 
 	var outer_sea := MeshInstance3D.new()
 	var sea_plane := PlaneMesh.new()
@@ -1069,7 +1157,26 @@ func _parse_cli_screenshot_args() -> void:
 				var tz := TerrainField.WORLD_CENTER + float(v[1])
 				cam.target = Vector3(tx, TerrainField.sample_height(tx, tz), tz)
 				cam.yaw_deg = float(v[2]); cam.pitch_deg = float(v[3]); cam.distance = float(v[4])
+		if arg.begins_with("--month="):
+			var mo := clampi(int(arg.substr(8)), 1, 12)
+			var base := (int(sim.state["day"]) - 1) / CitySimulation.DAYS_PER_YEAR * CitySimulation.DAYS_PER_YEAR
+			sim.state["day"] = base + (mo - 1) * CitySimulation.DAYS_PER_MONTH + 2
+			sim.state["snow"] = 0.9 if (mo == 12 or mo <= 2) else 0.0
+			sim.run_tick(0.0)
 		match arg:
+			"--preset=flood":
+				sim.trigger_flood(2.6)
+				sim.state["flood_phase"] = "peak"
+				sim.state["flood_level"] = 2.6
+				sim.run_tick(0.0)
+				_speed_mult = 0.0
+				var fz: float = TerrainField.WORLD_CENTER + 120.0
+				cam.target = Vector3(TerrainField.river_center_x(fz) - 40.0, 20.0, fz)
+				cam.yaw_deg = 230.0; cam.pitch_deg = 30.0; cam.distance = 420.0
+			"--preset=stats":
+				for i in range(int(CitySimulation.DAY_SECONDS) * 10):
+					sim.step_frame(1.0, 1.0)
+				hud.toggle_stats_panel()
 			"--preset=satellite":
 				cam.set_satellite_overview()
 			"--preset=closeup":
@@ -1342,8 +1449,64 @@ func _autotest() -> void:
 	if sim.bus_lines.size() > 0:
 		await _send_click(sim.bus_lines[0]["stops"][0])
 	print("AUTOTEST after delete bus lines=", sim.bus_lines.size())
+	print("AUTOTEST stage3: landfill")
+	hud.select_tool_external("env")
+	var lf_before := sim.buildings.size()
+	for k in range(60):
+		var lp := Vector3(cx - 260.0 + float(k % 10) * 25.0, 24.0, cz - 40.0 - float(k / 10) * 25.0)
+		if sim.evaluate_placement("landfill", lp, _build_yaw)["valid"]:
+			cam.target = lp
+			cam.snap_immediately()
+			for _f in range(10):
+				await get_tree().process_frame
+			await _send_click(lp)
+			break
+	print("AUTOTEST landfill placed=", sim.buildings.size() - lf_before)
+	print("AUTOTEST redevelop")
+	for b in sim.buildings:
+		if b["zoned"]:
+			b["born"] = int(sim.state["day"]) - 200
+	hud.select_tool_external("urban")
+	var target_b: Dictionary = {}
+	for b in sim.buildings:
+		if b["zoned"] and CitySimulation.REDEVELOP_NEXT.has(b["type"]):
+			target_b = b
+			break
+	if not target_b.is_empty():
+		cam.target = target_b["pos"]
+		cam.snap_immediately()
+		for _f in range(10):
+			await get_tree().process_frame
+		var nb := sim.buildings.size()
+		await _send_click(target_b["pos"])
+		print("AUTOTEST redeveloped=", nb - sim.buildings.size())
+	print("AUTOTEST newtown")
+	_on_tool_selected("newtown", "")
+	var nt_ok := false
+	for tz in range(16):
+		for tx in range(16):
+			var t := Vector2i(tx, tz)
+			if nt_ok or not sim.owned_tiles.has(t):
+				continue
+			var ctr := Vector3((float(tx) + 0.5) * 1024.0, 0.0, (float(tz) + 0.5) * 1024.0)
+			ctr.y = TerrainField.sample_height(ctr.x, ctr.z)
+			if sim.plan_new_town(ctr, _build_yaw)["valid"]:
+				cam.target = ctr
+				cam.distance = 900.0
+				cam.snap_immediately()
+				for _f in range(10):
+					await get_tree().process_frame
+				var segs0 := sim.roads.segments.size()
+				await _send_click(ctr)
+				print("AUTOTEST newtown segs ", segs0, "->", sim.roads.segments.size())
+				nt_ok = true
+	if not nt_ok:
+		print("AUTOTEST newtown: no valid site")
+	hud.toggle_stats_panel()
+	await get_tree().process_frame
+	hud.toggle_stats_panel()
 	hud.reset_tools()
-	for mode in ["power", "water", "traffic", "landvalue", "happiness", "pollution", "level", "fire", "edu", "park", "zoning", "transit", "none"]:
+	for mode in ["power", "water", "traffic", "landvalue", "happiness", "pollution", "level", "fire", "edu", "park", "zoning", "transit", "price", "school", "age", "flood", "none"]:
 		hud.set_active_infoview(mode)
 		_set_infoview(mode)
 		await get_tree().process_frame

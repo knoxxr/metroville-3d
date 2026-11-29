@@ -35,6 +35,7 @@ uniform sampler2D grass_normal : hint_normal, filter_linear_mipmap_anisotropic, 
 uniform sampler2D rock_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D ground_detail : filter_linear_mipmap_anisotropic, repeat_enable;
 global uniform vec2 cloud_offset;
+global uniform vec4 season;   // x blossom, y autumn, z snow cover, w winter dormancy
 global uniform float cloud_shadow;
 
 varying vec3 v_world_pos;
@@ -89,6 +90,10 @@ void vertex() {
 	v_world_norm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 }
 
+float wet_guard(float h) {
+	return 1.0 - smoothstep(16.2, 17.5, h);
+}
+
 void fragment() {
 	vec2 xz = v_world_pos.xz;
 	float h = v_world_pos.y;
@@ -108,6 +113,9 @@ void fragment() {
 	float clover = smoothstep(0.55, 0.8, vnoise(xz * 0.09 + 13.0)) * 0.12;
 	float blades = (vnoise(xz * vec2(2.1, 1.7)) - 0.5) * 0.14 * smoothstep(160.0, 30.0, cam_d);
 	grass *= 0.84 + 0.26 * mid + 0.12 * (micro - 0.5) - clover + (0.08 * (micro2 - 0.5) + blades) * near_f;
+	// Seasons: golden autumn meadows, straw-coloured dormant winter grass, fresh spring green
+	grass = mix(grass, grass * vec3(1.45, 1.05, 0.55) + vec3(0.05, 0.02, 0.0), season.y * 0.55);
+	grass = mix(grass, vec3(0.50, 0.45, 0.33) * (0.85 + 0.3 * mid), season.w * 0.7);
 
 	// Countryside farmland patchwork far from downtown
 	float dc = length(xz - city_center);
@@ -148,13 +156,19 @@ void fragment() {
 	col = mix(col, rock, rock_mask);
 
 	float snow_mask = smoothstep(520.0, 600.0, h + (macro - 0.5) * 40.0) * smoothstep(0.55, 0.80, up);
+	// Seasonal snow blanket: thicker on high ground and flat surfaces, patchy in the lowlands
+	float sn = season.z * smoothstep(0.45, 0.85, up) * smoothstep(0.15, 0.55, season.z * 0.9 + macro * 0.5 + (h - 30.0) / 300.0);
+	snow_mask = max(snow_mask, clamp(sn, 0.0, 1.0) * (1.0 - wet_guard(h)));
 	col = mix(col, snow_col, snow_mask);
 
 	// Forested hills & mountainsides read as dark canopy from afar (matches tree placement noise)
 	float grove = sin(xz.x * 0.0042) * cos(xz.y * 0.0045) + sin((xz.x + xz.y) * 0.008) * 0.5 + sin(xz.x * 0.019 + xz.y * 0.013) * 0.3;
 	float forest = (h > 40.0 ? 1.0 : smoothstep(-0.25, 0.05, grove)) * smoothstep(0.6, 0.85, up) * (1.0 - snow_mask) * smoothstep(20.0, 34.0, h);
 	forest *= smoothstep(1800.0, 4200.0, cam_d) * smoothstep(1400.0, 2400.0, dc);
-	col = mix(col, forest_col * (0.8 + 0.4 * mid), forest * 0.75);
+	vec3 fcol_s = forest_col;
+	fcol_s = mix(fcol_s, vec3(0.42, 0.20, 0.07) + vec3(0.12, 0.08, 0.0) * mid, season.y * 0.75);
+	fcol_s = mix(fcol_s, mix(vec3(0.20, 0.18, 0.15), snow_col * 0.85, season.z * 0.6), season.w * 0.6);
+	col = mix(col, fcol_s * (0.8 + 0.4 * mid), forest * 0.75);
 
 	// Tidal mudflats on the south-west coast (Yellow Sea style)
 	float u = ((xz.y - city_center.y) - (xz.x - city_center.x)) * 0.7071;

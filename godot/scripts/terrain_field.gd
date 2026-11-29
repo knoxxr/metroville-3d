@@ -375,7 +375,7 @@ static func build_outer_ring(step: float = 256.0, extent: float = 16384.0) -> Ar
 # Water surface from the grid: 32 m cells in open water, subdivided to 16 m along shorelines.
 # Vertex colour R = normalised depth.
 static func _wd(gx: int, gz: int) -> float:
-	return clampf((WATER_LEVEL - grid_height(gx, gz)) / 9.0, 0.0, 1.0)
+	return clampf((_wet_level - grid_height(gx, gz)) / 9.0, 0.0, 1.0)
 
 static func _water_quad(st: SurfaceTool, gx: int, gz: int, span: int) -> void:
 	var d := [_wd(gx, gz), _wd(gx + span, gz), _wd(gx, gz + span), _wd(gx + span, gz + span)]
@@ -390,8 +390,12 @@ static func _water_quad(st: SurfaceTool, gx: int, gz: int, span: int) -> void:
 		st.set_color(Color(d[k], 0, 0, 1))
 		st.add_vertex(v[k])
 
-static func build_water_mesh(step_cells: int = 2) -> ArrayMesh:
+static var _wet_level: float = WATER_LEVEL
+
+# extra > 0 builds the flood-plain layer: every cell lower than WATER_LEVEL + extra (shown when the river rises)
+static func build_water_mesh(step_cells: int = 2, extra: float = 0.0) -> ArrayMesh:
 	ensure_grid()
+	_wet_level = WATER_LEVEL + extra
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var n := (GRID_N - 1) / step_cells
@@ -402,7 +406,7 @@ static func build_water_mesh(step_cells: int = 2) -> ArrayMesh:
 			var wet := 0
 			for oz in range(step_cells + 1):
 				for ox in range(step_cells + 1):
-					if grid_height(bx + ox, bz + oz) < WATER_LEVEL:
+					if grid_height(bx + ox, bz + oz) < _wet_level:
 						wet += 1
 			if wet == 0:
 				continue
@@ -412,4 +416,5 @@ static func build_water_mesh(step_cells: int = 2) -> ArrayMesh:
 				for oz in range(step_cells):
 					for ox in range(step_cells):
 						_water_quad(st, bx + ox, bz + oz, 1)
+	_wet_level = WATER_LEVEL
 	return st.commit()

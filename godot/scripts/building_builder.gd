@@ -129,6 +129,11 @@ func build_building(b: Dictionary) -> Node3D:
 			"res_mid": _build_villa(root, w, d, h, style, rng)
 			"mixed": _build_mixed(root, w, d, h, pick_facade_mat(b), style, rng)
 			"metro_station": _build_metro_entrance(root, w, d)
+			"landfill": _build_landfill(root, w, d, float(b.get("fill_amt", 0.0)) / CitySimulation.BUILDING_SPECS["landfill"]["gar_store"], rng)
+			"incinerator": _build_incinerator(root, w, d, h)
+			"sewage": _build_sewage(root, w, d)
+			"drain_pump": _build_drain_pump(root, w, d, h)
+			"welfare": _build_welfare(root, w, d, h, rng)
 			"com_high", "office", "landmark":
 				var fw := minf(w, d)
 				_build_skyscraper_detail(root, fw * 0.92, fw * 0.92, h, pick_facade_mat(b), btype, lvl, style)
@@ -144,7 +149,7 @@ func build_building(b: Dictionary) -> Node3D:
 	if mi != null:
 		var tints: Array = HOUSE_TINTS if btype == "res_low" or btype == "com_low" or btype == "res_mid" else TOWER_TINTS
 		var tint: Color = tints[rng.randi_range(0, tints.size() - 1)]
-		var abandoned: bool = b["status"] == "abandoned" or b["status"] == "burning"
+		var abandoned: bool = b["status"] == "abandoned" or b["status"] == "burning" or b["status"] == "flooded"
 		if abandoned:
 			tint = tint * Color(0.78, 0.74, 0.70)
 		var shop: bool = btype == "com_low" or btype == "com_high" or btype == "mixed"
@@ -202,7 +207,9 @@ func _build_lot(root: Node3D, btype: String, w: float, d: float, rng: RandomNumb
 	var surf: Material = mat_paving
 	match btype:
 		"res_low", "park", "school", "university": surf = mat_lawn
-		"ind", "solar", "water": surf = mat_asphalt_lot
+		"ind", "solar", "water", "incinerator", "drain_pump": surf = mat_asphalt_lot
+		"landfill": surf = mat_dirt
+		"sewage", "welfare": surf = mat_lawn
 		"wind": surf = mat_lawn
 		"res_high", "office", "com_high", "landmark", "hospital", "police", "fire", "com_low", "mixed", "metro_station": surf = mat_paving
 		"res_mid": surf = mat_asphalt_lot
@@ -452,6 +459,85 @@ func _build_villa(root: Node3D, w: float, d: float, h: float, style: int, rng: R
 	spawn_box(root, Vector3(bw * 0.28, h + 0.3, bz + bd * 0.12), Vector3(1.8, 0.4, 1.4), 0.0, mat_granite_dark)
 
 const FLOOR_H_V := 2.9
+
+# ---------------------------------------------------------------------------
+# Environmental facilities (기피시설) & welfare
+# ---------------------------------------------------------------------------
+func _build_landfill(root: Node3D, w: float, d: float, fill: float, rng: RandomNumberGenerator) -> void:
+	# Stepped waste cells capped with soil; height grows as the landfill fills up
+	var mh := 2.0 + clampf(fill, 0.0, 1.0) * 16.0
+	var steps := 4
+	for i in range(steps):
+		var f := 1.0 - float(i) / float(steps)
+		var sh := mh / float(steps)
+		spawn_box(root, Vector3(-w * 0.08, sh * (float(i) + 0.5), 0), Vector3(w * 0.78 * f, sh, d * 0.78 * f), 0.0, mat_lawn if i < steps - 1 else mat_dirt)
+	spawn_box(root, Vector3(-w * 0.08, mh + 0.05, 0), Vector3(w * 0.2, 0.1, d * 0.2), 0.0, mat_dirt)
+	# Weighbridge office, compactor & trucks
+	spawn_box(root, Vector3(w * 0.40, 2.0, d * 0.36), Vector3(8.0, 4.0, 6.0), 0.0, mat_shop_wall)
+	spawn_box(root, Vector3(-w * 0.1, mh + 1.4, d * 0.06), Vector3(4.0, 2.6, 6.0), 0.3, mat_containers[0] if mat_containers.size() > 0 else mat_red_accent)
+	for k in range(2):
+		spawn_box(root, Vector3(w * 0.30, 1.8, -d * 0.2 + float(k) * 6.0), Vector3(3.0, 3.0, 7.5), 0.0, mat_aluminum)
+	# Perimeter fence & tree screen
+	for s in [-1.0, 1.0]:
+		spawn_box(root, Vector3(0, 1.2, s * d * 0.5), Vector3(w, 2.4, 0.12), 0.0, mat_scaffold)
+		spawn_box(root, Vector3(s * w * 0.5, 1.2, 0), Vector3(0.12, 2.4, d), 0.0, mat_scaffold)
+	for k in range(8):
+		_yard_tree(root, Vector3(-w * 0.45 + w * 0.9 * float(k) / 7.0, 0.3, d * 0.46), 1.1, rng)
+
+func _build_incinerator(root: Node3D, w: float, d: float, h: float) -> void:
+	spawn_box(root, Vector3(-w * 0.1, h * 0.5, 0), Vector3(w * 0.72, h, d * 0.8), 0.0, mat_stone_white)
+	spawn_box(root, Vector3(-w * 0.1, h * 0.75, d * 0.41), Vector3(w * 0.72, h * 0.12, 0.2), 0.0, mat_blue_accent)
+	spawn_box(root, Vector3(w * 0.34, h * 0.32, 0), Vector3(w * 0.26, h * 0.64, d * 0.6), 0.0, mat_industrial)
+	# Tall stack with red-white aviation bands and a viewing deck (common on Korean resource-recovery plants)
+	var stack_h := 82.0
+	var st := add_mesh_node(root, "Stack", make_cyl(2.0, 3.0, stack_h), mat_concrete)
+	st.position = Vector3(w * 0.36, stack_h * 0.5, -d * 0.18)
+	for k in range(2):
+		var band := add_mesh_node(root, "Band", make_cyl(2.08, 2.12, 4.0), mat_red_accent)
+		band.position = Vector3(w * 0.36, stack_h - 3.0 - float(k) * 9.0, -d * 0.18)
+	var deck := add_mesh_node(root, "Deck", make_cyl(5.0, 4.0, 4.0), mat_glass_dark)
+	deck.position = Vector3(w * 0.36, stack_h * 0.62, -d * 0.18)
+	if smoke_enabled:
+		_add_smoke(root, Vector3(w * 0.36, stack_h + 1.0, -d * 0.18), 0.8)
+
+func _build_sewage(root: Node3D, w: float, d: float) -> void:
+	# Round clarifiers and rectangular aeration basins
+	for i in range(2):
+		var cx := -w * 0.25 + float(i) * w * 0.5
+		var tank := add_mesh_node(root, "Clarifier", make_cyl(9.0, 9.0, 3.0), mat_concrete)
+		tank.position = Vector3(cx, 1.5, -d * 0.18)
+		var wat := add_mesh_node(root, "ClarWater", make_cyl(8.3, 8.3, 0.2), mat_water_blue)
+		wat.position = Vector3(cx, 2.95, -d * 0.18)
+		spawn_beam(root, Vector3(cx - 8.5, 3.4, -d * 0.18), Vector3(cx + 8.5, 3.4, -d * 0.18), 0.4, mat_aluminum)
+	for i in range(3):
+		spawn_box(root, Vector3(-w * 0.3 + float(i) * w * 0.3, 1.2, d * 0.24), Vector3(w * 0.26, 2.4, d * 0.3), 0.0, mat_concrete)
+		spawn_box(root, Vector3(-w * 0.3 + float(i) * w * 0.3, 2.35, d * 0.24), Vector3(w * 0.24, 0.12, d * 0.28), 0.0, mat_pool)
+	spawn_box(root, Vector3(w * 0.40, 3.5, -d * 0.36), Vector3(9.0, 7.0, 8.0), 0.0, mat_shop_wall)
+
+func _build_drain_pump(root: Node3D, w: float, d: float, h: float) -> void:
+	spawn_box(root, Vector3(0, h * 0.5, -d * 0.1), Vector3(w * 0.8, h, d * 0.6), 0.0, mat_house_wall)
+	spawn_box(root, Vector3(0, h * 0.82, -d * 0.1 + d * 0.31), Vector3(w * 0.8, 1.2, 0.15), 0.0, mat_blue_accent)
+	spawn_box(root, Vector3(0, h + 0.3, -d * 0.1), Vector3(w * 0.86, 0.6, d * 0.66), 0.0, mat_roof_dark)
+	for k in range(3):
+		var pipe := add_mesh_node(root, "Outlet", make_cyl(0.7, 0.7, d * 0.45), mat_aluminum)
+		pipe.position = Vector3(-w * 0.25 + float(k) * w * 0.25, 1.0, d * 0.28)
+		pipe.rotation.x = PI * 0.5
+
+func _build_welfare(root: Node3D, w: float, d: float, h: float, rng: RandomNumberGenerator) -> void:
+	spawn_box(root, Vector3(0, h * 0.5, -d * 0.12), Vector3(w * 0.84, h, d * 0.56), 0.0, mat_terracotta)
+	spawn_box(root, Vector3(0, h + 0.2, -d * 0.12), Vector3(w * 0.9, 0.4, d * 0.62), 0.0, mat_roof_green)
+	spawn_box(root, Vector3(0, 3.2, -d * 0.12 + d * 0.29), Vector3(w * 0.4, 0.25, 2.4), 0.0, mat_aluminum)
+	# Garden with pergola benches for the seniors
+	for k in range(3):
+		_spawn_garden_bench(root, Vector3(-w * 0.3 + float(k) * w * 0.3, 0.3, d * 0.34))
+	for k in range(4):
+		_yard_tree(root, Vector3(-w * 0.42 + float(k) * w * 0.28, 0.3, d * 0.44), 0.9, rng)
+
+func _spawn_garden_bench(root: Node3D, p: Vector3) -> void:
+	spawn_box(root, p + Vector3(0, 0.45, 0), Vector3(1.8, 0.08, 0.5), 0.0, mat_wood_bench)
+	spawn_box(root, p + Vector3(0, 2.6, 0), Vector3(2.6, 0.12, 1.8), 0.0, mat_wood_bench)
+	for sx in [-1.2, 1.2]:
+		spawn_box(root, p + Vector3(sx, 1.3, 0), Vector3(0.12, 2.6, 0.12), 0.0, mat_wood_bench)
 
 # 주상복합: retail podium with signage, residential tower above
 func _build_mixed(root: Node3D, w: float, d: float, h: float, fmat: Material, style: int, rng: RandomNumberGenerator) -> void:
@@ -896,6 +982,7 @@ func _init_materials() -> void:
 
 	mat_street_tree_fol = _foliage(Color(0.22, 0.42, 0.15), false, 0.45, 0.03)
 	mat_pine = _foliage(Color(0.82, 0.86, 0.82), true, 0.30, 0.08)
+	mat_pine.set_shader_parameter("evergreen", true)
 	mat_oak = _foliage(Color(0.92, 0.94, 0.88), true, 0.65, 0.10)
 
 	mat_signal_green = _emissive(Color(0.14, 0.94, 0.42), 2.4)

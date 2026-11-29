@@ -9,6 +9,8 @@ uniform float sway = 0.12;
 uniform float brightness = 1.0;
 uniform vec3 base_tint : source_color = vec3(1.0, 1.0, 1.0);
 uniform bool use_instance_color = true;
+uniform bool evergreen = false;
+global uniform vec4 season;   // x blossom, y autumn, z snow cover, w winter dormancy
 
 varying vec3 v_world_pos;
 varying float v_up;
@@ -55,6 +57,17 @@ void fragment() {
 	vec3 col = base * ao * (0.62 + 0.50 * clump) * brightness;
 	// sunlit tips slightly yellower
 	col = mix(col, col * vec3(1.18, 1.14, 0.80), smoothstep(0.55, 0.9, clump) * clamp(v_up, 0.0, 1.0) * 0.6);
+	// Seasons: cherry blossom, maple/ginkgo autumn colours, bare winter crowns and snow on top
+	float th = hash31(floor(v_world_pos / 7.0) + 0.37);
+	if (!evergreen) {
+		vec3 fall = th < 0.3 ? vec3(0.70, 0.14, 0.06) : (th < 0.55 ? vec3(0.86, 0.44, 0.08) : (th < 0.85 ? vec3(0.92, 0.76, 0.14) : vec3(0.48, 0.30, 0.12)));
+		col = mix(col, fall * (0.7 + 0.5 * clump), season.y * 0.85);
+		col = mix(col, vec3(0.98, 0.68, 0.80) * (0.85 + 0.25 * clump), season.x * step(th, 0.38) * 0.95);
+		col = mix(col, vec3(0.30, 0.25, 0.20) * (0.7 + 0.5 * clump), season.w * 0.7);
+	} else {
+		col *= 1.0 - season.w * 0.15;
+	}
+	col = mix(col, vec3(0.93, 0.95, 0.98), season.z * smoothstep(0.25, 0.8, v_up) * 0.85);
 	ALBEDO = col;
 	ROUGHNESS = 0.88;
 	SPECULAR = 0.25;
