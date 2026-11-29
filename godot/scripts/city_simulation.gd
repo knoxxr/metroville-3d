@@ -14,6 +14,21 @@ signal milestone_reached(idx: int)
 const DAY_SECONDS: float = 40.0
 const TICK: float = 1.0
 
+# ---- Balance tuning (validated with the headless balance bot) ----
+const TAX_K := {"res": 6.0, "com": 8.0, "ind": 7.0, "off": 9.0}   # daily income per (citizen|job) x level factor x tax rate
+const ROAD_UPKEEP_MUL: float = 1.6
+const LEVEL_RATE: float = 0.010          # level-up progress per second (~100 s per level when conditions are met)
+const IMPORT_CAP: float = 0.35           # imports can cover at most this share of commercial goods demand
+const IMPORT_COST: float = 14.0          # daily cost per imported goods unit
+const FIRE_CHANCE: float = 0.00004       # per building per second without fire coverage
+const START_MONEY: int = 60000
+
+# Tax pressure: 0 at 9 %, mild up to 12 %, steep above (negative = bonus for low taxes)
+static func tax_pressure(t: float) -> float:
+	if t <= 0.12:
+		return (t - 0.09) * 3.0
+	return 0.09 + (t - 0.12) * 6.5
+
 # svc: coverage service key, radius: coverage radius (m), ms: milestone needed
 const BUILDING_SPECS := {
 	"res_low":   {"name": "저밀도 주택", "cost": 0, "upkeep": 0, "w": 14.4, "d": 14.4, "base_h": 6.5, "step_h": 1.4, "res": 14, "jobs": 0, "pow": -1.0, "wat": -1.0, "max_lvl": 5},
@@ -22,16 +37,16 @@ const BUILDING_SPECS := {
 	"com_high":  {"name": "고밀도 상업 빌딩", "cost": 0, "upkeep": 0, "w": 19.5, "d": 19.5, "base_h": 30.0, "step_h": 18.0, "res": 0, "jobs": 60, "pow": -5.0, "wat": -3.2, "max_lvl": 3},
 	"office":    {"name": "업무 오피스 타워", "cost": 0, "upkeep": 0, "w": 21.0, "d": 21.0, "base_h": 40.0, "step_h": 24.0, "res": 0, "jobs": 80, "pow": -5.6, "wat": -2.6, "max_lvl": 3},
 	"ind":       {"name": "제조 공장", "cost": 0, "upkeep": 0, "w": 21.0, "d": 26.0, "base_h": 10.0, "step_h": 2.5, "res": 0, "jobs": 36, "pow": -4.4, "wat": -3.4, "max_lvl": 3},
-	"wind":      {"name": "풍력 발전기", "cost": 3200, "upkeep": 40, "w": 9.0, "d": 9.0, "base_h": 40.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": 90.0, "wat": 0.0, "ms": 0},
-	"solar":     {"name": "태양광 발전소", "cost": 16000, "upkeep": 180, "w": 26.0, "d": 22.0, "base_h": 7.0, "step_h": 0.0, "res": 0, "jobs": 14, "pow": 420.0, "wat": 0.0, "ms": 2},
-	"water":     {"name": "취수 펌프장", "cost": 4000, "upkeep": 60, "w": 14.0, "d": 14.0, "base_h": 10.0, "step_h": 0.0, "res": 0, "jobs": 8, "pow": -8.0, "wat": 520.0, "ms": 0},
-	"fire":      {"name": "소방서", "cost": 7500, "upkeep": 120, "w": 17.0, "d": 15.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 20, "pow": -4.0, "wat": -4.0, "svc": "fire", "radius": 280.0, "ms": 1},
-	"police":    {"name": "경찰서", "cost": 8000, "upkeep": 130, "w": 17.0, "d": 15.0, "base_h": 13.0, "step_h": 0.0, "res": 0, "jobs": 22, "pow": -4.0, "wat": -3.0, "svc": "police", "radius": 280.0, "ms": 2},
-	"hospital":  {"name": "종합병원", "cost": 16000, "upkeep": 240, "w": 25.0, "d": 21.0, "base_h": 24.0, "step_h": 0.0, "res": 0, "jobs": 55, "pow": -10.0, "wat": -8.0, "svc": "health", "radius": 380.0, "ms": 1},
-	"school":    {"name": "초등학교", "cost": 9500, "upkeep": 140, "w": 21.0, "d": 17.0, "base_h": 11.0, "step_h": 0.0, "res": 0, "jobs": 28, "pow": -5.0, "wat": -5.0, "svc": "edu", "radius": 260.0, "ms": 2},
-	"university":{"name": "국립 대학교", "cost": 32000, "upkeep": 420, "w": 32.0, "d": 26.0, "base_h": 20.0, "step_h": 0.0, "res": 0, "jobs": 90, "pow": -16.0, "wat": -12.0, "svc": "edu", "radius": 560.0, "ms": 4},
-	"park":      {"name": "도시 공원", "cost": 3600, "upkeep": 35, "w": 21.0, "d": 21.0, "base_h": 4.0, "step_h": 0.0, "res": 0, "jobs": 3, "pow": -0.5, "wat": -1.0, "svc": "park", "radius": 160.0, "ms": 0},
-	"landmark":  {"name": "메트로 스카이 타워", "cost": 60000, "upkeep": 480, "w": 26.0, "d": 26.0, "base_h": 112.0, "step_h": 0.0, "res": 0, "jobs": 140, "pow": -18.0, "wat": -10.0, "svc": "park", "radius": 420.0, "ms": 5}
+	"wind":      {"name": "풍력 발전기", "cost": 3200, "upkeep": 80, "w": 9.0, "d": 9.0, "base_h": 40.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": 90.0, "wat": 0.0, "ms": 0},
+	"solar":     {"name": "태양광 발전소", "cost": 16000, "upkeep": 360, "w": 26.0, "d": 22.0, "base_h": 7.0, "step_h": 0.0, "res": 0, "jobs": 14, "pow": 420.0, "wat": 0.0, "ms": 2},
+	"water":     {"name": "취수 펌프장", "cost": 4000, "upkeep": 120, "w": 14.0, "d": 14.0, "base_h": 10.0, "step_h": 0.0, "res": 0, "jobs": 8, "pow": -8.0, "wat": 520.0, "ms": 0},
+	"fire":      {"name": "소방서", "cost": 7500, "upkeep": 200, "w": 17.0, "d": 15.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 20, "pow": -4.0, "wat": -4.0, "svc": "fire", "radius": 280.0, "ms": 1},
+	"police":    {"name": "경찰서", "cost": 8000, "upkeep": 220, "w": 17.0, "d": 15.0, "base_h": 13.0, "step_h": 0.0, "res": 0, "jobs": 22, "pow": -4.0, "wat": -3.0, "svc": "police", "radius": 280.0, "ms": 2},
+	"hospital":  {"name": "종합병원", "cost": 16000, "upkeep": 400, "w": 25.0, "d": 21.0, "base_h": 24.0, "step_h": 0.0, "res": 0, "jobs": 55, "pow": -10.0, "wat": -8.0, "svc": "health", "radius": 380.0, "ms": 1},
+	"school":    {"name": "초등학교", "cost": 9500, "upkeep": 240, "w": 21.0, "d": 17.0, "base_h": 11.0, "step_h": 0.0, "res": 0, "jobs": 28, "pow": -5.0, "wat": -5.0, "svc": "edu", "radius": 260.0, "ms": 2},
+	"university":{"name": "국립 대학교", "cost": 32000, "upkeep": 700, "w": 32.0, "d": 26.0, "base_h": 20.0, "step_h": 0.0, "res": 0, "jobs": 90, "pow": -16.0, "wat": -12.0, "svc": "edu", "radius": 560.0, "ms": 4},
+	"park":      {"name": "도시 공원", "cost": 3600, "upkeep": 60, "w": 21.0, "d": 21.0, "base_h": 4.0, "step_h": 0.0, "res": 0, "jobs": 3, "pow": -0.5, "wat": -1.0, "svc": "park", "radius": 160.0, "ms": 0},
+	"landmark":  {"name": "메트로 스카이 타워", "cost": 60000, "upkeep": 800, "w": 26.0, "d": 26.0, "base_h": 112.0, "step_h": 0.0, "res": 0, "jobs": 140, "pow": -18.0, "wat": -10.0, "svc": "park", "radius": 420.0, "ms": 5}
 }
 
 const ZONED_TYPES := ["res_low", "res_high", "com_low", "com_high", "office", "ind"]
@@ -97,6 +112,8 @@ func _reset_state() -> void:
 		"income_com": 0,
 		"income_ind": 0,
 		"income_off": 0,
+		"upkeep_import": 0,
+		"fires": 0,
 		"daily_upkeep": 0,
 		"upkeep_roads": 0,
 		"upkeep_services": 0,
@@ -199,7 +216,7 @@ func new_city() -> void:
 	_reset_state()
 	state["mode"] = "new"
 	state["city_name"] = "새 도시"
-	state["treasury"] = 70000
+	state["treasury"] = START_MONEY
 	state["time_hours"] = 8.0
 	var hw := _build_regional_highway()
 	var cx: float = TerrainField.WORLD_CENTER
@@ -520,6 +537,7 @@ func _make_building(btype: String, pos: Vector3, yaw: float, level: int) -> Dict
 		"build_t": 0.0,
 		"problem_t": 0.0,
 		"abandon_t": 0.0,
+		"burn_t": 0.0,
 		"lvl_progress": 0.0,
 		"land_value": 0.0,
 		"happy": 0.8,
@@ -747,6 +765,12 @@ func _try_grow(zone: int, cands: Array, instant: bool) -> Dictionary:
 				continue
 			cands.remove_at(idx)
 			return _spawn_zoned(zone, fp, fw, fd, instant)
+		# Narrow 1-cell-wide row houses / corner shops fill leftover frontage
+		if zone == ZoneGrid.Zone.RES_LOW or zone == ZoneGrid.Zone.COM_LOW:
+			var nfp := zones.footprint_from(c, 1, 2)
+			if not nfp.is_empty():
+				cands.remove_at(idx)
+				return _spawn_zoned(zone, nfp, 1, 2, instant)
 		cands.remove_at(idx)
 	return {}
 
@@ -927,7 +951,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		if b["status"] == "building":
 			continue
 		var sp: Dictionary = BUILDING_SPECS[b["type"]]
-		var on: float = 0.0 if b["status"] == "abandoned" else 1.0
+		var on: float = 0.0 if (b["status"] == "abandoned" or b["status"] == "burning") else 1.0
 		var occ: float = maxf(0.25, b["fill"]) if b["zoned"] else 1.0
 		if sp["pow"] > 0.0: p_prod += sp["pow"]
 		else: p_use += -sp["pow"] * on * occ * (1.0 + 0.25 * float(b["level"] - 1))
@@ -994,16 +1018,27 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			if not b["has_goods"]: probs.append("goods")
 		if is_res and poll > 0.62: probs.append("pollution")
 
-		var happy := 0.58 + 0.07 * minf(sample_map("health", b["pos"]), 1.0) + 0.06 * minf(sample_map("police", b["pos"]), 1.0) \
-			+ 0.06 * minf(sample_map("fire", b["pos"]), 1.0) + 0.10 * minf(sample_map("park", b["pos"]), 1.0)
+		var fire_cov := minf(sample_map("fire", b["pos"]), 1.0)
+		var health_cov := minf(sample_map("health", b["pos"]), 1.0)
+		var police_cov := minf(sample_map("police", b["pos"]), 1.0)
+		var happy := 0.50 + 0.10 * health_cov + 0.09 * police_cov + 0.08 * fire_cov + 0.12 * minf(sample_map("park", b["pos"]), 1.0)
+		var city_pop: int = state["population"]
+		# Missing basic services hurt once the town grows
+		if city_pop > 1500 and police_cov < 0.15: happy -= 0.08
+		if city_pop > 1000 and health_cov < 0.15 and is_res: happy -= 0.06
 		if is_res:
-			happy += 0.06 * minf(sample_map("edu", b["pos"]), 1.0) - 0.35 * minf(poll, 1.0) - (state["tax_res"] - 0.09) * 2.5
+			happy += 0.06 * minf(sample_map("edu", b["pos"]), 1.0) - 0.35 * minf(poll, 1.0) - tax_pressure(state["tax_res"]) * 0.8
+			# Unemployment pain phases in once the town is past its founding stage
+			var unemp_w := clampf((float(city_pop) - 400.0) / 1200.0, 0.0, 1.0)
+			happy -= maxf(0.0, float(state["unemployment"]) - 0.06) * 0.6 * unemp_w
 		elif b["type"] == "ind":
-			happy += 0.08 - (state["tax_ind"] - 0.09) * 2.5
+			happy += 0.08 - tax_pressure(state["tax_ind"]) * 0.8
 		elif b["type"] == "office":
-			happy += 0.06 - (state["tax_off"] - 0.09) * 2.5
+			happy += 0.06 - tax_pressure(state["tax_off"]) * 0.8
 		else:
-			happy -= (state["tax_com"] - 0.09) * 2.5
+			happy -= tax_pressure(state["tax_com"]) * 0.8
+		if not is_res and float(state["traffic_flow"]) < 0.75:
+			happy -= (0.75 - float(state["traffic_flow"])) * 0.5
 		if not b["has_power"]: happy -= 0.25
 		if not b["has_water"]: happy -= 0.25
 		if not b["has_goods"]: happy -= 0.12
@@ -1028,7 +1063,30 @@ func run_tick(tick_dt: float = 0.0) -> void:
 				building_updated.emit(b)
 			continue
 
-		var severe: bool = probs.has("power") or probs.has("water") or probs.has("goods") or b["happy"] < 0.2
+		# Fires: buildings outside fire-station coverage occasionally catch fire and burn down
+		if b["status"] == "burning":
+			b["burn_t"] += tick_dt
+			b["residents"] = 0
+			b["jobs"] = 0
+			if fire_cov > 0.3 and b["burn_t"] > 6.0:
+				b["status"] = "active"
+				b["fill"] *= 0.6
+				push_news("소방대가 화재를 진압했습니다.", b["pos"], b["id"], "info")
+				building_updated.emit(b)
+			elif b["burn_t"] > 22.0:
+				to_remove.append(b["id"])
+			continue
+		if tick_dt > 0.0 and state["population"] > 600 and not b["historical"]:
+			var chance := FIRE_CHANCE * (1.0 + 0.3 * float(b["level"])) * (0.08 if fire_cov > 0.3 else 1.0) * tick_dt
+			if rng.randf() < chance:
+				b["status"] = "burning"
+				b["burn_t"] = 0.0
+				state["fires"] += 1
+				push_news("[화재] %s에 불이 났습니다!%s" % [sp["name"], "" if fire_cov > 0.3 else " 소방서 커버리지가 없습니다."], b["pos"], b["id"], "warn")
+				building_updated.emit(b)
+				continue
+
+		var severe: bool = probs.has("power") or probs.has("water") or probs.has("goods") or b["happy"] < 0.28
 		b["problem_t"] = b["problem_t"] + tick_dt if severe else maxf(0.0, b["problem_t"] - tick_dt * 2.0)
 		if b["problem_t"] > 50.0 and not b["historical"]:
 			b["status"] = "abandoned"
@@ -1045,15 +1103,19 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			building_updated.emit(b)
 			continue
 
-		# Move-in / staffing
-		b["fill"] = minf(1.0, b["fill"] + tick_dt * 0.08)
+		# Move-in / move-out: occupancy follows happiness (unhappy citizens & workers leave)
+		var target_fill := clampf(0.40 + b["happy"] * 0.75, 0.15, 1.0)
+		if b["fill"] < target_fill:
+			b["fill"] = minf(target_fill, b["fill"] + tick_dt * 0.08)
+		else:
+			b["fill"] = maxf(target_fill, b["fill"] - tick_dt * 0.02)
 		b["residents"] = int(b["cap_res"] * b["fill"])
 		b["jobs"] = int(b["cap_jobs"] * b["fill"])
 
 		# Level-up
 		var tgt := _target_level(b, lv)
 		if tgt > b["level"] and not b["historical"] and probs.is_empty():
-			b["lvl_progress"] += tick_dt * 0.035
+			b["lvl_progress"] += tick_dt * LEVEL_RATE
 			if b["lvl_progress"] >= 1.0:
 				b["lvl_progress"] = 0.0
 				b["level"] += 1
@@ -1085,7 +1147,10 @@ func run_tick(tick_dt: float = 0.0) -> void:
 
 	for bid in to_remove:
 		var bb: Dictionary = _b_index[bid]
-		push_news("버려진 건물이 붕괴되어 철거되었습니다.", bb["pos"], -1, "warn")
+		if bb["status"] == "burning":
+			push_news("화재로 건물이 전소되었습니다: %s" % BUILDING_SPECS[bb["type"]]["name"], bb["pos"], -1, "warn")
+		else:
+			push_news("버려진 건물이 붕괴되어 철거되었습니다.", bb["pos"], -1, "warn")
 		_remove_building(bid, true)
 
 	# Road upkeep
@@ -1094,15 +1159,17 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		if seg.get("regional", false):
 			continue
 		var rsp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
-		road_upkeep += maxi(1, int(seg["length"] / 10.0 * rsp["upkeep_10m"]))
+		road_upkeep += maxi(1, int(seg["length"] / 10.0 * rsp["upkeep_10m"] * ROAD_UPKEEP_MUL))
 
 	# Goods supply chain
 	state["goods_prod"] = ind_goods
 	state["goods_demand"] = com_demand
 	var net_g: float = ind_goods - com_demand
 	state["goods_export"] = net_g if net_g > 0.0 else 0.0
-	state["goods_import"] = -net_g * 0.8 if net_g < 0.0 else 0.0
-	state["goods_ratio"] = 1.0 if com_demand <= 0.1 else minf(1.0, (ind_goods + state["goods_import"]) / com_demand)
+	state["goods_import"] = minf(-net_g, com_demand * IMPORT_CAP) if net_g < 0.0 else 0.0
+	var delivery := clampf((float(state["traffic_flow"]) - 0.45) / 0.35, 0.6, 1.0)
+	state["goods_ratio"] = 1.0 if com_demand <= 0.1 else minf(1.0, (ind_goods + state["goods_import"]) * delivery / com_demand)
+	var import_cost := int(state["goods_import"] * IMPORT_COST)
 
 	var edu_cov := 0.0
 	var edu_n := 0
@@ -1126,10 +1193,10 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["avg_land_value"] = lv_sum / float(lv_n) if lv_n > 0 else 0.0
 
 	# Economy (per day)
-	var inc_r := int(r_base * state["tax_res"] * 14.0)
-	var inc_c := int(c_base * state["tax_com"] * 18.0)
-	var inc_i := int(i_base * state["tax_ind"] * 16.0)
-	var inc_o := int(o_base * state["tax_off"] * 22.0)
+	var inc_r := int(r_base * state["tax_res"] * TAX_K["res"])
+	var inc_c := int(c_base * state["tax_com"] * TAX_K["com"])
+	var inc_i := int(i_base * state["tax_ind"] * TAX_K["ind"])
+	var inc_o := int(o_base * state["tax_off"] * TAX_K["off"])
 	state["income_res"] = inc_r
 	state["income_com"] = inc_c
 	state["income_ind"] = inc_i
@@ -1137,7 +1204,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["daily_income"] = inc_r + inc_c + inc_i + inc_o
 	state["upkeep_roads"] = road_upkeep
 	state["upkeep_services"] = svc_upkeep
-	state["daily_upkeep"] = road_upkeep + svc_upkeep
+	state["upkeep_import"] = import_cost
+	state["daily_upkeep"] = road_upkeep + svc_upkeep + import_cost
 	state["daily_net"] = state["daily_income"] - state["daily_upkeep"]
 
 	var flow_sum := 0.0
@@ -1152,15 +1220,17 @@ func run_tick(tick_dt: float = 0.0) -> void:
 
 	# RCI demand
 	var free_jobs := float(jobs - workforce)
-	var dr: float = 0.55 + clampf(free_jobs / maxf(150.0, float(workforce)), -0.6, 0.6) * 0.7 + (city_happy - 0.7) * 0.8 - (state["tax_res"] - 0.09) * 5.0
+	var unemp: float = state["unemployment"]
+	var dr: float = 0.55 + clampf(free_jobs / maxf(150.0, float(workforce)), 0.0, 0.6) * 0.7 + (city_happy - 0.7) * 0.8 \
+		- tax_pressure(state["tax_res"]) * 1.2 - maxf(0.0, unemp - 0.05) * 2.5 * clampf((float(pop) - 300.0) / 900.0, 0.0, 1.0)
 	if pop < 300:
 		dr = maxf(dr, 0.75)
 	var want_com := float(pop) * 0.16
-	var dc: float = 0.15 + clampf((want_com - float(com_jobs)) / maxf(60.0, want_com), -0.5, 1.0) * 0.75 - (state["tax_com"] - 0.09) * 5.0
+	var dc: float = 0.15 + clampf((want_com - float(com_jobs)) / maxf(60.0, want_com), -0.5, 1.0) * 0.75 - tax_pressure(state["tax_com"]) * 1.2
 	var unemployed := float(workforce - emp)
-	var di: float = 0.18 + clampf(unemployed / maxf(120.0, float(workforce)), 0.0, 1.0) * 0.9 + clampf(-net_g / maxf(20.0, com_demand), 0.0, 1.0) * 0.35 - (state["tax_ind"] - 0.09) * 5.0
+	var di: float = 0.18 + clampf(unemployed / maxf(120.0, float(workforce)), 0.0, 1.0) * 0.9 + clampf(-net_g / maxf(20.0, com_demand), 0.0, 1.0) * 0.35 - tax_pressure(state["tax_ind"]) * 1.2
 	var educated: float = state["edu_well"] + state["edu_high"]
-	var do_: float = (0.05 + clampf(unemployed / maxf(120.0, float(workforce)), 0.0, 1.0) * 0.7) * clampf(educated * 2.2, 0.0, 1.2) - (state["tax_off"] - 0.09) * 5.0
+	var do_: float = (0.05 + clampf(unemployed / maxf(120.0, float(workforce)), 0.0, 1.0) * 0.7) * clampf(educated * 2.2, 0.0, 1.2) - tax_pressure(state["tax_off"]) * 1.2
 	if not is_zone_unlocked(ZoneGrid.Zone.OFFICE):
 		di += do_ * 0.5
 	state["demand_r"] = clampf(dr, 0.0, 1.0)
@@ -1300,11 +1370,12 @@ func _update_vehicles(dt: float) -> void:
 	elif vehicles.size() > target + 4:
 		vehicles.pop_back()
 	var nids := roads.nodes.keys()
+	var trip_weight := maxf(1.0, float(state["population"]) / maxf(1.0, float(vehicles.size()) * 35.0))
 	for v in vehicles:
 		if not roads.segments.has(v["seg_id"]):
 			continue
 		var seg: Dictionary = roads.segments[v["seg_id"]]
-		seg["traffic"] += 1.0
+		seg["traffic"] += trip_weight
 		var spec: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
 		var spd: float = spec["speed"] * maxf(0.30, 1.0 - seg["congestion"] * 0.45)
 		v["t"] += (spd * dt) / maxf(4.0, seg["length"])
