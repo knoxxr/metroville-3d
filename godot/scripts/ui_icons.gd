@@ -1,0 +1,239 @@
+class_name UiIcons
+extends Control
+
+# Resolution-independent vector icons for the HUD (no external image assets needed),
+# plus rasterised map-notification badges for Sprite3D problem markers.
+
+@export var icon: String = "road"
+@export var color: Color = Color(0.92, 0.96, 1.0)
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+func set_icon(key: String, col: Color = Color(0.92, 0.96, 1.0)) -> void:
+	icon = key
+	color = col
+	queue_redraw()
+
+func _draw() -> void:
+	var s := minf(size.x, size.y)
+	var c := size * 0.5
+	draw_icon(self, icon, c, s * 0.5, color)
+
+static func _p(c: Vector2, r: float, pts: Array) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for p in pts:
+		out.append(c + Vector2(p[0], p[1]) * r)
+	return out
+
+static func draw_icon(ci: CanvasItem, key: String, c: Vector2, r: float, col: Color) -> void:
+	var lw := maxf(1.5, r * 0.13)
+	var dim := Color(col.r, col.g, col.b, col.a * 0.55)
+	match key:
+		"road":
+			ci.draw_colored_polygon(_p(c, r, [[-0.35, -0.9], [0.35, -0.9], [0.85, 0.9], [-0.85, 0.9]]), dim)
+			for i in range(3):
+				var y0 := -0.75 + float(i) * 0.6
+				ci.draw_line(c + Vector2(0, y0) * r, c + Vector2(0, y0 + 0.32) * r, col, lw)
+		"zone":
+			for i in range(2):
+				for j in range(2):
+					var o := c + Vector2(-0.82 + float(i) * 0.86, -0.82 + float(j) * 0.86) * r
+					ci.draw_rect(Rect2(o, Vector2(0.76, 0.76) * r), col if (i + j) % 2 == 0 else dim)
+		"res":
+			ci.draw_colored_polygon(_p(c, r, [[-0.75, -0.05], [0.0, -0.8], [0.75, -0.05], [0.75, 0.85], [-0.75, 0.85]]), col)
+			ci.draw_rect(Rect2(c + Vector2(-0.18, 0.3) * r, Vector2(0.36, 0.55) * r), Color(0, 0, 0, 0.45))
+		"res_high":
+			ci.draw_rect(Rect2(c + Vector2(-0.55, -0.85) * r, Vector2(1.1, 1.7) * r), col)
+			for i in range(3):
+				for j in range(4):
+					ci.draw_rect(Rect2(c + Vector2(-0.4 + float(i) * 0.3, -0.7 + float(j) * 0.36) * r, Vector2(0.18, 0.2) * r), Color(0, 0, 0, 0.4))
+		"com":
+			ci.draw_rect(Rect2(c + Vector2(-0.8, -0.15) * r, Vector2(1.6, 1.0) * r), col)
+			for i in range(4):
+				ci.draw_colored_polygon(_p(c, r, [[-0.9 + i * 0.45, -0.55], [-0.45 + i * 0.45, -0.55], [-0.45 + i * 0.45, -0.15], [-0.9 + i * 0.45, -0.15]]), col if i % 2 == 0 else dim)
+		"com_high":
+			ci.draw_rect(Rect2(c + Vector2(-0.7, -0.4) * r, Vector2(0.6, 1.25) * r), dim)
+			ci.draw_rect(Rect2(c + Vector2(-0.1, -0.9) * r, Vector2(0.8, 1.75) * r), col)
+		"office":
+			ci.draw_colored_polygon(_p(c, r, [[-0.45, -0.6], [0.0, -0.95], [0.45, -0.6], [0.45, 0.9], [-0.45, 0.9]]), col)
+			for j in range(5):
+				ci.draw_line(c + Vector2(-0.3, -0.45 + j * 0.27) * r, c + Vector2(0.3, -0.45 + j * 0.27) * r, Color(0, 0, 0, 0.4), lw * 0.6)
+		"ind":
+			ci.draw_colored_polygon(_p(c, r, [[-0.9, 0.85], [-0.9, -0.1], [-0.45, 0.2], [-0.45, -0.1], [0.0, 0.2], [0.0, -0.1], [0.45, 0.2], [0.45, -0.85], [0.75, -0.85], [0.75, 0.85]]), col)
+		"power":
+			ci.draw_colored_polygon(_p(c, r, [[0.15, -0.95], [-0.55, 0.12], [-0.05, 0.12], [-0.2, 0.95], [0.55, -0.15], [0.05, -0.15]]), col)
+		"water":
+			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.95], [0.45, -0.1], [-0.45, -0.1]]), col)
+			ci.draw_circle(c + Vector2(0, 0.25) * r, r * 0.55, col)
+		"fire":
+			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.95], [0.55, -0.05], [0.6, 0.45], [0.3, 0.85], [-0.3, 0.85], [-0.6, 0.45], [-0.45, -0.05], [-0.2, 0.2]]), col)
+			ci.draw_circle(c + Vector2(0, 0.5) * r, r * 0.25, Color(0, 0, 0, 0.3))
+		"police":
+			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.95], [0.8, -0.6], [0.65, 0.35], [0.0, 0.95], [-0.65, 0.35], [-0.8, -0.6]]), col)
+			ci.draw_circle(c, r * 0.25, Color(0, 0, 0, 0.35))
+		"health":
+			ci.draw_rect(Rect2(c + Vector2(-0.28, -0.85) * r, Vector2(0.56, 1.7) * r), col)
+			ci.draw_rect(Rect2(c + Vector2(-0.85, -0.28) * r, Vector2(1.7, 0.56) * r), col)
+		"edu":
+			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.75], [0.95, -0.25], [0.0, 0.25], [-0.95, -0.25]]), col)
+			ci.draw_colored_polygon(_p(c, r, [[-0.55, 0.0], [0.55, 0.0], [0.55, 0.55], [0.0, 0.8], [-0.55, 0.55]]), dim)
+		"park":
+			ci.draw_rect(Rect2(c + Vector2(-0.1, 0.3) * r, Vector2(0.2, 0.6) * r), dim)
+			ci.draw_circle(c + Vector2(0, -0.2) * r, r * 0.6, col)
+		"landmark":
+			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.98], [0.2, -0.3], [0.35, 0.9], [-0.35, 0.9], [-0.2, -0.3]]), col)
+			ci.draw_rect(Rect2(c + Vector2(-0.6, 0.7) * r, Vector2(1.2, 0.2) * r), dim)
+		"bulldoze":
+			ci.draw_line(c + Vector2(-0.7, -0.7) * r, c + Vector2(0.7, 0.7) * r, col, lw * 1.8)
+			ci.draw_line(c + Vector2(0.7, -0.7) * r, c + Vector2(-0.7, 0.7) * r, col, lw * 1.8)
+		"move":
+			ci.draw_line(c + Vector2(-0.85, 0) * r, c + Vector2(0.85, 0) * r, col, lw)
+			ci.draw_line(c + Vector2(0, -0.85) * r, c + Vector2(0, 0.85) * r, col, lw)
+			for d in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
+				var tip: Vector2 = c + d * 0.9 * r
+				var side := Vector2(-d.y, d.x)
+				ci.draw_colored_polygon(PackedVector2Array([tip, tip - d * 0.35 * r + side * 0.22 * r, tip - d * 0.35 * r - side * 0.22 * r]), col)
+		"info":
+			ci.draw_arc(c, r * 0.85, 0, TAU, 32, col, lw)
+			ci.draw_rect(Rect2(c + Vector2(-0.1, -0.15) * r, Vector2(0.2, 0.65) * r), col)
+			ci.draw_circle(c + Vector2(0, -0.45) * r, r * 0.12, col)
+		"money":
+			ci.draw_arc(c, r * 0.85, 0, TAU, 32, col, lw)
+			ci.draw_line(c + Vector2(-0.45, -0.45) * r, c + Vector2(-0.22, 0.45) * r, col, lw)
+			ci.draw_line(c + Vector2(-0.22, 0.45) * r, c + Vector2(0.0, -0.2) * r, col, lw)
+			ci.draw_line(c + Vector2(0.0, -0.2) * r, c + Vector2(0.22, 0.45) * r, col, lw)
+			ci.draw_line(c + Vector2(0.22, 0.45) * r, c + Vector2(0.45, -0.45) * r, col, lw)
+			ci.draw_line(c + Vector2(-0.55, -0.05) * r, c + Vector2(0.55, -0.05) * r, col, lw * 0.7)
+		"milestone":
+			ci.draw_line(c + Vector2(-0.55, 0.9) * r, c + Vector2(-0.55, -0.9) * r, col, lw)
+			ci.draw_colored_polygon(_p(c, r, [[-0.5, -0.9], [0.75, -0.6], [-0.5, -0.2]]), col)
+		"traffic":
+			ci.draw_colored_polygon(_p(c, r, [[-0.85, 0.1], [-0.55, -0.45], [0.55, -0.45], [0.85, 0.1], [0.85, 0.55], [-0.85, 0.55]]), col)
+			ci.draw_circle(c + Vector2(-0.45, 0.6) * r, r * 0.2, Color(0, 0, 0, 0.6))
+			ci.draw_circle(c + Vector2(0.45, 0.6) * r, r * 0.2, Color(0, 0, 0, 0.6))
+		"happy":
+			ci.draw_arc(c, r * 0.85, 0, TAU, 32, col, lw)
+			ci.draw_circle(c + Vector2(-0.3, -0.2) * r, r * 0.11, col)
+			ci.draw_circle(c + Vector2(0.3, -0.2) * r, r * 0.11, col)
+			ci.draw_arc(c + Vector2(0, 0.05) * r, r * 0.45, 0.4, PI - 0.4, 16, col, lw)
+		"pollution":
+			ci.draw_circle(c + Vector2(-0.35, 0.15) * r, r * 0.4, col)
+			ci.draw_circle(c + Vector2(0.15, -0.15) * r, r * 0.5, col)
+			ci.draw_circle(c + Vector2(0.5, 0.25) * r, r * 0.33, col)
+			ci.draw_rect(Rect2(c + Vector2(-0.7, 0.2) * r, Vector2(1.4, 0.35) * r), col)
+		"landvalue":
+			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.95], [0.7, -0.15], [0.25, -0.15], [0.25, 0.85], [-0.25, 0.85], [-0.25, -0.15], [-0.7, -0.15]]), col)
+		"level":
+			for i in range(3):
+				var hh := 0.5 + float(i) * 0.4
+				ci.draw_rect(Rect2(c + Vector2(-0.8 + float(i) * 0.58, 0.9 - hh) * r, Vector2(0.42, hh) * r), col)
+		"upgrade":
+			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.9], [0.8, 0.0], [0.3, 0.0], [0.3, 0.85], [-0.3, 0.85], [-0.3, 0.0], [-0.8, 0.0]]), col)
+		"dezone":
+			ci.draw_colored_polygon(_p(c, r, [[-0.2, -0.85], [0.85, 0.2], [0.25, 0.8], [-0.8, -0.25]]), col)
+			ci.draw_line(c + Vector2(-0.5, 0.55) * r, c + Vector2(0.9, 0.9) * r, dim, lw)
+		"brush":
+			ci.draw_arc(c, r * 0.75, 0, TAU, 32, col, lw)
+			ci.draw_circle(c, r * 0.22, col)
+		"brush_big":
+			ci.draw_arc(c, r * 0.9, 0, TAU, 32, col, lw)
+			ci.draw_circle(c, r * 0.45, col)
+		"fill":
+			ci.draw_rect(Rect2(c + Vector2(-0.85, -0.5) * r, Vector2(1.7, 1.0) * r), col)
+			ci.draw_line(c + Vector2(-0.85, -0.75) * r, c + Vector2(0.85, -0.75) * r, dim, lw)
+		"straight":
+			ci.draw_line(c + Vector2(-0.8, 0.8) * r, c + Vector2(0.8, -0.8) * r, col, lw * 1.4)
+		"curve":
+			var pts := PackedVector2Array()
+			for i in range(13):
+				var t := float(i) / 12.0
+				var p0 := Vector2(-0.8, 0.8); var p1 := Vector2(-0.8, -0.8); var p2 := Vector2(0.8, -0.8)
+				var q := p0.lerp(p1, t).lerp(p1.lerp(p2, t), t)
+				pts.append(c + q * r)
+			ci.draw_polyline(pts, col, lw * 1.4)
+		"pause":
+			ci.draw_rect(Rect2(c + Vector2(-0.55, -0.7) * r, Vector2(0.35, 1.4) * r), col)
+			ci.draw_rect(Rect2(c + Vector2(0.2, -0.7) * r, Vector2(0.35, 1.4) * r), col)
+		"play":
+			ci.draw_colored_polygon(_p(c, r, [[-0.5, -0.75], [0.7, 0.0], [-0.5, 0.75]]), col)
+		"fast":
+			ci.draw_colored_polygon(_p(c, r, [[-0.85, -0.65], [0.0, 0.0], [-0.85, 0.65]]), col)
+			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.65], [0.85, 0.0], [0.0, 0.65]]), col)
+		"faster":
+			for k in range(3):
+				var ox := -0.95 + float(k) * 0.6
+				ci.draw_colored_polygon(_p(c, r, [[ox, -0.6], [ox + 0.6, 0.0], [ox, 0.6]]), col)
+		"sun":
+			ci.draw_circle(c, r * 0.4, col)
+			for k in range(8):
+				var a := TAU * float(k) / 8.0
+				ci.draw_line(c + Vector2(cos(a), sin(a)) * r * 0.58, c + Vector2(cos(a), sin(a)) * r * 0.9, col, lw)
+		"menu":
+			for k in range(3):
+				ci.draw_rect(Rect2(c + Vector2(-0.75, -0.6 + float(k) * 0.5) * r, Vector2(1.5, 0.22) * r), col)
+		"view":
+			ci.draw_arc(c, r * 0.85, 0, TAU, 32, col, lw)
+			ci.draw_arc(c, r * 0.85, -PI * 0.5, PI * 0.5, 16, dim, lw)
+			ci.draw_line(c + Vector2(-0.85, 0) * r, c + Vector2(0.85, 0) * r, col, lw * 0.7)
+			ci.draw_line(c + Vector2(0, -0.85) * r, c + Vector2(0, 0.85) * r, col, lw * 0.7)
+		"none", "eye":
+			ci.draw_colored_polygon(_p(c, r, [[-0.95, 0.0], [-0.5, -0.45], [0.0, -0.55], [0.5, -0.45], [0.95, 0.0], [0.5, 0.45], [0.0, 0.55], [-0.5, 0.45]]), col)
+			ci.draw_circle(c, r * 0.3, Color(0, 0, 0, 0.6))
+		"chart":
+			ci.draw_line(c + Vector2(-0.85, 0.85) * r, c + Vector2(0.85, 0.85) * r, dim, lw)
+			ci.draw_polyline(_p(c, r, [[-0.8, 0.5], [-0.35, 0.1], [0.05, 0.3], [0.75, -0.65]]), col, lw * 1.2)
+		_:
+			ci.draw_circle(c, r * 0.6, col)
+
+# ---------------------------------------------------------------------------
+# Rasterised notification badges (used by Sprite3D markers above buildings)
+# ---------------------------------------------------------------------------
+static func _glyph_polys(kind: String) -> Array:
+	match kind:
+		"power":
+			return [PackedVector2Array([Vector2(0.12, -0.62), Vector2(-0.36, 0.08), Vector2(-0.04, 0.08), Vector2(-0.14, 0.62), Vector2(0.36, -0.1), Vector2(0.04, -0.1)])]
+		"water":
+			var pts := PackedVector2Array([Vector2(0.0, -0.6)])
+			for k in range(13):
+				var a := lerpf(-0.35, PI + 0.35, float(k) / 12.0)
+				pts.append(Vector2(cos(a) * 0.34, 0.18 + sin(a) * 0.34))
+			return [pts]
+		"goods":
+			return [PackedVector2Array([Vector2(-0.4, -0.25), Vector2(0.4, -0.25), Vector2(0.4, 0.45), Vector2(-0.4, 0.45)]),
+				PackedVector2Array([Vector2(-0.48, -0.45), Vector2(0.48, -0.45), Vector2(0.48, -0.3), Vector2(-0.48, -0.3)])]
+		"pollution":
+			return [PackedVector2Array([Vector2(-0.5, 0.3), Vector2(-0.45, 0.0), Vector2(-0.2, -0.15), Vector2(-0.05, -0.4), Vector2(0.25, -0.35), Vector2(0.38, -0.08), Vector2(0.52, 0.05), Vector2(0.52, 0.3)])]
+		"abandoned":
+			return [PackedVector2Array([Vector2(-0.48, -0.36), Vector2(-0.36, -0.48), Vector2(0.48, 0.36), Vector2(0.36, 0.48)]),
+				PackedVector2Array([Vector2(0.36, -0.48), Vector2(0.48, -0.36), Vector2(-0.36, 0.48), Vector2(-0.48, 0.36)])]
+	return []
+
+static func make_problem_icon(kind: String, sz: int) -> Image:
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var bg := Color(0.86, 0.16, 0.14)
+	match kind:
+		"goods": bg = Color(0.92, 0.52, 0.10)
+		"pollution": bg = Color(0.50, 0.36, 0.16)
+		"abandoned": bg = Color(0.24, 0.24, 0.27)
+	var polys := _glyph_polys(kind)
+	var ss := 3
+	for y in range(sz):
+		for x in range(sz):
+			var acc := Color(0, 0, 0, 0)
+			for sy in range(ss):
+				for sx in range(ss):
+					var p := Vector2((float(x) + (float(sx) + 0.5) / ss) / sz * 2.0 - 1.0, (float(y) + (float(sy) + 0.5) / ss) / sz * 2.0 - 1.0)
+					var r := p.length()
+					var c := Color(0, 0, 0, 0)
+					if r < 0.98:
+						c = Color(1, 1, 1, 1) if r > 0.84 else bg
+						if r <= 0.84:
+							c = bg.lerp(bg.darkened(0.25), clampf(p.y * 0.5 + 0.5, 0.0, 1.0))
+							for poly in polys:
+								if Geometry2D.is_point_in_polygon(p, poly):
+									c = Color(1, 1, 1, 1)
+					acc += c
+			img.set_pixel(x, y, acc / float(ss * ss))
+	img.generate_mipmaps()
+	return img

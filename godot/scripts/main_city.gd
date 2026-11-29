@@ -8,22 +8,43 @@ var cam: SkylinesCamera
 var hud: SkylinesHUD
 var sun_light: DirectionalLight3D
 var world_env: WorldEnvironment
-var sky_mat: ProceduralSkyMaterial
+var sky_mat: ShaderMaterial
 var water_mat: ShaderMaterial
+var terrain_mat: ShaderMaterial
+var cam_attr: CameraAttributesPractical
+var probe: ReflectionProbe
+var _probe_timer: float = 0.0
+var _probe_dirty: bool = false
+var _quality: int = 2
+const QUALITY_NAMES := ["낮음", "중간", "높음", "최고"]
+const SETTINGS_PATH := "user://settings.cfg"
 
 var _speed_mult: float = 1.0
 var _light_mode: int = LightPreset.DAY
-var _tool_mode: String = "inspect"
-var _sub_id: String = "four_lane"
-var _curved_road: bool = true
+var _vis_hours: float = 10.0
+var _cloud_t: float = 0.0
+var _hud_timer: float = 0.0
+var _icon_timer: float = 0.0
+
+# Tool state
+var _tool: String = "inspect"   # inspect | road | zone | build | bulldoze | upgrade
+var _sub: String = ""
+var _road_type: int = RoadNetwork.RoadType.TWO_LANE
+var _curved: bool = false
+var _brush: String = "fill"
+var _build_yaw: float = 0.0
 var _draw_has_start: bool = false
 var _draw_has_mid: bool = false
 var _draw_start: Vector3
 var _draw_mid: Vector3
-var _hud_timer: float = 0.0
-var _info_view: String = "none"
+var _painting: int = 0          # 0 none, 1 paint, -1 dezone
+var _bulldozing: bool = false
+var _last_paint_pos := Vector3(INF, 0, INF)
+var _mouse_pos := Vector2.ZERO
+var _hover_world := Vector3.ZERO
+var _hover_valid: bool = false
 
-# Optional headless screenshot capture arguments: --screenshot=/path.png --preset=day|closeup|sunset
+# Optional screenshot capture: -- --screenshot=/path.png --preset=day|closeup|sunset|satellite|night|newcity|zoning|infoview
 var _shot_path: String = ""
 var _shot_frames_left: int = -1
 
@@ -33,6 +54,8 @@ func _ready() -> void:
 
 	renderer = CityRenderer.new()
 	add_child(renderer)
+	renderer.terrain_mat = terrain_mat
+	_setup_reflection_probe()
 
 	cam = SkylinesCamera.new()
 	add_child(cam)
@@ -41,153 +64,403 @@ func _ready() -> void:
 	hud = SkylinesHUD.new()
 	add_child(hud)
 	hud.setup(sim)
-	hud.speed_changed.connect(func(m): _speed_mult = m)
+	hud.speed_changed.connect(_set_speed)
 	hud.lighting_cycled.connect(_cycle_lighting)
-	hud.reset_requested.connect(func():
-		sim.reset_and_build_demo()
-		renderer.rebuild_world(sim)
-		hud.show_inspector({})
-	)
+	hud.new_city_requested.connect(func(): _start_new_city())
+	hud.demo_requested.connect(func(): _start_demo())
 	hud.infoview_changed.connect(_set_infoview)
-	hud.tool_selected.connect(func(tm, sid, crv):
-		_tool_mode = tm; _sub_id = sid; _curved_road = crv
-		cam.allow_left_pan = (_tool_mode == "inspect")
-		_cancel_draw()
-	)
+	hud.tool_selected.connect(_on_tool_selected)
+	hud.road_curve_changed.connect(func(c): _curved = c; _cancel_draw())
+	hud.zone_brush_changed.connect(func(b): _brush = b)
 	hud.bulldoze_building_requested.connect(func(bid): sim.bulldoze_by_id(bid))
-	hud.event_clicked.connect(_focus_active_event)
+	hud.event_clicked.connect(_focus_event)
 	hud.view_preset_requested.connect(func(p):
 		if p == "satellite": cam.set_satellite_overview()
 		else: cam.set_downtown_view()
 	)
 
-	sim.world_changed.connect(func(): renderer.rebuild_world(sim))
+	sim.world_changed.connect(func(): renderer.rebuild_world(sim); _probe_dirty = true; _probe_timer = 0.5)
+	sim.roads_changed.connect(func(): renderer.rebuild_roads(sim); _probe_dirty = true)
+	sim.building_added.connect(func(_b): _probe_dirty = true)
+	hud.quality_changed.connect(func(q): _apply_quality(q, true))
+	sim.zones_changed.connect(func(): renderer.refresh_zones(sim))
+	sim.building_added.connect(func(b): renderer.add_building(b))
+	sim.building_updated.connect(func(b): renderer.update_building(b))
+	sim.building_removed.connect(func(bid): renderer.remove_building(bid))
+
+	_quality = _load_quality()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--quality="):
+			_quality = clampi(int(arg.substr(10)), 0, 3)
+	_apply_quality(_quality, false)
+	for arg in OS.get_cmdline_user_args():
+		if arg == "--notaa": get_viewport().use_taa = false
+		if arg == "--novolfog": world_env.environment.volumetric_fog_enabled = false
+		if arg == "--noae": cam_attr.auto_exposure_enabled = false
+		if arg == "--nodof": cam_attr.dof_blur_far_enabled = false
+		if arg == "--noprobe": probe.visible = false
 	sim.reset_and_build_demo()
-	renderer.rebuild_world(sim)
 	_apply_lighting()
 	hud.refresh_telemetry(sim)
-
 	_parse_cli_screenshot_args()
 
-func _focus_active_event() -> void:
-	var pos: Vector3 = sim.state.get("event_pos", Vector3(TerrainField.WORLD_CENTER - 225.0, 24.0, TerrainField.WORLD_CENTER + 40.0))
-	cam.focus_on(pos, 138.0)
-	var bid: int = sim.state.get("event_building_id", -1)
+func _start_new_city() -> void:
+	_cancel_draw()
+	hud.reset_tools()
+	hud.show_inspector({})
+	sim.new_city()
+	cam.target = Vector3(TerrainField.WORLD_CENTER - 175.0, 24.0, TerrainField.WORLD_CENTER + 200.0)
+	cam.distance = 340.0
+	cam.pitch_deg = 40.0
+
+func _start_demo() -> void:
+	_cancel_draw()
+	hud.reset_tools()
+	hud.show_inspector({})
+	sim.reset_and_build_demo()
+	cam.set_downtown_view()
+
+func _set_speed(m: float) -> void:
+	_speed_mult = m
+	hud.set_speed_highlight(m)
+
+func _focus_event(pos: Vector3, bid: int) -> void:
+	cam.focus_on(pos, 150.0)
 	if bid > 0:
-		for b in sim.buildings:
-			if b["id"] == bid:
-				hud.show_inspector(b)
-				return
-	hud.show_inspector(sim.find_building_at(pos, 22.0))
+		var b := sim.get_building(bid)
+		if not b.is_empty():
+			hud.show_inspector(b)
+
+# ---------------------------------------------------------------------------
+# Tools
+# ---------------------------------------------------------------------------
+func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
+	_cancel_draw()
+	_tool = tool_mode
+	_sub = sub_id
+	if tool_mode == "road" or tool_mode == "upgrade":
+		_road_type = {"two_lane": RoadNetwork.RoadType.TWO_LANE, "four_lane": RoadNetwork.RoadType.FOUR_LANE, "highway": RoadNetwork.RoadType.SIX_LANE_HIGHWAY}.get(sub_id, RoadNetwork.RoadType.TWO_LANE)
+	cam.allow_left_pan = (_tool == "inspect")
+	cam.allow_right_orbit = not (_tool == "zone" or _tool == "road")
+	cam.cancel_drags()
+	renderer.hide_ghost()
+	renderer.hide_brush()
+	renderer.clear_hover(sim)
+	hud.hide_tooltip()
+	# Zoning grid visible whenever placing roads/zones (like classic city builders)
+	var show_grid := _tool == "zone" or _tool == "road" or renderer.get_info_mode() == "zoning"
+	renderer.set_zones_visible(show_grid, sim)
+
+func _cancel_draw() -> void:
+	_draw_has_start = false
+	_draw_has_mid = false
+	_painting = 0
+	_bulldozing = false
+	if renderer != null:
+		renderer.update_road_preview([])
+		renderer.show_snap_marker(Vector3.ZERO, false)
 
 func _process(delta: float) -> void:
 	sim.step_frame(delta, _speed_mult)
 	renderer.sync_vehicles(sim)
+	renderer.update_ambient(delta * maxf(_speed_mult, 0.0), sim.roads)
+	_vis_hours = fmod(_vis_hours + delta * _speed_mult * 24.0 / 480.0, 24.0)
+	_cloud_t += delta * 0.004 * (0.5 + _speed_mult)
+	if sky_mat != null:
+		sky_mat.set_shader_parameter("cloud_time", _cloud_t)
+	# Cloud shadows drift across the ground in step with the sky layer
+	RenderingServer.global_shader_parameter_set("cloud_offset", Vector2(_cloud_t * 0.9, _cloud_t * 0.32))
+	# Reflection probe re-capture (throttled) after the skyline changes
+	_probe_timer -= delta
+	if _probe_dirty and _probe_timer <= 0.0 and probe != null and probe.visible:
+		_probe_dirty = false
+		_probe_timer = 20.0
+		probe.max_distance = 2600.0 if probe.max_distance < 2600.0 else 2599.0
 	if _light_mode == LightPreset.AUTO:
 		_apply_lighting()
 
+	# Dynamic shadow range & depth-of-field follow the zoom level for crisp close-ups
+	var cd := cam.current_distance()
+	sun_light.directional_shadow_max_distance = clampf(cd * 2.6, 320.0, 2600.0)
+	cam_attr.dof_blur_far_distance = cd * 2.4 + 260.0
+	cam_attr.dof_blur_far_transition = cd * 1.8 + 200.0
+
 	_hud_timer += delta
-	if _hud_timer >= 0.15:
+	if _hud_timer >= 0.2:
 		_hud_timer = 0.0
 		hud.refresh_telemetry(sim)
-		if _info_view == "traffic":
-			renderer.set_traffic_overlay(true, sim)
+	_icon_timer += delta
+	if _icon_timer >= 1.0:
+		_icon_timer = 0.0
+		renderer.refresh_icons(sim)
+		renderer.refresh_infoview(sim)
+		renderer.refresh_zones(sim)
 
-	if _tool_mode == "road" and _draw_has_start:
-		var hit := _raycast_ground(get_viewport().get_mouse_position())
-		if hit["hit"]:
-			_update_road_preview(hit["pos"])
+	_update_hover()
 
-	# Automated screenshot capture after scene settles cleanly
 	if _shot_frames_left > 0:
 		_shot_frames_left -= 1
 		if _shot_frames_left == 0:
 			var img := get_viewport().get_texture().get_image()
 			var err := img.save_png(_shot_path)
 			print("GODOT_SCREENSHOT_SAVED: ", _shot_path, " err=", err)
+			var st: Dictionary = sim.state
+			print("STATS pop=%d jobs=%d bld=%d power=%.0f/%.0f water=%.0f/%.0f dR=%.2f dC=%.2f dI=%.2f dO=%.2f net=%d happy=%.2f cells=%d veh=%d" % [st["population"], st["total_jobs"], sim.buildings.size(), st["power_use"], st["power_prod"], st["water_use"], st["water_prod"], st["demand_r"], st["demand_c"], st["demand_i"], st["demand_o"], st["daily_net"], st["happiness"], sim.zones.cells.size(), sim.vehicles.size()])
 			get_tree().quit(0)
 
-func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed:
-		match event.keycode:
-			KEY_SPACE: _speed_mult = 0.0 if _speed_mult > 0.0 else 1.0
-			KEY_1: _speed_mult = 1.0
-			KEY_2: _speed_mult = 2.5
-			KEY_3: _speed_mult = 5.0
-			KEY_ESCAPE: _cancel_draw()
-	elif event is InputEventMouseButton:
-		if cam.is_multi_touching:
-			return
-		if event.pressed and event.button_index == MOUSE_BUTTON_RIGHT and _draw_has_start:
-			_cancel_draw()
-			return
-		if event.button_index == MOUSE_BUTTON_LEFT:
-			if hud.is_pointer_over_ui(event.position):
-				return
-			# In default Move/Inspect mode: dragging pans camera, short click release inspects building!
-			if _tool_mode == "inspect":
-				if not event.pressed and cam.left_drag_moved_px < 10.0:
-					var hit := _raycast_ground(event.position)
-					if hit["hit"]:
-						_handle_world_click(hit["pos"])
-				return
-			if event.pressed:
-				var hit := _raycast_ground(event.position)
-				if hit["hit"]:
-					_handle_world_click(hit["pos"])
+func _update_hover() -> void:
+	_mouse_pos = get_viewport().get_mouse_position()
+	var over_ui := hud.is_pointer_over_ui(_mouse_pos)
+	if over_ui:
+		_hover_valid = false
+		renderer.hide_ghost()
+		renderer.hide_brush()
+		if _tool != "inspect":
+			hud.hide_tooltip()
+		return
+	var hit := _raycast_ground(_mouse_pos)
+	_hover_valid = hit["hit"]
+	if not _hover_valid:
+		return
+	_hover_world = hit["pos"]
+	match _tool:
+		"road":
+			_update_road_hover()
+		"zone":
+			var r := _brush_radius()
+			var zc: Color = Color(1, 0.4, 0.35, 0.9) if _sub == "0" else ZoneGrid.ZONE_INFO.get(int(_sub), {"color": Color.WHITE})["color"]
+			if _brush == "fill":
+				var c := sim.zones.cell_at(_hover_world)
+				renderer.show_brush(_hover_world, 6.0, zc)
+				hud.show_tooltip("블록 채우기: 클릭" if not c.is_empty() else "도로변 격자 위에서 클릭", _mouse_pos)
+			else:
+				renderer.show_brush(_hover_world, r, zc)
+				hud.hide_tooltip()
+			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
+				_paint_at(_hover_world)
+		"build":
+			var ev := sim.evaluate_placement(_sub, _hover_world, _build_yaw)
+			var sp: Dictionary = CitySimulation.BUILDING_SPECS[_sub]
+			renderer.show_ghost(ev, sp["base_h"], sp.get("radius", 0.0))
+			var tip := "%s · ₩%s" % [sp["name"], SkylinesHUD._fmt_num(sp["cost"])]
+			if not ev["valid"]:
+				tip += "\n✖ " + ev["reason"]
+			elif ev["snapped"]:
+				tip += "\n도로에 정렬됨 · R 회전"
+			hud.show_tooltip(tip, _mouse_pos)
+		"bulldoze", "upgrade":
+			var b := _pick_building(_mouse_pos) if _tool == "bulldoze" else {}
+			var seg_id := -1
+			if b.is_empty():
+				var on := sim.roads.nearest_on_segments(_hover_world, 14.0)
+				if not on.is_empty():
+					var sg: Dictionary = sim.roads.segments[on["seg_id"]]
+					if on["dist"] < RoadNetwork.half_total_width(sg["type"]) + 1.5:
+						seg_id = on["seg_id"]
+			renderer.set_hover(sim, b.get("id", -1), seg_id)
+			if not b.is_empty():
+				hud.show_tooltip("철거: %s" % CitySimulation.BUILDING_SPECS[b["type"]]["name"], _mouse_pos)
+				if _bulldozing:
+					sim.bulldoze_by_id(b["id"])
+			elif seg_id > 0:
+				var sg: Dictionary = sim.roads.segments[seg_id]
+				if _tool == "bulldoze":
+					hud.show_tooltip("도로 철거 (%dm) · 환급 25%%" % int(sg["length"]), _mouse_pos)
+					if _bulldozing:
+						sim.bulldoze_road(seg_id)
+				else:
+					var cost := int(sg["length"] / 10.0 * RoadNetwork.ROAD_SPECS[_road_type]["cost_10m"] * 0.6)
+					hud.show_tooltip("%s → %s 업그레이드 · ₩%s" % [RoadNetwork.ROAD_SPECS[sg["type"]]["name"], RoadNetwork.ROAD_SPECS[_road_type]["name"], SkylinesHUD._fmt_num(cost)], _mouse_pos)
+			else:
+				hud.hide_tooltip()
+		"inspect":
+			pass
 
-func _handle_world_click(pos: Vector3) -> void:
-	if _tool_mode == "inspect":
-		var b := sim.find_building_at(pos, 20.0)
-		hud.show_inspector(b)
-	elif _tool_mode == "bulldoze":
-		sim.bulldoze_at(pos, 18.0)
-	elif _tool_mode == "build":
-		sim.place_building(_sub_id, pos, 0.0, 1, false)
-	elif _tool_mode == "road":
-		var near := sim.roads.find_nearest_node(pos, 16.0)
-		var snapped: Vector3 = near["pos"] if not near.is_empty() else Vector3(pos.x, TerrainField.sample_height(pos.x, pos.z) + 0.22, pos.z)
-		if not _draw_has_start:
-			_draw_start = snapped
-			_draw_has_start = true
-			_draw_has_mid = false
-		elif _curved_road and not _draw_has_mid:
-			_draw_mid = snapped
-			_draw_has_mid = true
-		else:
-			var rtype := RoadNetwork.RoadType.FOUR_LANE
-			if _sub_id == "two_lane": rtype = RoadNetwork.RoadType.TWO_LANE
-			elif _sub_id == "highway": rtype = RoadNetwork.RoadType.SIX_LANE_HIGHWAY
-			var mid = _draw_mid if (_curved_road and _draw_has_mid) else null
-			sim.build_road(_draw_start, snapped, rtype, mid)
-			_draw_start = snapped
-			_draw_has_mid = false
-			renderer.update_road_preview([])
+func _brush_radius() -> float:
+	return 11.0 if _brush == "small" else 26.0
 
-func _update_road_preview(cursor: Vector3) -> void:
+func _paint_at(pos: Vector3) -> void:
+	_last_paint_pos = pos
+	var z := 0 if _painting < 0 else int(_sub)
+	if _brush == "fill":
+		sim.fill_zone(pos, z)
+	else:
+		sim.paint_zone(pos, _brush_radius(), z)
+
+func _snap_road_point(pos: Vector3) -> Dictionary:
+	var near := sim.roads.find_nearest_node(pos, 12.0)
+	if not near.is_empty():
+		return {"pos": near["pos"], "snapped": true}
+	var on := sim.roads.nearest_on_segments(pos, RoadNetwork.half_total_width(_road_type) + 4.0)
+	if not on.is_empty():
+		return {"pos": on["pos"], "snapped": true}
+	return {"pos": Vector3(pos.x, TerrainField.sample_height(pos.x, pos.z) + 0.22, pos.z), "snapped": false}
+
+func _update_road_hover() -> void:
+	var sn := _snap_road_point(_hover_world)
+	var cursor: Vector3 = sn["pos"]
+	renderer.show_snap_marker(cursor, true)
+	if not _draw_has_start:
+		hud.show_tooltip("%s\n클릭: 시작점%s" % [RoadNetwork.ROAD_SPECS[_road_type]["name"], " (교차로 연결)" if sn["snapped"] else ""], _mouse_pos)
+		return
+	# Straight roads: snap length to whole zoning cells & angle to 5° when not snapped to a node
+	if not sn["snapped"] and not (_curved and not _draw_has_mid):
+		var ref: Vector3 = _draw_mid if (_curved and _draw_has_mid) else _draw_start
+		var dv := cursor - ref
+		dv.y = 0.0
+		var L := dv.length()
+		if L > 1.0 and not Input.is_key_pressed(KEY_SHIFT):
+			var ang := atan2(dv.z, dv.x)
+			ang = round(ang / deg_to_rad(5.0)) * deg_to_rad(5.0)
+			L = maxf(ZoneGrid.CELL, round(L / ZoneGrid.CELL) * ZoneGrid.CELL)
+			cursor = ref + Vector3(cos(ang), 0, sin(ang)) * L
+			cursor.y = TerrainField.sample_height(cursor.x, cursor.z) + 0.22
+	_hover_world = cursor
 	var pts: Array[Vector3] = []
 	var p0 := _draw_start
 	var p3 := cursor
-	var p1: Vector3
-	var p2: Vector3
-	if _curved_road and _draw_has_mid:
-		p1 = p0 + (_draw_mid - p0) * (2.0 / 3.0)
-		p2 = p3 + (_draw_mid - p3) * (2.0 / 3.0)
-	else:
-		p1 = p0.lerp(p3, 1.0 / 3.0)
-		p2 = p0.lerp(p3, 2.0 / 3.0)
-	for i in range(20):
-		var t := float(i) / 19.0
-		var pt := RoadNetwork.eval_cubic(p0, p1, p2, p3, t)
+	var mid = _draw_mid if (_curved and _draw_has_mid) else null
+	if _curved and not _draw_has_mid:
+		p3 = cursor
+	var c := RoadNetwork.controls_from_mid(p0, p3, mid)
+	for i in range(24):
+		var t := float(i) / 23.0
+		var pt := RoadNetwork.eval_cubic(p0, c[0], c[1], p3, t)
 		pt.y = maxf(pt.y, TerrainField.sample_height(pt.x, pt.z))
 		pts.append(pt)
-	renderer.update_road_preview(pts)
+	var cost := sim.road_cost(p0, p3, _road_type, mid)
+	var ok: bool = sim.state["treasury"] >= cost and sim.is_road_unlocked(_road_type)
+	renderer.update_road_preview(pts, RoadNetwork.half_total_width(_road_type), ok)
+	var length := RoadNetwork.estimate_length(p0, c[0], c[1], p3, 16)
+	var hint := "클릭: 곡률점 지정" if (_curved and not _draw_has_mid) else "클릭: 건설 · 우클릭/Esc: 취소"
+	hud.show_tooltip("길이 %dm · ₩%s%s\n%s" % [int(length), SkylinesHUD._fmt_num(cost), "" if ok else " (자금 부족)", hint], _mouse_pos)
 
-func _cancel_draw() -> void:
-	_draw_has_start = false
-	_draw_has_mid = false
-	if renderer != null:
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		_mouse_pos = event.position
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_SPACE: _set_speed(0.0 if _speed_mult > 0.0 else 1.0)
+			KEY_1: _set_speed(1.0)
+			KEY_2: _set_speed(2.5)
+			KEY_3: _set_speed(5.0)
+			KEY_B: hud.select_tool_external("bulldoze")
+			KEY_I: hud.toggle_infoview_panel()
+			KEY_F1: hud.toggle_econ_panel()
+			KEY_F2: hud.toggle_milestone_panel()
+			KEY_L: _cycle_lighting()
+			KEY_R:
+				_build_yaw += PI * 0.25
+			KEY_ESCAPE:
+				if _draw_has_start:
+					_cancel_draw()
+				elif not hud.close_panels():
+					hud.reset_tools()
+					hud.show_inspector({})
+		return
+	if event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event
+		_mouse_pos = mb.position
+		if cam.is_multi_touching:
+			return
+		if hud.is_pointer_over_ui(mb.position):
+			return
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			if _tool == "road" and mb.pressed:
+				_cancel_draw()
+			elif _tool == "zone":
+				_painting = -1 if mb.pressed else 0
+				if mb.pressed:
+					var hit := _raycast_ground(mb.position)
+					if hit["hit"]:
+						_paint_at(hit["pos"])
+			return
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if not mb.pressed:
+			_painting = 0
+			_bulldozing = false
+			if _tool == "inspect" and cam.left_drag_moved_px < 8.0:
+				var b := _pick_building(mb.position)
+				hud.show_inspector(b)
+			return
+		var hit := _raycast_ground(mb.position)
+		if not hit["hit"]:
+			return
+		match _tool:
+			"road": _road_click()
+			"zone":
+				_painting = 1
+				_paint_at(hit["pos"])
+			"build":
+				sim.place_service(_sub, hit["pos"], _build_yaw)
+			"bulldoze":
+				_bulldozing = true
+				var b := _pick_building(mb.position)
+				if not b.is_empty():
+					sim.bulldoze_by_id(b["id"])
+				else:
+					sim.bulldoze_at(hit["pos"])
+				renderer.clear_hover(sim)
+			"upgrade":
+				var on := sim.roads.nearest_on_segments(hit["pos"], 14.0)
+				if not on.is_empty():
+					sim.upgrade_road(on["seg_id"], _road_type)
+					renderer.clear_hover(sim)
+
+func _road_click() -> void:
+	var pos := _hover_world
+	if not _draw_has_start:
+		_draw_start = _snap_road_point(pos)["pos"]
+		_draw_has_start = true
+		_draw_has_mid = false
+	elif _curved and not _draw_has_mid:
+		_draw_mid = pos
+		_draw_has_mid = true
+	else:
+		var mid = _draw_mid if (_curved and _draw_has_mid) else null
+		var res := sim.build_road(_draw_start, pos, _road_type, mid)
+		if not res.is_empty():
+			_draw_start = _snap_road_point(pos)["pos"]
+		_draw_has_mid = false
 		renderer.update_road_preview([])
+
+# Ray-vs-oriented-box picking so tall towers can be clicked anywhere on their facade
+func _pick_building(screen_pos: Vector2) -> Dictionary:
+	var from := cam.project_ray_origin(screen_pos)
+	var dir := cam.project_ray_normal(screen_pos)
+	var best: Dictionary = {}
+	var best_t := INF
+	for b in sim.buildings:
+		var bp: Vector3 = b["pos"]
+		var yaw: float = b["yaw"]
+		var inv := Basis(Vector3.UP, yaw).inverse()
+		var lo: Vector3 = inv * (from - bp)
+		var ld: Vector3 = inv * dir
+		var hw: float = b["w"] * 0.5
+		var hd: float = b["d"] * 0.5
+		var hh: float = maxf(4.0, b["h"] + 3.0)
+		var tmin := -INF
+		var tmax := INF
+		var mins := [-hw, -1.0, -hd]
+		var maxs := [hw, hh, hd]
+		var ok := true
+		for ax in range(3):
+			var o: float = lo[ax]
+			var d: float = ld[ax]
+			if absf(d) < 1e-6:
+				if o < mins[ax] or o > maxs[ax]:
+					ok = false
+					break
+			else:
+				var t1: float = (mins[ax] - o) / d
+				var t2: float = (maxs[ax] - o) / d
+				tmin = maxf(tmin, minf(t1, t2))
+				tmax = minf(tmax, maxf(t1, t2))
+		if ok and tmax >= maxf(tmin, 0.0) and tmin < best_t:
+			best_t = tmin
+			best = b
+	return best
 
 func _raycast_ground(screen_pos: Vector2) -> Dictionary:
 	var from := cam.project_ray_origin(screen_pos)
@@ -203,50 +476,64 @@ func _raycast_ground(screen_pos: Vector2) -> Dictionary:
 	return {"hit": false}
 
 func _set_infoview(mode: String) -> void:
-	_info_view = mode
-	renderer.set_traffic_overlay(mode == "traffic", sim)
+	renderer.set_infoview(mode, sim)
+	var show_grid := _tool == "zone" or _tool == "road" or mode == "zoning"
+	renderer.set_zones_visible(show_grid, sim)
 
+# ---------------------------------------------------------------------------
+# Lighting & atmosphere
+# ---------------------------------------------------------------------------
 func _cycle_lighting() -> void:
 	_light_mode = (_light_mode + 1) % 4
 	_apply_lighting()
 
 func _apply_lighting() -> void:
-	var elev := 48.0
-	var azim := 42.0
+	var elev := 42.0
+	var azim := 38.0
 	match _light_mode:
 		LightPreset.DAY:
-			elev = 48.0; azim = 42.0; hud.set_lighting_label("주간")
+			elev = 42.0; azim = 38.0; hud.set_lighting_label("주간")
 		LightPreset.SUNSET:
-			elev = 11.5; azim = 248.0; hud.set_lighting_label("석양")
+			elev = 9.0; azim = 250.0; hud.set_lighting_label("석양")
 		LightPreset.NIGHT:
 			elev = -16.0; azim = 290.0; hud.set_lighting_label("야경")
 		LightPreset.AUTO:
-			var ph: float = ((sim.state["time_hours"] - 6.0) / 24.0) * TAU
-			elev = sin(ph) * 56.0
-			azim = (sim.state["time_hours"] / 24.0) * 360.0
-			hud.set_lighting_label("자동")
+			var ph: float = ((_vis_hours - 6.0) / 24.0) * TAU
+			elev = sin(ph) * 58.0
+			azim = 90.0 + (_vis_hours / 24.0) * 360.0
+			hud.set_lighting_label("자동 (낮·밤 순환)")
 
-	var night := clampf((-elev + 8.0) / 22.0, 0.0, 1.0)
-	var sunset := clampf(1.0 - absf(elev - 11.5) / 14.0, 0.0, 1.0)
+	var night := clampf((-elev + 6.0) / 18.0, 0.0, 1.0)
+	var sunset := clampf(1.0 - absf(elev - 8.0) / 16.0, 0.0, 1.0) * (1.0 - night)
 
-	sun_light.rotation_degrees = Vector3(-maxf(8.0, elev), azim, 0.0)
-	var sun_col := Color(1.0, 0.96, 0.90).lerp(Color(1.0, 0.56, 0.28), sunset).lerp(Color(0.32, 0.48, 0.78), night)
+	sun_light.rotation_degrees = Vector3(-maxf(6.0, absf(elev)) if night < 0.99 else -40.0, azim, 0.0)
+	var sun_col := Color(1.0, 0.95, 0.88).lerp(Color(1.0, 0.58, 0.30), sunset).lerp(Color(0.40, 0.52, 0.80), night)
 	sun_light.light_color = sun_col
-	sun_light.light_energy = lerpf(lerpf(1.22, 1.12, sunset), 0.26, night)
+	sun_light.light_energy = lerpf(lerpf(1.45, 1.15, sunset), 0.2, night)
 
-	var top_col := Color(0.18, 0.46, 0.80).lerp(Color(0.18, 0.24, 0.46), sunset).lerp(Color(0.02, 0.04, 0.11), night)
-	var hor_col := Color(0.68, 0.82, 0.95).lerp(Color(0.92, 0.54, 0.34), sunset).lerp(Color(0.06, 0.11, 0.21), night)
-	sky_mat.sky_top_color = top_col
-	sky_mat.sky_horizon_color = hor_col
-	sky_mat.ground_horizon_color = hor_col * 0.78
+	var top_col := Color(0.15, 0.38, 0.76).lerp(Color(0.20, 0.26, 0.48), sunset).lerp(Color(0.01, 0.025, 0.07), night)
+	var hor_col := Color(0.64, 0.79, 0.94).lerp(Color(0.98, 0.62, 0.40), sunset).lerp(Color(0.05, 0.09, 0.17), night)
+	sky_mat.set_shader_parameter("zenith_color", top_col)
+	sky_mat.set_shader_parameter("horizon_color", hor_col)
+	sky_mat.set_shader_parameter("ground_color", hor_col * 0.55)
+	sky_mat.set_shader_parameter("sun_glow_color", Color(1.0, 0.88, 0.66).lerp(Color(1.0, 0.55, 0.28), sunset))
+	sky_mat.set_shader_parameter("cloud_lit_color", Color(1.0, 0.99, 0.96).lerp(Color(1.0, 0.72, 0.52), sunset))
+	sky_mat.set_shader_parameter("cloud_shadow_color", Color(0.58, 0.64, 0.74).lerp(Color(0.46, 0.36, 0.44), sunset))
+	sky_mat.set_shader_parameter("night", night)
+	sky_mat.set_shader_parameter("sunset", sunset)
 
 	var env := world_env.environment
-	env.fog_light_color = hor_col
-	env.ambient_light_color = Color(0.46, 0.62, 0.82).lerp(Color(0.55, 0.42, 0.46), sunset * 0.5).lerp(Color(0.08, 0.13, 0.24), night)
-	env.ambient_light_energy = lerpf(0.36, 0.18, night)
+	env.fog_light_color = hor_col.lerp(Color(0.75, 0.82, 0.90), 0.3 * (1.0 - night))
+	env.ambient_light_color = Color(0.50, 0.60, 0.75).lerp(Color(0.10, 0.14, 0.26), night)
+	env.ambient_light_energy = lerpf(1.0, 0.62, night)
+	env.tonemap_exposure = lerpf(lerpf(0.95, 1.0, sunset), 0.95, night)
 
-	water_mat.set_shader_parameter("sky_reflect_color", hor_col * 0.85)
-	renderer.set_night_factor(clampf(night * 1.2 + sunset * 0.55, 0.0, 1.0))
+	water_mat.set_shader_parameter("sky_reflect_color", hor_col * 0.9)
+	RenderingServer.global_shader_parameter_set("cloud_shadow", 0.30 * (1.0 - night) * (1.0 - sunset * 0.6))
+	sun_light.light_volumetric_fog_energy = lerpf(0.9, 1.5, sunset) * (1.0 - night)
+	env.volumetric_fog_albedo = Color(0.92, 0.94, 1.0).lerp(Color(1.0, 0.80, 0.62), sunset).lerp(Color(0.5, 0.55, 0.7), night)
+	renderer.set_night_factor(clampf(night * 1.2 + sunset * 0.25, 0.0, 1.0))
+	RenderingServer.global_shader_parameter_set("city_night", clampf(night * 1.3 + sunset * 0.2, 0.0, 1.0))
 
 func _setup_environment_and_sun() -> void:
 	sun_light = DirectionalLight3D.new()
@@ -255,46 +542,92 @@ func _setup_environment_and_sun() -> void:
 	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 	sun_light.directional_shadow_max_distance = 1200.0
 	sun_light.directional_shadow_blend_splits = true
-	sun_light.shadow_bias = 0.05
-	sun_light.shadow_normal_bias = 1.4
+	sun_light.directional_shadow_split_1 = 0.06
+	sun_light.directional_shadow_split_2 = 0.18
+	sun_light.directional_shadow_split_3 = 0.45
+	sun_light.shadow_bias = 0.04
+	sun_light.shadow_normal_bias = 1.2
+	sun_light.shadow_blur = 1.3
+	sun_light.light_angular_distance = 0.6
 	add_child(sun_light)
 
-	sky_mat = ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.18, 0.46, 0.80)
-	sky_mat.sky_horizon_color = Color(0.68, 0.82, 0.95)
-	sky_mat.ground_bottom_color = Color(0.24, 0.32, 0.22)
-	sky_mat.ground_horizon_color = Color(0.58, 0.70, 0.78)
-	sky_mat.sun_angle_max = 16.0
-
+	sky_mat = ShaderMaterial.new()
+	sky_mat.shader = load("res://shaders/sky_clouds.gdshader")
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
+	sky.radiance_size = Sky.RADIANCE_SIZE_128
+	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 0.86
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.46, 0.62, 0.82)
-	env.ambient_light_energy = 0.36
+	env.tonemap_exposure = 0.95
+	env.tonemap_white = 6.0
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_sky_contribution = 0.72
+	env.ambient_light_color = Color(0.50, 0.60, 0.75)
+	env.ambient_light_energy = 1.0
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.ssr_enabled = true
+	env.ssr_max_steps = 56
+	env.ssr_fade_in = 0.12
+	env.ssr_fade_out = 2.2
+	env.ssr_depth_tolerance = 0.6
 	env.ssao_enabled = true
-	env.ssao_radius = 2.6
-	env.ssao_intensity = 1.45
+	env.ssao_radius = 2.4
+	env.ssao_intensity = 1.6
+	env.ssao_power = 1.4
+	env.ssao_detail = 0.6
+	env.ssil_enabled = true
+	env.ssil_radius = 6.0
+	env.ssil_intensity = 0.8
 	env.glow_enabled = true
-	env.glow_intensity = 0.16
-	env.glow_bloom = 0.04
-	env.glow_hdr_threshold = 1.40
+	env.glow_intensity = 0.22
+	env.glow_bloom = 0.05
+	env.glow_hdr_threshold = 1.25
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
-	env.fog_density = 0.000075
-	env.fog_aerial_perspective = 0.42
-	env.fog_sky_affect = 0.25
+	env.fog_density = 0.00011
+	env.fog_aerial_perspective = 0.55
+	env.fog_sky_affect = 0.18
+	env.fog_sun_scatter = 0.22
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 1.10
+	env.adjustment_contrast = 1.05
+	env.adjustment_brightness = 1.0
 
-	var cam_attr := CameraAttributesPractical.new()
-	cam_attr.dof_blur_far_enabled = true
+	# Signed-distance-field global illumination (multi-bounce sky & sun light), toggled by quality preset
+	env.sdfgi_use_occlusion = true
+	env.sdfgi_read_sky_light = true
+	env.sdfgi_cascades = 6
+	env.sdfgi_min_cell_size = 0.6
+	env.sdfgi_y_scale = Environment.SDFGI_Y_SCALE_50_PERCENT
+	env.sdfgi_energy = 1.0
+	env.sdfgi_bounce_feedback = 0.45
+	env.sdfgi_normal_bias = 1.1
+	# Volumetric fog: sun shafts, light halos around street lamps at night, real aerial scattering
+	env.volumetric_fog_density = 0.00045
+	env.volumetric_fog_albedo = Color(0.92, 0.94, 1.0)
+	env.volumetric_fog_anisotropy = 0.55
+	env.volumetric_fog_length = 900.0
+	env.volumetric_fog_detail_spread = 2.2
+	env.volumetric_fog_gi_inject = 0.6
+	env.volumetric_fog_ambient_inject = 0.25
+	env.volumetric_fog_sky_affect = 0.0
+	env.volumetric_fog_temporal_reprojection_enabled = true
+
+	cam_attr = CameraAttributesPractical.new()
+	# Eye adaptation (auto exposure) for natural brightness from noon to night
+	cam_attr.auto_exposure_scale = 0.38
+	cam_attr.auto_exposure_speed = 0.7
+	cam_attr.auto_exposure_min_sensitivity = 75.0
+	cam_attr.auto_exposure_max_sensitivity = 135.0
+	cam_attr.dof_blur_far_enabled = false
 	cam_attr.dof_blur_far_distance = 1100.0
 	cam_attr.dof_blur_far_transition = 600.0
-	cam_attr.dof_blur_amount = 0.04
+	cam_attr.dof_blur_amount = 0.05
 
 	world_env = WorldEnvironment.new()
 	world_env.environment = env
@@ -302,28 +635,33 @@ func _setup_environment_and_sun() -> void:
 	add_child(world_env)
 
 func _setup_terrain_and_water() -> void:
-	var t_mesh := TerrainField.build_terrain_mesh(220)
-	var t_mat := ShaderMaterial.new()
-	t_mat.shader = load("res://shaders/terrain_splat.gdshader")
-	t_mat.set_shader_parameter("water_level", TerrainField.WATER_LEVEL)
+	var t_mesh := TerrainField.build_terrain_mesh(256)
+	terrain_mat = ShaderMaterial.new()
+	terrain_mat.shader = load("res://shaders/terrain_splat.gdshader")
+	terrain_mat.set_shader_parameter("water_level", TerrainField.WATER_LEVEL)
+	terrain_mat.set_shader_parameter("city_center", Vector2(TerrainField.WORLD_CENTER, TerrainField.WORLD_CENTER))
+	terrain_mat.set_shader_parameter("world_size", TerrainField.WORLD_SIZE)
+	terrain_mat.set_shader_parameter("grass_normal", TextureKit.grass_normal())
+	terrain_mat.set_shader_parameter("rock_normal", TextureKit.rock_normal())
+	terrain_mat.set_shader_parameter("ground_detail", TextureKit.ground_detail())
 
 	var terrain_mi := MeshInstance3D.new()
 	terrain_mi.name = "ValleyTerrain"
 	terrain_mi.mesh = t_mesh
-	terrain_mi.material_override = t_mat
+	terrain_mi.material_override = terrain_mat
 	add_child(terrain_mi)
 
-	# Accurate trimesh collision for mouse raycasting across entire 4,096m x 4,096m region
 	var body := StaticBody3D.new()
 	var col_shape := CollisionShape3D.new()
 	col_shape.shape = t_mesh.create_trimesh_shape()
 	body.add_child(col_shape)
 	terrain_mi.add_child(body)
 
-	# Analytical-Depth Coastal, Lake & River Water Mesh at Y = 16.0m
-	var w_mesh := TerrainField.build_water_mesh(192)
+	var w_mesh := TerrainField.build_water_mesh(224)
 	water_mat = ShaderMaterial.new()
 	water_mat.shader = load("res://shaders/cities_water.gdshader")
+	water_mat.set_shader_parameter("ripple_tex", TextureKit.water_ripples())
+	water_mat.set_shader_parameter("swell_tex", TextureKit.water_swell())
 	var water_mi := MeshInstance3D.new()
 	water_mi.name = "RiverAndBayWater"
 	water_mi.mesh = w_mesh
@@ -331,47 +669,246 @@ func _setup_terrain_and_water() -> void:
 	water_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(water_mi)
 
-	# Seamless 14km outer ocean horizon skirt (zero map edge even at 1,750m satellite zoom!)
 	var outer_sea := MeshInstance3D.new()
 	var sea_plane := PlaneMesh.new()
 	sea_plane.size = Vector2(14000.0, 14000.0)
 	var sea_mat := StandardMaterial3D.new()
-	sea_mat.albedo_color = Color(0.06, 0.22, 0.36)
-	sea_mat.roughness = 0.16
-	sea_mat.metallic = 0.22
+	sea_mat.albedo_color = Color(0.05, 0.18, 0.28)
+	sea_mat.roughness = 0.08
+	sea_mat.metallic = 0.0
 	outer_sea.mesh = sea_plane
 	outer_sea.material_override = sea_mat
 	outer_sea.position = Vector3(TerrainField.WORLD_CENTER, TerrainField.WATER_LEVEL - 0.22, TerrainField.WORLD_CENTER)
 	outer_sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(outer_sea)
 
+# ---------------------------------------------------------------------------
+# Graphics quality presets (engine feature toggles) & reflection probe
+# ---------------------------------------------------------------------------
+func _setup_reflection_probe() -> void:
+	# One large probe over the city gives glass towers and cars real reflections of the skyline
+	probe = ReflectionProbe.new()
+	probe.name = "CityReflectionProbe"
+	probe.size = Vector3(2400.0, 700.0, 2400.0)
+	probe.position = Vector3(TerrainField.WORLD_CENTER, 70.0, TerrainField.WORLD_CENTER)
+	probe.origin_offset = Vector3.ZERO
+	probe.max_distance = 2600.0
+	probe.update_mode = ReflectionProbe.UPDATE_ONCE
+	probe.intensity = 0.85
+	probe.box_projection = false
+	probe.interior = false
+	probe.enable_shadows = true
+	probe.ambient_mode = ReflectionProbe.AMBIENT_DISABLED
+	add_child(probe)
+
+func _load_quality() -> int:
+	var cfg := ConfigFile.new()
+	var default_q := 1 if OS.has_feature("mobile") else 2
+	if cfg.load(SETTINGS_PATH) != OK:
+		return default_q
+	return clampi(int(cfg.get_value("graphics", "quality", default_q)), 0, 3)
+
+func _apply_quality(q: int, save: bool) -> void:
+	_quality = q
+	var env := world_env.environment
+	env.ssao_enabled = q >= 1
+	env.ssr_enabled = q >= 1
+	env.ssil_enabled = q >= 2
+	env.volumetric_fog_enabled = q >= 2
+	env.sdfgi_enabled = q >= 3
+	env.fog_density = 0.00006 if q >= 2 else 0.00011
+	env.glow_enabled = true
+	cam_attr.dof_blur_far_enabled = false
+	# Auto exposure stays off: with the dark night sky it over-brightened the scene and clipped lit windows to white
+	cam_attr.auto_exposure_enabled = false
+	if probe != null:
+		probe.visible = q >= 2
+		_probe_dirty = true
+		_probe_timer = 0.0
+	var vp := get_viewport()
+	vp.use_taa = q >= 2
+	vp.msaa_3d = Viewport.MSAA_2X if q >= 1 else Viewport.MSAA_DISABLED
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED if q >= 2 else Viewport.SCREEN_SPACE_AA_FXAA
+	RenderingServer.directional_shadow_atlas_set_size([2048, 4096, 4096, 8192][q], true)
+	RenderingServer.directional_soft_shadow_filter_set_quality([RenderingServer.SHADOW_QUALITY_SOFT_LOW, RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM, RenderingServer.SHADOW_QUALITY_SOFT_HIGH, RenderingServer.SHADOW_QUALITY_SOFT_ULTRA][q])
+	RenderingServer.positional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM)
+	RenderingServer.environment_set_ssao_quality([RenderingServer.ENV_SSAO_QUALITY_VERY_LOW, RenderingServer.ENV_SSAO_QUALITY_MEDIUM, RenderingServer.ENV_SSAO_QUALITY_HIGH, RenderingServer.ENV_SSAO_QUALITY_ULTRA][q], true, 0.5, 2, 50, 300)
+	RenderingServer.environment_set_volumetric_fog_volume_size(64 if q >= 3 else 48, 64 if q >= 3 else 48)
+	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if q >= 1 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun_light.light_angular_distance = 0.6 if q >= 2 else 0.0
+	renderer.set_street_light_budget([0, 16, 48, 96][q])
+	renderer.B.particles_enabled = q >= 1
+	hud.set_quality_label(QUALITY_NAMES[q], q)
+	if save:
+		var cfg := ConfigFile.new()
+		cfg.load(SETTINGS_PATH)
+		cfg.set_value("graphics", "quality", q)
+		cfg.save(SETTINGS_PATH)
+		hud.toast("그래픽 품질: %s" % QUALITY_NAMES[q])
+
+# ---------------------------------------------------------------------------
+# Headless screenshot presets (CI / docs)
+# ---------------------------------------------------------------------------
 func _parse_cli_screenshot_args() -> void:
-	cam.target = Vector3(TerrainField.WORLD_CENTER - 10.0, 24.0, TerrainField.WORLD_CENTER - 20.0)
-	cam.yaw_deg = 26.0
-	cam.pitch_deg = 28.0
-	cam.distance = 385.0
+	cam.set_downtown_view()
 	cam.snap_immediately()
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--screenshot="):
 			_shot_path = arg.substr(13)
-			_shot_frames_left = 10
-		elif arg == "--preset=satellite":
-			cam.target = Vector3(TerrainField.WORLD_CENTER, 28.0, TerrainField.WORLD_CENTER - 180.0)
-			cam.yaw_deg = 18.0
-			cam.pitch_deg = 25.0
-			cam.distance = 1320.0
-			cam.snap_immediately()
-		elif arg == "--preset=closeup":
-			cam.target = Vector3(TerrainField.WORLD_CENTER - 215.0, 28.0, TerrainField.WORLD_CENTER - 35.0)
-			cam.yaw_deg = 46.0
-			cam.pitch_deg = 36.0
-			cam.distance = 215.0
-			cam.snap_immediately()
-		elif arg == "--preset=sunset":
-			_light_mode = LightPreset.SUNSET
-			_apply_lighting()
-			cam.target = Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER - 120.0)
-			cam.yaw_deg = 22.0
-			cam.pitch_deg = 26.0
-			cam.distance = 1150.0
-			cam.snap_immediately()
+			_shot_frames_left = 40
+	for arg in OS.get_cmdline_user_args():
+		match arg:
+			"--preset=satellite":
+				cam.set_satellite_overview()
+			"--preset=closeup":
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 230.0, 28.0, TerrainField.WORLD_CENTER - 20.0)
+				cam.yaw_deg = 46.0; cam.pitch_deg = 30.0; cam.distance = 190.0
+			"--preset=street":
+				cam.target = Vector3(TerrainField.WORLD_CENTER + 330.0, 28.0, TerrainField.WORLD_CENTER + 50.0)
+				cam.yaw_deg = 140.0; cam.pitch_deg = 22.0; cam.distance = 120.0
+			"--preset=river":
+				cam.target = Vector3(TerrainField.river_center_x(2400.0), 18.0, 2400.0)
+				cam.yaw_deg = 60.0; cam.pitch_deg = 28.0; cam.distance = 110.0
+			"--preset=industry":
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 330.0, 30.0, TerrainField.WORLD_CENTER - 270.0)
+				cam.yaw_deg = 200.0; cam.pitch_deg = 22.0; cam.distance = 170.0
+			"--preset=factory":
+				var west: Dictionary = {}
+				for b in sim.buildings:
+					if b["type"] == "ind" and (west.is_empty() or b["pos"].x < west["pos"].x):
+						west = b
+				if not west.is_empty():
+					cam.target = west["pos"] + Vector3(0, 28, 0)
+				cam.yaw_deg = 270.0; cam.pitch_deg = 14.0; cam.distance = 130.0
+			"--preset=nightstreet":
+				_light_mode = LightPreset.NIGHT
+				_apply_lighting()
+				cam.target = Vector3(TerrainField.WORLD_CENTER + 236.0, 26.0, TerrainField.WORLD_CENTER - 20.0)
+				cam.yaw_deg = 120.0; cam.pitch_deg = 26.0; cam.distance = 70.0
+			"--preset=macro":
+				cam.target = Vector3(TerrainField.WORLD_CENTER + 236.0, 26.0, TerrainField.WORLD_CENTER - 20.0)
+				cam.yaw_deg = 120.0; cam.pitch_deg = 24.0; cam.distance = 46.0
+			"--preset=suburb":
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 420.0, 28.0, TerrainField.WORLD_CENTER - 20.0)
+				cam.yaw_deg = 20.0; cam.pitch_deg = 32.0; cam.distance = 170.0
+			"--preset=sunset":
+				_light_mode = LightPreset.SUNSET
+				_apply_lighting()
+				cam.target = Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER - 60.0)
+				cam.yaw_deg = 22.0; cam.pitch_deg = 24.0; cam.distance = 900.0
+			"--preset=forest":
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 700.0, 28.0, TerrainField.WORLD_CENTER - 300.0)
+				cam.yaw_deg = 20.0; cam.pitch_deg = 26.0; cam.distance = 140.0
+			"--preset=autotest":
+				_autotest()
+			"--preset=night":
+				_light_mode = LightPreset.NIGHT
+				_apply_lighting()
+			"--preset=infoview":
+				hud.set_active_infoview("landvalue")
+				_set_infoview("landvalue")
+			"--preset=zoning":
+				hud.select_tool_external("zoning")
+			"--preset=newcity":
+				_start_new_city()
+				hud.select_tool_external("roads")
+			"--preset=grow":
+				# fast-forward simulated growth on a fresh city with zoned land
+				_start_new_city()
+				var cx: float = TerrainField.WORLD_CENTER
+				var cz: float = TerrainField.WORLD_CENTER
+				sim.state["treasury"] = 500000
+				sim.build_road(Vector3(cx - 175.0, 24.0, cz + 140.0), Vector3(cx - 175.0, 24.0, cz - 60.0), RoadNetwork.RoadType.TWO_LANE)
+				sim.build_road(Vector3(cx - 260.0, 24.0, cz + 60.0), Vector3(cx - 90.0, 24.0, cz + 60.0), RoadNetwork.RoadType.TWO_LANE)
+				sim.build_road(Vector3(cx - 260.0, 24.0, cz - 20.0), Vector3(cx - 90.0, 24.0, cz - 20.0), RoadNetwork.RoadType.TWO_LANE)
+				for c in sim.zones.cells.values():
+					c["zone"] = ZoneGrid.Zone.RES_LOW if c["pos"].z > cz + 20.0 else (ZoneGrid.Zone.COM_LOW if c["pos"].x > cx - 175.0 else ZoneGrid.Zone.IND)
+				sim.place_service("wind", Vector3(cx - 300.0, 24.0, cz + 180.0), 0.0)
+				sim.place_service("wind", Vector3(cx - 330.0, 24.0, cz + 190.0), 0.0)
+				sim.place_service("water", Vector3(cx + 25.0, 24.0, cz + 150.0), 0.0)
+				for i in range(90):
+					sim.step_frame(1.0, 1.0)
+					if i % 10 == 0:
+						print("grow step ", i, " b=", sim.buildings.size(), " mem=", OS.get_static_memory_usage() / 1000000)
+				cam.target = Vector3(cx - 175.0, 24.0, cz + 40.0)
+				cam.yaw_deg = 30.0; cam.pitch_deg = 38.0; cam.distance = 300.0
+				hud.select_tool_external("zoning")
+	cam.snap_immediately()
+
+# ---------------------------------------------------------------------------
+# Scripted input play-test (drives the real mouse event path) — used by CI screenshots
+# ---------------------------------------------------------------------------
+func _send_click(world: Vector3, button: int = MOUSE_BUTTON_LEFT) -> void:
+	var sp := cam.unproject_position(world)
+	var mm := InputEventMouseMotion.new()
+	mm.position = sp
+	mm.global_position = sp
+	Input.parse_input_event(mm)
+	Input.warp_mouse(sp)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	for pressed in [true, false]:
+		var mb := InputEventMouseButton.new()
+		mb.button_index = button
+		mb.pressed = pressed
+		mb.position = sp
+		mb.global_position = sp
+		Input.parse_input_event(mb)
+		await get_tree().process_frame
+
+func _autotest() -> void:
+	_shot_frames_left = -1
+	_start_new_city()
+	cam.snap_immediately()
+	await get_tree().process_frame
+	var cx: float = TerrainField.WORLD_CENTER
+	var cz: float = TerrainField.WORLD_CENTER
+	sim.state["treasury"] = 400000
+	print("AUTOTEST roads")
+	hud.select_tool_external("roads")
+	await _send_click(Vector3(cx - 175.0, 24.0, cz + 140.0))
+	await _send_click(Vector3(cx - 175.0, 24.0, cz + 20.0))
+	await _send_click(Vector3(cx - 260.0, 24.0, cz + 80.0), MOUSE_BUTTON_RIGHT)
+	await _send_click(Vector3(cx - 250.0, 24.0, cz + 80.0))
+	await _send_click(Vector3(cx - 100.0, 24.0, cz + 80.0))
+	print("AUTOTEST segs=", sim.roads.segments.size(), " cells=", sim.zones.cells.size())
+	print("AUTOTEST zoning")
+	hud.select_tool_external("zoning")
+	for c in sim.zones.cells.values().slice(0, 12):
+		await _send_click(c["pos"])
+	_brush = "large"
+	await _send_click(Vector3(cx - 200.0, 24.0, cz + 100.0))
+	print("AUTOTEST power")
+	hud.select_tool_external("power")
+	await _send_click(Vector3(cx - 300.0, 24.0, cz + 180.0))
+	hud.select_tool_external("water")
+	await _send_click(Vector3(cx + 30.0, 24.0, cz + 150.0))
+	for i in range(40):
+		sim.step_frame(1.0, 1.0)
+		await get_tree().process_frame
+	print("AUTOTEST buildings=", sim.buildings.size())
+	print("AUTOTEST inspect")
+	hud.reset_tools()
+	if sim.buildings.size() > 0:
+		await _send_click(sim.buildings[sim.buildings.size() - 1]["pos"] + Vector3(0, 3, 0))
+	print("AUTOTEST bulldoze")
+	hud.select_tool_external("bulldoze")
+	if sim.buildings.size() > 2:
+		await _send_click(sim.buildings[2]["pos"] + Vector3(0, 2, 0))
+	print("AUTOTEST upgrade")
+	hud.select_tool_external("roads")
+	_on_tool_selected("upgrade", "four_lane")
+	await _send_click(Vector3(cx - 175.0, 24.0, cz + 100.0))
+	for mode in ["power", "water", "traffic", "landvalue", "happiness", "pollution", "level", "fire", "edu", "park", "zoning", "none"]:
+		hud.set_active_infoview(mode)
+		_set_infoview(mode)
+		await get_tree().process_frame
+	hud.select_tool_external("health")
+	var mm := InputEventMouseMotion.new()
+	mm.position = cam.unproject_position(Vector3(cx - 120.0, 24.0, cz + 40.0))
+	Input.parse_input_event(mm)
+	Input.warp_mouse(mm.position)
+	hud.toggle_econ_panel()
+	await get_tree().process_frame
+	print("AUTOTEST done pop=", sim.state["population"], " money=", sim.state["treasury"])
+	_shot_frames_left = 6

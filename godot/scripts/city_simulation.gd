@@ -1,104 +1,183 @@
 class_name CitySimulation
 extends RefCounted
 
+# Full rebuild (reset/new city)
 signal world_changed
+signal roads_changed
+signal zones_changed
+signal building_added(b: Dictionary)
+signal building_removed(bid: int)
+signal building_updated(b: Dictionary)
+signal notify(text: String, kind: String)
+signal milestone_reached(idx: int)
 
+const DAY_SECONDS: float = 40.0
+const TICK: float = 1.0
+
+# svc: coverage service key, radius: coverage radius (m), ms: milestone needed
 const BUILDING_SPECS := {
-	"res_low":   {"name": "저밀도 주택", "cost": 0, "upkeep": 0, "w": 11.5, "d": 11.5, "base_h": 7.5, "step_h": 2.2, "res": 16, "jobs": 0, "pow": -1.2, "wat": -1.4},
-	"res_high":  {"name": "고밀도 주거 타워", "cost": 0, "upkeep": 0, "w": 17.5, "d": 17.5, "base_h": 26.0, "step_h": 10.5, "res": 96, "jobs": 4, "pow": -4.5, "wat": -5.2},
-	"com_low":   {"name": "근린 상가", "cost": 0, "upkeep": 0, "w": 13.5, "d": 13.5, "base_h": 9.0, "step_h": 3.5, "res": 0, "jobs": 22, "pow": -2.0, "wat": -1.8},
-	"com_high":  {"name": "고밀도 상업 마천루", "cost": 0, "upkeep": 0, "w": 19.5, "d": 19.5, "base_h": 36.0, "step_h": 14.5, "res": 0, "jobs": 122, "pow": -6.5, "wat": -4.5},
-	"office":    {"name": "IT·금융 오피스 타워", "cost": 0, "upkeep": 0, "w": 21.0, "d": 21.0, "base_h": 44.0, "step_h": 17.5, "res": 0, "jobs": 168, "pow": -7.2, "wat": -3.8},
-	"ind":       {"name": "첨단 제조 산업단지", "cost": 0, "upkeep": 0, "w": 21.0, "d": 17.5, "base_h": 11.0, "step_h": 3.0, "res": 0, "jobs": 76, "pow": -6.0, "wat": -4.8},
-	"wind":      {"name": "풍력 발전기", "cost": 3200, "upkeep": 45, "w": 9.0, "d": 9.0, "base_h": 40.0, "step_h": 0.0, "res": 0, "jobs": 6, "pow": 110.0, "wat": 0.0},
-	"solar":     {"name": "태양광 발전소", "cost": 14000, "upkeep": 160, "w": 26.0, "d": 22.0, "base_h": 7.0, "step_h": 0.0, "res": 0, "jobs": 14, "pow": 440.0, "wat": 0.0},
-	"water":     {"name": "취수 펌프장", "cost": 4500, "upkeep": 65, "w": 14.0, "d": 14.0, "base_h": 10.0, "step_h": 0.0, "res": 0, "jobs": 10, "pow": -10.0, "wat": 620.0},
-	"fire":      {"name": "소방서", "cost": 8500, "upkeep": 140, "w": 17.0, "d": 15.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 24, "pow": -5.0, "wat": -5.0},
-	"police":    {"name": "경찰서", "cost": 9000, "upkeep": 150, "w": 17.0, "d": 15.0, "base_h": 13.0, "step_h": 0.0, "res": 0, "jobs": 26, "pow": -5.0, "wat": -4.0},
-	"hospital":  {"name": "종합병원", "cost": 18000, "upkeep": 280, "w": 25.0, "d": 21.0, "base_h": 24.0, "step_h": 0.0, "res": 0, "jobs": 65, "pow": -12.0, "wat": -10.0},
-	"school":    {"name": "초등학교", "cost": 11000, "upkeep": 160, "w": 21.0, "d": 17.0, "base_h": 11.0, "step_h": 0.0, "res": 0, "jobs": 32, "pow": -6.0, "wat": -6.0},
-	"university":{"name": "국립 대학교", "cost": 34000, "upkeep": 460, "w": 32.0, "d": 26.0, "base_h": 20.0, "step_h": 0.0, "res": 0, "jobs": 95, "pow": -18.0, "wat": -14.0},
-	"park":      {"name": "센트럴 시티 공원", "cost": 4200, "upkeep": 40, "w": 21.0, "d": 21.0, "base_h": 4.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": -1.0, "wat": -1.0},
-	"landmark":  {"name": "메트로 스카이 랜드마크", "cost": 65000, "upkeep": 520, "w": 26.0, "d": 26.0, "base_h": 112.0, "step_h": 0.0, "res": 0, "jobs": 140, "pow": -20.0, "wat": -12.0}
+	"res_low":   {"name": "저밀도 주택", "cost": 0, "upkeep": 0, "w": 14.4, "d": 14.4, "base_h": 6.5, "step_h": 1.4, "res": 14, "jobs": 0, "pow": -1.0, "wat": -1.0, "max_lvl": 5},
+	"res_high":  {"name": "고밀도 아파트", "cost": 0, "upkeep": 0, "w": 17.5, "d": 17.5, "base_h": 22.0, "step_h": 11.0, "res": 70, "jobs": 0, "pow": -3.6, "wat": -3.8, "max_lvl": 5},
+	"com_low":   {"name": "근린 상가", "cost": 0, "upkeep": 0, "w": 13.5, "d": 13.5, "base_h": 7.5, "step_h": 2.5, "res": 0, "jobs": 14, "pow": -1.6, "wat": -1.2, "max_lvl": 3},
+	"com_high":  {"name": "고밀도 상업 빌딩", "cost": 0, "upkeep": 0, "w": 19.5, "d": 19.5, "base_h": 30.0, "step_h": 18.0, "res": 0, "jobs": 60, "pow": -5.0, "wat": -3.2, "max_lvl": 3},
+	"office":    {"name": "업무 오피스 타워", "cost": 0, "upkeep": 0, "w": 21.0, "d": 21.0, "base_h": 40.0, "step_h": 24.0, "res": 0, "jobs": 80, "pow": -5.6, "wat": -2.6, "max_lvl": 3},
+	"ind":       {"name": "제조 공장", "cost": 0, "upkeep": 0, "w": 21.0, "d": 26.0, "base_h": 10.0, "step_h": 2.5, "res": 0, "jobs": 36, "pow": -4.4, "wat": -3.4, "max_lvl": 3},
+	"wind":      {"name": "풍력 발전기", "cost": 3200, "upkeep": 40, "w": 9.0, "d": 9.0, "base_h": 40.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": 90.0, "wat": 0.0, "ms": 0},
+	"solar":     {"name": "태양광 발전소", "cost": 16000, "upkeep": 180, "w": 26.0, "d": 22.0, "base_h": 7.0, "step_h": 0.0, "res": 0, "jobs": 14, "pow": 420.0, "wat": 0.0, "ms": 2},
+	"water":     {"name": "취수 펌프장", "cost": 4000, "upkeep": 60, "w": 14.0, "d": 14.0, "base_h": 10.0, "step_h": 0.0, "res": 0, "jobs": 8, "pow": -8.0, "wat": 520.0, "ms": 0},
+	"fire":      {"name": "소방서", "cost": 7500, "upkeep": 120, "w": 17.0, "d": 15.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 20, "pow": -4.0, "wat": -4.0, "svc": "fire", "radius": 280.0, "ms": 1},
+	"police":    {"name": "경찰서", "cost": 8000, "upkeep": 130, "w": 17.0, "d": 15.0, "base_h": 13.0, "step_h": 0.0, "res": 0, "jobs": 22, "pow": -4.0, "wat": -3.0, "svc": "police", "radius": 280.0, "ms": 2},
+	"hospital":  {"name": "종합병원", "cost": 16000, "upkeep": 240, "w": 25.0, "d": 21.0, "base_h": 24.0, "step_h": 0.0, "res": 0, "jobs": 55, "pow": -10.0, "wat": -8.0, "svc": "health", "radius": 380.0, "ms": 1},
+	"school":    {"name": "초등학교", "cost": 9500, "upkeep": 140, "w": 21.0, "d": 17.0, "base_h": 11.0, "step_h": 0.0, "res": 0, "jobs": 28, "pow": -5.0, "wat": -5.0, "svc": "edu", "radius": 260.0, "ms": 2},
+	"university":{"name": "국립 대학교", "cost": 32000, "upkeep": 420, "w": 32.0, "d": 26.0, "base_h": 20.0, "step_h": 0.0, "res": 0, "jobs": 90, "pow": -16.0, "wat": -12.0, "svc": "edu", "radius": 560.0, "ms": 4},
+	"park":      {"name": "도시 공원", "cost": 3600, "upkeep": 35, "w": 21.0, "d": 21.0, "base_h": 4.0, "step_h": 0.0, "res": 0, "jobs": 3, "pow": -0.5, "wat": -1.0, "svc": "park", "radius": 160.0, "ms": 0},
+	"landmark":  {"name": "메트로 스카이 타워", "cost": 60000, "upkeep": 480, "w": 26.0, "d": 26.0, "base_h": 112.0, "step_h": 0.0, "res": 0, "jobs": 140, "pow": -18.0, "wat": -10.0, "svc": "park", "radius": 420.0, "ms": 5}
 }
 
+const ZONED_TYPES := ["res_low", "res_high", "com_low", "com_high", "office", "ind"]
+const ROAD_MS := {0: 0, 1: 1, 2: 3}
+const ZONE_MS := {1: 0, 3: 0, 6: 0, 2: 3, 4: 3, 5: 4}
+
+const MILESTONES := [
+	{"pop": 0,     "name": "개척지",       "reward": 0},
+	{"pop": 350,   "name": "작은 마을",     "reward": 10000},
+	{"pop": 1100,  "name": "번영하는 마을", "reward": 20000},
+	{"pop": 2800,  "name": "읍내",         "reward": 30000},
+	{"pop": 6000,  "name": "소도시",       "reward": 45000},
+	{"pop": 12000, "name": "도시",         "reward": 70000},
+	{"pop": 24000, "name": "대도시",       "reward": 110000},
+	{"pop": 48000, "name": "메트로폴리스", "reward": 200000}
+]
+
+const MAP_RES: int = 128
+const MAP_CELL: float = 32.0
+const MAP_KEYS := ["fire", "police", "health", "edu", "park", "poll", "lv"]
+
 var roads := RoadNetwork.new()
+var zones := ZoneGrid.new()
 var buildings: Array[Dictionary] = []
 var vehicles: Array[Dictionary] = []
 var rng := RandomNumberGenerator.new()
+var maps: Dictionary = {}
+var maps_version: int = 0
+var news: Array[Dictionary] = []
 
-var state := {
-	"city_name": "Neo Metropolia",
-	"day": 120,
-	"time_hours": 10.5,
-	"treasury": 245000,
-	"tax_res": 0.09,
-	"tax_com": 0.09,
-	"tax_ind": 0.09,
-	"daily_income": 0,
-	"daily_upkeep": 0,
-	"daily_net": 0,
-	"population": 0,
-	"total_jobs": 0,
-	"employed": 0,
-	"unemployment": 0.0,
-	"happiness": 0.85,
-	"traffic_flow": 0.90,
-	"power_prod": 0.0,
-	"power_use": 0.0,
-	"water_prod": 0.0,
-	"water_use": 0.0,
-	"demand_r": 0.65,
-	"demand_c": 0.55,
-	"demand_i": 0.50,
-	"goods_prod": 0.0,
-	"goods_demand": 0.0,
-	"goods_import": 0.0,
-	"goods_export": 0.0,
-	"goods_ratio": 1.0,
-	"edu_unedu": 0.22,
-	"edu_basic": 0.30,
-	"edu_well": 0.30,
-	"edu_high": 0.18,
-	"event_pos": Vector3(TerrainField.WORLD_CENTER - 225.0, 24.0, TerrainField.WORLD_CENTER + 40.0),
-	"event_building_id": -1,
-	"event_text": ""
-}
+var state := {}
 
 var _next_b_id: int = 1
 var _next_v_id: int = 1
 var _day_acc: float = 0.0
 var _tick_acc: float = 0.0
+var _maps_dirty: bool = true
+var _chatter_t: float = 12.0
+var _shortage_t: float = 0.0
+var _b_index: Dictionary = {}   # id -> building dict
 
 func _init() -> void:
 	rng.seed = 2026
+	for k in MAP_KEYS:
+		var arr := PackedFloat32Array()
+		arr.resize(MAP_RES * MAP_RES)
+		maps[k] = arr
+	_reset_state()
+
+func _reset_state() -> void:
+	state = {
+		"mode": "demo",
+		"city_name": "Neo Metropolia",
+		"day": 1,
+		"time_hours": 9.0,
+		"treasury": 70000,
+		"tax_res": 0.09,
+		"tax_com": 0.09,
+		"tax_ind": 0.09,
+		"tax_off": 0.09,
+		"daily_income": 0,
+		"income_res": 0,
+		"income_com": 0,
+		"income_ind": 0,
+		"income_off": 0,
+		"daily_upkeep": 0,
+		"upkeep_roads": 0,
+		"upkeep_services": 0,
+		"daily_net": 0,
+		"population": 0,
+		"total_jobs": 0,
+		"employed": 0,
+		"workforce": 0,
+		"unemployment": 0.0,
+		"happiness": 0.80,
+		"traffic_flow": 1.0,
+		"power_prod": 0.0,
+		"power_use": 0.0,
+		"water_prod": 0.0,
+		"water_use": 0.0,
+		"demand_r": 0.70,
+		"demand_c": 0.20,
+		"demand_i": 0.30,
+		"demand_o": 0.0,
+		"goods_prod": 0.0,
+		"goods_demand": 0.0,
+		"goods_import": 0.0,
+		"goods_export": 0.0,
+		"goods_ratio": 1.0,
+		"edu_unedu": 0.40,
+		"edu_basic": 0.40,
+		"edu_well": 0.15,
+		"edu_high": 0.05,
+		"avg_land_value": 0.0,
+		"milestone": 0,
+		"unlock_all": false,
+		"pop_history": [] as Array[int],
+		"money_history": [] as Array[int],
+		"event_pos": Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER),
+		"event_building_id": -1,
+		"event_text": ""
+	}
 
 func _h(x: float, z: float) -> Vector3:
 	return Vector3(x, TerrainField.sample_height(x, z) + 0.22, z)
 
-func reset_and_build_demo() -> void:
-	rng.seed = 2026
+func get_building(bid: int) -> Dictionary:
+	return _b_index.get(bid, {})
+
+func is_unlocked_ms(ms: int) -> bool:
+	return state["unlock_all"] or state["milestone"] >= ms
+
+func is_building_unlocked(btype: String) -> bool:
+	return is_unlocked_ms(BUILDING_SPECS[btype].get("ms", 0))
+
+func is_road_unlocked(rtype: int) -> bool:
+	return is_unlocked_ms(ROAD_MS[rtype])
+
+func is_zone_unlocked(zone: int) -> bool:
+	return zone == 0 or is_unlocked_ms(ZONE_MS[zone])
+
+func _clear_all() -> void:
 	roads.clear()
+	zones.clear()
 	buildings.clear()
+	_b_index.clear()
 	vehicles.clear()
+	news.clear()
 	_next_b_id = 1
 	_next_v_id = 1
-	state["day"] = 120
-	state["time_hours"] = 10.5
-	state["treasury"] = 245000
+	_day_acc = 0.0
+	_tick_acc = 0.0
+	_maps_dirty = true
 
-	# Center the Metropolis at the heart of the 4,096m x 4,096m (16.7 km^2) regional valley!
+# ---------------------------------------------------------------------------
+# Scenario setup
+# ---------------------------------------------------------------------------
+func _build_regional_highway() -> Array:
 	var cx: float = TerrainField.WORLD_CENTER
 	var cz: float = TerrainField.WORLD_CENTER
-
-	# 1. Grand Regional 6-Lane East-West Trans-Valley Highway (spans 2.7 km across the open plains!)
 	var hw_far_w := _h(cx - 1320.0, cz + 290.0)
 	var hw0 := _h(cx - 640.0, cz + 260.0)
 	var hw1 := _h(cx - 170.0, cz + 250.0)
 	var hw2 := _h(cx + 275.0, cz + 245.0)
 	var hw3 := _h(cx + 720.0, cz + 275.0)
 	var hw_far_e := _h(cx + 1320.0, cz + 310.0)
-
 	roads.get_or_create_node(hw_far_w, 12.0, true)
 	roads.get_or_create_node(hw_far_e, 12.0, true)
 	roads.add_segment(hw_far_w, hw0, RoadNetwork.RoadType.SIX_LANE_HIGHWAY, _h(cx - 980.0, cz + 230.0))
@@ -106,22 +185,60 @@ func reset_and_build_demo() -> void:
 	roads.add_segment(hw1, hw2, RoadNetwork.RoadType.SIX_LANE_HIGHWAY)
 	roads.add_segment(hw2, hw3, RoadNetwork.RoadType.SIX_LANE_HIGHWAY, _h(cx + 500.0, cz + 250.0))
 	roads.add_segment(hw3, hw_far_e, RoadNetwork.RoadType.SIX_LANE_HIGHWAY, _h(cx + 1020.0, cz + 285.0))
-
-	# Regional Northbound Alpine Pass (-Z) & Southbound Harbor Bay Arterial (+Z)
 	var hw_north := _h(cx - 560.0, cz - 920.0)
-	var hw_south_w := _h(cx - 680.0, cz + 920.0)
 	roads.get_or_create_node(hw_north, 12.0, true)
 	roads.add_segment(hw0, hw_north, RoadNetwork.RoadType.SIX_LANE_HIGHWAY, _h(cx - 620.0, cz - 340.0))
-	roads.add_segment(hw0, hw_south_w, RoadNetwork.RoadType.FOUR_LANE, _h(cx - 670.0, cz + 590.0))
+	# Outside connection: maintained by the region, no city upkeep
+	for seg in roads.segments.values():
+		seg["regional"] = true
+	return [hw0, hw1, hw2, hw3]
 
-	# 2. West Downtown Curved Riverfront Boulevards (clear of central river)
+func new_city() -> void:
+	rng.seed = Time.get_ticks_usec()
+	_clear_all()
+	_reset_state()
+	state["mode"] = "new"
+	state["city_name"] = "새 도시"
+	state["treasury"] = 70000
+	state["time_hours"] = 8.0
+	var hw := _build_regional_highway()
+	var cx: float = TerrainField.WORLD_CENTER
+	var cz: float = TerrainField.WORLD_CENTER
+	# Short starter access road off the highway interchange
+	var a := _h(cx - 170.0, cz + 250.0)
+	var b := _h(cx - 175.0, cz + 140.0)
+	roads.add_segment(a, b, RoadNetwork.RoadType.TWO_LANE)
+	_rebuild_all_zones()
+	_spawn_initial_vehicles(10)
+	_recompute_maps()
+	run_tick(0.0)
+	push_news("새 도시에 오신 것을 환영합니다! 도로를 깔고 구역을 지정해 보세요.", Vector3(cx - 175.0, 24.0, cz + 190.0), -1, "info")
+	world_changed.emit()
+
+func reset_and_build_demo() -> void:
+	rng.seed = 2026
+	_clear_all()
+	_reset_state()
+	state["mode"] = "demo"
+	state["treasury"] = 245000
+	state["day"] = 120
+	state["time_hours"] = 10.5
+	state["unlock_all"] = true
+
+	var cx: float = TerrainField.WORLD_CENTER
+	var cz: float = TerrainField.WORLD_CENTER
+	var hw := _build_regional_highway()
+	var hw0: Vector3 = hw[0]
+	var hw1: Vector3 = hw[1]
+	var hw2: Vector3 = hw[2]
+	roads.add_segment(hw0, _h(cx - 680.0, cz + 920.0), RoadNetwork.RoadType.FOUR_LANE, _h(cx - 670.0, cz + 590.0))
+
 	var w_n := _h(cx - 170.0, cz + 130.0)
 	var w_m := _h(cx - 155.0, cz - 20.0)
 	var w_s := _h(cx - 195.0, cz - 175.0)
 	var w_o1 := _h(cx - 310.0, cz + 115.0)
 	var w_o2 := _h(cx - 305.0, cz - 25.0)
 	var w_o3 := _h(cx - 325.0, cz - 165.0)
-
 	roads.add_segment(hw1, w_n, RoadNetwork.RoadType.FOUR_LANE)
 	roads.add_segment(w_n, w_m, RoadNetwork.RoadType.FOUR_LANE, _h(cx - 142.0, cz + 55.0))
 	roads.add_segment(w_m, w_s, RoadNetwork.RoadType.FOUR_LANE, _h(cx - 158.0, cz - 98.0))
@@ -130,15 +247,22 @@ func reset_and_build_demo() -> void:
 	roads.add_segment(w_o3, w_s, RoadNetwork.RoadType.TWO_LANE)
 	roads.add_segment(w_o1, w_o2, RoadNetwork.RoadType.TWO_LANE, _h(cx - 325.0, cz + 45.0))
 	roads.add_segment(w_o2, w_o3, RoadNetwork.RoadType.TWO_LANE, _h(cx - 332.0, cz - 95.0))
+	# West outer residential grid
+	var g1 := _h(cx - 450.0, cz + 105.0)
+	var g2 := _h(cx - 445.0, cz - 30.0)
+	var g3 := _h(cx - 460.0, cz - 160.0)
+	roads.add_segment(w_o1, g1, RoadNetwork.RoadType.TWO_LANE)
+	roads.add_segment(w_o2, g2, RoadNetwork.RoadType.TWO_LANE)
+	roads.add_segment(w_o3, g3, RoadNetwork.RoadType.TWO_LANE)
+	roads.add_segment(g1, g2, RoadNetwork.RoadType.TWO_LANE)
+	roads.add_segment(g2, g3, RoadNetwork.RoadType.TWO_LANE)
 
-	# 3. East Riverbank Curved Boulevard & Lakeside Suburbs (100% dry green land east of river!)
 	var e_n := _h(cx + 260.0, cz + 125.0)
 	var e_m := _h(cx + 235.0, cz - 25.0)
 	var e_s := _h(cx + 215.0, cz - 175.0)
 	var e_o1 := _h(cx + 390.0, cz + 110.0)
 	var e_o2 := _h(cx + 375.0, cz - 30.0)
 	var e_o3 := _h(cx + 355.0, cz - 165.0)
-
 	roads.add_segment(hw2, e_n, RoadNetwork.RoadType.FOUR_LANE)
 	roads.add_segment(e_n, e_m, RoadNetwork.RoadType.FOUR_LANE, _h(cx + 238.0, cz + 50.0))
 	roads.add_segment(e_m, e_s, RoadNetwork.RoadType.FOUR_LANE, _h(cx + 218.0, cz - 100.0))
@@ -147,333 +271,1034 @@ func reset_and_build_demo() -> void:
 	roads.add_segment(e_s, e_o3, RoadNetwork.RoadType.TWO_LANE)
 	roads.add_segment(e_o1, e_o2, RoadNetwork.RoadType.TWO_LANE, _h(cx + 402.0, cz + 40.0))
 	roads.add_segment(e_o2, e_o3, RoadNetwork.RoadType.TWO_LANE, _h(cx + 382.0, cz - 98.0))
+	var f1 := _h(cx + 520.0, cz + 100.0)
+	var f2 := _h(cx + 510.0, cz - 35.0)
+	roads.add_segment(e_o1, f1, RoadNetwork.RoadType.TWO_LANE)
+	roads.add_segment(e_o2, f2, RoadNetwork.RoadType.TWO_LANE)
+	roads.add_segment(f1, f2, RoadNetwork.RoadType.TWO_LANE)
 
-	# 4. Two Grand Downtown Suspension Bridges arching smoothly across the main river!
 	roads.add_segment(w_m, e_m, RoadNetwork.RoadType.FOUR_LANE)
 	roads.add_segment(w_s, e_s, RoadNetwork.RoadType.FOUR_LANE)
 
-	# 5. North-West Industrial Park Loop
 	var i1 := _h(cx - 350.0, cz - 275.0)
 	var i2 := _h(cx - 215.0, cz - 285.0)
+	var i3 := _h(cx - 480.0, cz - 290.0)
 	roads.add_segment(w_o3, i1, RoadNetwork.RoadType.TWO_LANE)
 	roads.add_segment(w_s, i2, RoadNetwork.RoadType.TWO_LANE)
 	roads.add_segment(i1, i2, RoadNetwork.RoadType.TWO_LANE)
+	roads.add_segment(g3, i3, RoadNetwork.RoadType.TWO_LANE)
+	roads.add_segment(i3, i1, RoadNetwork.RoadType.TWO_LANE)
 
-	# 6. Iconic Landmarks, Civic Services & Clean Energy
-	place_building("landmark", _h(cx - 225.0, cz + 40.0), 0.0, 5, true)
-	place_building("university", _h(cx + 290.0, cz + 45.0), PI * 0.5, 1, true)
-	place_building("hospital", _h(cx - 230.0, cz - 75.0), 0.0, 1, true)
-	place_building("fire", _h(cx - 245.0, cz - 135.0), 0.0, 1, true)
-	place_building("police", _h(cx + 288.0, cz - 88.0), PI, 1, true)
-	place_building("school", _h(cx + 298.0, cz - 132.0), PI * 0.5, 1, true)
-	place_building("park", _h(cx - 222.0, cz - 20.0), 0.0, 1, true)
-	place_building("park", _h(cx + 290.0, cz - 24.0), 0.0, 1, true)
-	place_building("solar", _h(cx - 395.0, cz - 255.0), 0.0, 1, true)
-	place_building("wind", _h(cx - 365.0, cz + 175.0), 0.5, 1, true)
-	place_building("wind", _h(cx - 325.0, cz + 195.0), 0.5, 1, true)
-	place_building("wind", _h(cx + 425.0, cz + 150.0), -0.4, 1, true)
-	place_building("water", _h(cx - 65.0, cz + 145.0), 0.0, 1, true)
+	_rebuild_all_zones()
 
-	# 7. Populate District Buildings aligned cleanly along downtown & riverbank curved roads!
-	for seg in roads.segments.values():
-		var lots := roads.generate_roadside_lots(seg, 24.0)
-		for lot in lots:
-			var lp: Vector3 = lot["pos"]
-			# Keep outer regional expressways open countryside for the player to develop!
-			if Vector2(lp.x - cx, lp.z - cz).length() > 540.0:
-				continue
-			if TerrainField.is_water(lp.x, lp.z):
-				continue
-			if _is_near_building(lp, 18.0):
-				continue
-			var pos := Vector3(lp.x, TerrainField.sample_height(lp.x, lp.z), lp.z)
-			var btype := "res_low"
-			var lvl := 1
-			if pos.z < cz - 210.0 and pos.x < cx - 80.0:
-				btype = "ind"
-				lvl = rng.randi_range(1, 3)
-			elif pos.x < cx - 60.0:
-				var r := rng.randf()
-				if r < 0.42:
-					btype = "office"; lvl = rng.randi_range(3, 5)
-				elif r < 0.80:
-					btype = "com_high"; lvl = rng.randi_range(2, 5)
-				else:
-					btype = "res_high"; lvl = rng.randi_range(2, 4)
+	# Civic services & utilities (snapped to roads)
+	for item in [
+		["landmark", cx - 225.0, cz + 40.0], ["university", cx + 300.0, cz + 50.0], ["hospital", cx - 235.0, cz - 80.0],
+		["fire", cx - 250.0, cz - 135.0], ["police", cx + 290.0, cz - 95.0], ["school", cx + 300.0, cz - 135.0],
+		["park", cx - 228.0, cz - 20.0], ["park", cx + 300.0, cz - 20.0], ["solar", cx - 420.0, cz - 230.0], ["solar", cx - 520.0, cz - 250.0], ["solar", cx + 560.0, cz + 120.0],
+		["school", cx - 390.0, cz + 40.0], ["park", cx - 395.0, cz - 95.0],
+		["water", cx - 60.0, cz + 150.0], ["water", cx + 120.0, cz + 160.0]
+	]:
+		var ev := evaluate_placement(item[0], _h(item[1], item[2]), 0.0)
+		_place_building_at(item[0], ev["pos"], ev["yaw"], 1, true)
+	for wp in [[cx - 380.0, cz + 190.0], [cx - 330.0, cz + 205.0], [cx + 430.0, cz + 165.0], [cx + 480.0, cz + 180.0], [cx - 280.0, cz + 200.0]]:
+		_place_building_at("wind", _h(wp[0], wp[1]), 0.5, 1, true)
+
+	# Paint district zoning
+	var side_zone: Dictionary = {}
+	for c in zones.cells.values():
+		var p: Vector3 = c["pos"]
+		if Vector2(p.x - cx, p.z - cz).length() > 620.0:
+			continue
+		var key := "%d:%d" % [c["seg_id"], c["side"]]
+		if not side_zone.has(key):
+			var z := ZoneGrid.Zone.RES_LOW
+			var r := rng.randf()
+			if p.z < cz - 215.0 and p.x < cx - 100.0:
+				z = ZoneGrid.Zone.IND
+			elif p.x < cx - 60.0 and p.x > cx - 345.0:
+				z = ZoneGrid.Zone.OFFICE if r < 0.38 else (ZoneGrid.Zone.COM_HIGH if r < 0.74 else ZoneGrid.Zone.RES_HIGH)
+			elif p.x < cx - 345.0:
+				z = ZoneGrid.Zone.RES_LOW if r < 0.7 else ZoneGrid.Zone.COM_LOW
+			elif p.x < cx + 330.0:
+				z = ZoneGrid.Zone.RES_HIGH if r < 0.55 else (ZoneGrid.Zone.COM_HIGH if r < 0.8 else ZoneGrid.Zone.COM_LOW)
 			else:
-				var r := rng.randf()
-				if r < 0.48:
-					btype = "res_high"; lvl = rng.randi_range(2, 4)
-				elif r < 0.82:
-					btype = "res_low"; lvl = rng.randi_range(1, 3)
-				else:
-					btype = "com_low"; lvl = rng.randi_range(1, 3)
-			place_building(btype, pos, lot["yaw"], lvl, true)
+				z = ZoneGrid.Zone.RES_LOW if r < 0.78 else ZoneGrid.Zone.COM_LOW
+			side_zone[key] = z
+		c["zone"] = side_zone[key]
 
-	_spawn_initial_vehicles(72)
-	run_tick()
+	_recompute_maps()
+	# Instantly grow the existing districts
+	for _pass in range(3):
+		_grow_all_instant()
+	for b in buildings:
+		b["fill"] = 1.0
+		var lv := sample_map("lv", b["pos"])
+		b["level"] = clampi(_target_level(b, lv) - rng.randi_range(0, 1), 1, BUILDING_SPECS[b["type"]].get("max_lvl", 1))
+		_apply_level_stats(b)
+	_recompute_maps()
+	run_tick(0.0)
+	_update_milestones(true)
+	_spawn_initial_vehicles(90)
+	push_news("#%s 도심이 활기를 띠고 있습니다. 클릭하면 랜드마크로 이동합니다." % state["city_name"], buildings[0]["pos"] if buildings.size() > 0 else Vector3(cx, 24, cz), buildings[0]["id"] if buildings.size() > 0 else -1, "info")
 	world_changed.emit()
+
+func _rebuild_all_zones() -> void:
+	zones.clear()
+	for seg in roads.segments.values():
+		zones.generate_for_segment(roads, seg)
+
+# ---------------------------------------------------------------------------
+# Roads
+# ---------------------------------------------------------------------------
+func road_cost(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid = null) -> int:
+	return roads.preview_cost(start_pos, end_pos, road_type, curve_mid)
 
 func build_road(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid = null) -> Dictionary:
-	var spec: Dictionary = RoadNetwork.ROAD_SPECS[road_type]
-	var est_len: float = start_pos.distance_to(end_pos)
-	var cost: int = maxi(spec["cost_10m"], int(est_len / 10.0 * spec["cost_10m"]))
-	if state["treasury"] < cost:
+	if not is_road_unlocked(road_type):
+		notify.emit("이 도로는 아직 잠겨 있습니다", "error")
 		return {}
-	var seg := roads.add_segment(start_pos, end_pos, road_type, curve_mid)
-	if seg.is_empty():
+	var cost := road_cost(start_pos, end_pos, road_type, curve_mid)
+	if state["treasury"] < cost:
+		notify.emit("자금이 부족합니다 (₩%d 필요)" % cost, "error")
+		return {}
+	var res := roads.build_road(start_pos, end_pos, road_type, curve_mid)
+	if res["created"].is_empty():
 		return {}
 	state["treasury"] -= cost
-	run_tick()
-	world_changed.emit()
-	return seg
+	_after_road_change(res["created"], res["removed"])
+	return res
 
-func place_building(btype: String, pos: Vector3, yaw: float, level: int = 1, free: bool = false) -> Dictionary:
-	if not BUILDING_SPECS.has(btype):
-		return {}
+func upgrade_road(seg_id: int, road_type: int) -> bool:
+	if not roads.segments.has(seg_id):
+		return false
+	var seg: Dictionary = roads.segments[seg_id]
+	if seg["type"] == road_type:
+		return false
+	var cost := int(seg["length"] / 10.0 * RoadNetwork.ROAD_SPECS[road_type]["cost_10m"] * 0.6)
+	if state["treasury"] < cost:
+		notify.emit("자금이 부족합니다 (₩%d 필요)" % cost, "error")
+		return false
+	state["treasury"] -= cost
+	seg["type"] = road_type
+	_after_road_change([seg_id], [seg_id])
+	return true
+
+func bulldoze_road(seg_id: int) -> bool:
+	if not roads.segments.has(seg_id):
+		return false
+	var seg: Dictionary = roads.segments[seg_id]
+	state["treasury"] += int(seg["length"] / 10.0 * RoadNetwork.ROAD_SPECS[seg["type"]]["cost_10m"] * 0.25)
+	var saved := zones.remove_segment_cells([seg_id])
+	roads.remove_segment(seg_id)
+	_evict_from_saved(saved)
+	_fix_vehicles()
+	_maps_dirty = true
+	run_tick(0.0)
+	roads_changed.emit()
+	zones_changed.emit()
+	return true
+
+func _after_road_change(created: Array, removed: Array) -> void:
+	var saved := zones.remove_segment_cells(removed)
+	for sid in created:
+		if zones.seg_cells.has(sid):
+			saved.append_array(zones.remove_segment_cells([sid]))
+	var invalid := zones.invalidate_near_segments(roads, created)
+	for sid in created:
+		zones.generate_for_segment(roads, roads.segments[sid])
+	zones.restore_zones(saved)
+	zones.restore_zones(invalid)
+	# Buildings in the path of a new road are demolished; others re-claim their cells
+	var to_remove: Array[int] = []
+	for b in buildings:
+		for sid in created:
+			if _building_hits_road(b, roads.segments[sid]):
+				to_remove.append(b["id"])
+				break
+	for bid in to_remove:
+		_remove_building(bid, false)
+	_reclaim_near(saved)
+	_reclaim_near(invalid)
+	_fix_vehicles()
+	_maps_dirty = true
+	run_tick(0.0)
+	roads_changed.emit()
+	zones_changed.emit()
+
+func _reclaim_near(saved: Array) -> void:
+	var done: Dictionary = {}
+	for s in saved:
+		var bid: int = s["bid"]
+		if bid > 0 and not done.has(bid) and _b_index.has(bid):
+			done[bid] = true
+			var b: Dictionary = _b_index[bid]
+			b["cells"] = zones.claim_rect(bid, b["pos"], b["yaw"], b["w"], b["d"])
+
+func _evict_from_saved(saved: Array) -> void:
+	# Zoned buildings that lost their road-side cells are removed (no road access)
+	var lost: Dictionary = {}
+	for s in saved:
+		if s["bid"] > 0:
+			lost[s["bid"]] = true
+	for bid in lost.keys():
+		if _b_index.has(bid) and _b_index[bid]["zoned"]:
+			_remove_building(bid, false)
+		elif _b_index.has(bid):
+			var b: Dictionary = _b_index[bid]
+			b["cells"] = zones.claim_rect(bid, b["pos"], b["yaw"], b["w"], b["d"])
+
+func _building_hits_road(b: Dictionary, seg: Dictionary) -> bool:
+	var hw: float = RoadNetwork.half_total_width(seg["type"]) - 0.5
+	var bp: Vector3 = b["pos"]
+	var bb: Rect2 = seg["aabb"]
+	var rr: float = Vector2(b["w"], b["d"]).length() * 0.5 + hw
+	if not bb.grow(rr).has_point(Vector2(bp.x, bp.z)):
+		return false
+	if seg["is_bridge"]:
+		return false
+	var cs := cos(-float(b["yaw"]))
+	var sn := sin(-float(b["yaw"]))
+	var poly: PackedVector3Array = seg["poly"]
+	for i in range(poly.size() * 2 - 1):
+		var p: Vector3 = poly[i / 2] if i % 2 == 0 else poly[i / 2].lerp(poly[i / 2 + 1], 0.5)
+		var dx := p.x - bp.x
+		var dz := p.z - bp.z
+		var lx := dx * cs + dz * sn
+		var lz := -dx * sn + dz * cs
+		if absf(lx) < float(b["w"]) * 0.5 + hw and absf(lz) < float(b["d"]) * 0.5 + hw:
+			return true
+	return false
+
+# ---------------------------------------------------------------------------
+# Zoning
+# ---------------------------------------------------------------------------
+func paint_zone(pos: Vector3, radius: float, zone: int) -> void:
+	if not is_zone_unlocked(zone):
+		return
+	var evicted := zones.paint(pos, radius, zone)
+	for bid in evicted:
+		if _b_index.has(bid) and _b_index[bid]["zoned"]:
+			_remove_building(bid, true)
+	zones_changed.emit()
+
+func fill_zone(pos: Vector3, zone: int) -> void:
+	if not is_zone_unlocked(zone):
+		return
+	var evicted := zones.fill_block(pos, zone)
+	for bid in evicted:
+		if _b_index.has(bid) and _b_index[bid]["zoned"]:
+			_remove_building(bid, true)
+	zones_changed.emit()
+
+# ---------------------------------------------------------------------------
+# Buildings
+# ---------------------------------------------------------------------------
+func _make_building(btype: String, pos: Vector3, yaw: float, level: int) -> Dictionary:
 	var spec: Dictionary = BUILDING_SPECS[btype]
-	if not free and state["treasury"] < spec["cost"]:
-		return {}
-	if not free:
-		state["treasury"] -= spec["cost"]
-	var lvl: int = clampi(level, 1, 5)
 	var b := {
 		"id": _next_b_id,
 		"type": btype,
 		"pos": Vector3(pos.x, TerrainField.sample_height(pos.x, pos.z), pos.z),
 		"yaw": yaw,
-		"level": lvl,
+		"level": clampi(level, 1, 5),
 		"historical": false,
-		"style": rng.randi_range(0, 5),
+		"style": rng.randi_range(0, 11),
 		"w": spec["w"],
 		"d": spec["d"],
-		"h": spec["base_h"] + float(lvl - 1) * spec["step_h"],
-		"residents": int(spec["res"] * (1.0 + float(lvl - 1) * 0.45)),
-		"jobs": int(spec["jobs"] * (1.0 + float(lvl - 1) * 0.40)),
+		"h": spec["base_h"],
+		"hmul": rng.randf_range(0.82, 1.28),
+		"area_mul": 1.0,
+		"cap_res": 0,
+		"cap_jobs": 0,
+		"residents": 0,
+		"jobs": 0,
+		"fill": 0.0,
+		"zoned": false,
+		"cells": [] as Array[int],
+		"status": "active",
+		"build_t": 0.0,
+		"problem_t": 0.0,
+		"abandon_t": 0.0,
+		"lvl_progress": 0.0,
+		"land_value": 0.0,
+		"happy": 0.8,
+		"problems": [] as Array[String],
 		"has_power": true,
 		"has_water": true,
 		"has_goods": true
 	}
 	_next_b_id += 1
-	buildings.append(b)
-	if not free:
-		run_tick()
-		world_changed.emit()
 	return b
 
-func find_building_at(pos: Vector3, radius: float = 18.0) -> Dictionary:
-	var best: Dictionary = {}
-	var best_d: float = radius
+func _apply_level_stats(b: Dictionary) -> void:
+	var spec: Dictionary = BUILDING_SPECS[b["type"]]
+	var lvl: int = b["level"]
+	var hm: float = b["hmul"] if b["zoned"] else 1.0
+	b["h"] = (spec["base_h"] + float(lvl - 1) * spec["step_h"]) * hm
+	if b["type"] == "res_low":
+		b["h"] = minf(b["h"], 13.0)
+	var am: float = b["area_mul"]
+	b["cap_res"] = int(spec["res"] * am * (1.0 + float(lvl - 1) * 0.5) * (0.6 + 0.4 * hm))
+	b["cap_jobs"] = int(spec["jobs"] * am * (1.0 + float(lvl - 1) * 0.45) * (0.6 + 0.4 * hm))
+
+func _register(b: Dictionary) -> void:
+	buildings.append(b)
+	_b_index[b["id"]] = b
+	_maps_dirty = true
+
+func _place_building_at(btype: String, pos: Vector3, yaw: float, level: int, free: bool) -> Dictionary:
+	var spec: Dictionary = BUILDING_SPECS[btype]
+	if not free:
+		if state["treasury"] < spec["cost"]:
+			return {}
+		state["treasury"] -= spec["cost"]
+	var b := _make_building(btype, pos, yaw, level)
+	_apply_level_stats(b)
+	b["fill"] = 1.0
+	_register(b)
+	b["cells"] = zones.claim_rect(b["id"], b["pos"], yaw, b["w"] + 2.0, b["d"] + 2.0)
+	return b
+
+# Snap & validity evaluation for ploppable (service) buildings — drives the ghost preview
+func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float) -> Dictionary:
+	var spec: Dictionary = BUILDING_SPECS[btype]
+	var w: float = spec["w"]
+	var d: float = spec["d"]
+	var pos := cursor
+	var yaw := user_yaw
+	var snapped := false
+	var on := roads.nearest_on_segments(cursor, 46.0)
+	if not on.is_empty() and btype != "wind":
+		var seg: Dictionary = roads.segments[on["seg_id"]]
+		if seg["type"] != RoadNetwork.RoadType.SIX_LANE_HIGHWAY and not seg["is_bridge"]:
+			var rp: Vector3 = on["pos"]
+			var right := roads.sample_right(seg, on["t"])
+			var side := 1.0 if (cursor - rp).dot(right) >= 0.0 else -1.0
+			var hw := RoadNetwork.half_total_width(seg["type"])
+			pos = rp + right * side * (hw + d * 0.5 + 1.6)
+			var front := -right * side
+			yaw = atan2(front.x, front.z)
+			snapped = true
+	pos.y = TerrainField.sample_height(pos.x, pos.z)
+	var res := {"pos": pos, "yaw": yaw, "valid": true, "reason": "", "snapped": snapped, "w": w, "d": d, "cost": spec["cost"]}
+	if not is_building_unlocked(btype):
+		res["valid"] = false
+		res["reason"] = "인구 %s명 달성 시 해금" % MILESTONES[spec.get("ms", 0)]["pop"]
+		return res
+	if state["treasury"] < spec["cost"]:
+		res["valid"] = false
+		res["reason"] = "자금 부족"
+		return res
+	var pts := _rect_points(pos, yaw, w, d)
+	var hmin := INF
+	var hmax := -INF
+	for p in pts:
+		var gy := TerrainField.sample_height(p.x, p.z)
+		hmin = minf(hmin, gy); hmax = maxf(hmax, gy)
+		if gy < TerrainField.WATER_LEVEL + 0.4:
+			res["valid"] = false; res["reason"] = "물 위에는 지을 수 없습니다"; return res
+		var on2 := roads.nearest_on_segments(p, 14.0)
+		if not on2.is_empty():
+			var sg: Dictionary = roads.segments[on2["seg_id"]]
+			if on2["dist"] < RoadNetwork.half_total_width(sg["type"]) - 0.3 and not sg["is_bridge"]:
+				res["valid"] = false; res["reason"] = "도로와 겹칩니다"; return res
+	if hmax - hmin > 9.0:
+		res["valid"] = false; res["reason"] = "경사가 너무 급합니다"; return res
 	for b in buildings:
 		var bp: Vector3 = b["pos"]
-		var d: float = Vector2(bp.x - pos.x, bp.z - pos.z).length()
-		if d <= best_d:
+		var rr: float = (Vector2(w, d).length() + Vector2(b["w"], b["d"]).length()) * 0.5
+		if Vector2(bp.x - pos.x, bp.z - pos.z).length() > rr:
+			continue
+		if _rects_overlap(pos, yaw, w, d, bp, b["yaw"], b["w"], b["d"]):
+			res["valid"] = false; res["reason"] = "다른 건물과 겹칩니다"; return res
+	if btype == "water":
+		var near_water := false
+		for k in range(16):
+			var ang := TAU * float(k) / 16.0
+			for rdist in [25.0, 45.0, 70.0]:
+				if TerrainField.is_water(pos.x + cos(ang) * rdist, pos.z + sin(ang) * rdist):
+					near_water = true
+		if not near_water:
+			res["valid"] = false; res["reason"] = "강·호숫가 근처에 지어야 합니다"; return res
+	return res
+
+func place_service(btype: String, cursor: Vector3, user_yaw: float) -> bool:
+	var ev := evaluate_placement(btype, cursor, user_yaw)
+	if not ev["valid"]:
+		notify.emit(ev["reason"], "error")
+		return false
+	var b := _place_building_at(btype, ev["pos"], ev["yaw"], 1, false)
+	if b.is_empty():
+		return false
+	run_tick(0.0)
+	building_added.emit(b)
+	zones_changed.emit()
+	return true
+
+static func _rect_points(pos: Vector3, yaw: float, w: float, d: float) -> Array[Vector3]:
+	var out: Array[Vector3] = []
+	var bx := Vector3(cos(yaw), 0, -sin(yaw))
+	var bz := Vector3(sin(yaw), 0, cos(yaw))
+	for sx in [-0.5, 0.0, 0.5]:
+		for sz in [-0.5, 0.0, 0.5]:
+			out.append(pos + bx * (w * float(sx)) + bz * (d * float(sz)))
+	return out
+
+static func _in_rect(p: Vector3, pos: Vector3, yaw: float, w: float, d: float) -> bool:
+	var dx := p.x - pos.x
+	var dz := p.z - pos.z
+	var cs := cos(-yaw)
+	var sn := sin(-yaw)
+	var lx := dx * cs + dz * sn
+	var lz := -dx * sn + dz * cs
+	return absf(lx) < w * 0.5 and absf(lz) < d * 0.5
+
+static func _rects_overlap(pa: Vector3, ya: float, wa: float, da: float, pb: Vector3, yb: float, wb: float, db: float) -> bool:
+	for p in _rect_points(pa, ya, wa * 0.96, da * 0.96):
+		if _in_rect(p, pb, yb, wb, db):
+			return true
+	for p in _rect_points(pb, yb, wb * 0.96, db * 0.96):
+		if _in_rect(p, pa, ya, wa, da):
+			return true
+	return false
+
+func find_building_at(pos: Vector3, radius: float = 4.0) -> Dictionary:
+	var best: Dictionary = {}
+	var best_d := INF
+	for b in buildings:
+		var bp: Vector3 = b["pos"]
+		var d := Vector2(bp.x - pos.x, bp.z - pos.z).length()
+		if d > 40.0:
+			continue
+		if _in_rect(pos, bp, b["yaw"], float(b["w"]) + radius, float(b["d"]) + radius) and d < best_d:
 			best_d = d
 			best = b
 	return best
 
-func bulldoze_at(pos: Vector3, radius: float = 16.0) -> bool:
-	var target := find_building_at(pos, radius)
-	if target.is_empty():
-		return false
-	return bulldoze_by_id(target["id"])
-
-func bulldoze_by_id(bid: int) -> bool:
-	for i in range(buildings.size() - 1, -1, -1):
-		if buildings[i]["id"] == bid:
-			buildings.remove_at(i)
-			run_tick()
-			world_changed.emit()
-			return true
+func bulldoze_at(pos: Vector3) -> bool:
+	var target := find_building_at(pos, 1.0)
+	if not target.is_empty():
+		return bulldoze_by_id(target["id"])
+	var on := roads.nearest_on_segments(pos, 12.0)
+	if not on.is_empty():
+		var seg: Dictionary = roads.segments[on["seg_id"]]
+		if on["dist"] < RoadNetwork.half_total_width(seg["type"]) + 1.0:
+			return bulldoze_road(on["seg_id"])
 	return false
 
+func bulldoze_by_id(bid: int) -> bool:
+	if not _b_index.has(bid):
+		return false
+	var b: Dictionary = _b_index[bid]
+	if b["historical"]:
+		notify.emit("역사 건물로 보호 중입니다", "error")
+		return false
+	_remove_building(bid, true)
+	run_tick(0.0)
+	return true
+
+func _remove_building(bid: int, free_cells: bool) -> void:
+	if not _b_index.has(bid):
+		return
+	var b: Dictionary = _b_index[bid]
+	buildings.erase(b)
+	_b_index.erase(bid)
+	for cid in b["cells"]:
+		if zones.cells.has(cid) and zones.cells[cid]["bid"] == bid:
+			zones.cells[cid]["bid"] = -1
+	_maps_dirty = true
+	building_removed.emit(bid)
+
+# ---------------------------------------------------------------------------
+# Growth
+# ---------------------------------------------------------------------------
+func _zone_candidates() -> Dictionary:
+	var by_zone: Dictionary = {}
+	for c in zones.cells.values():
+		if c["row"] != 0 or c["bid"] > 0 or c["zone"] == ZoneGrid.Zone.NONE:
+			continue
+		if not by_zone.has(c["zone"]):
+			by_zone[c["zone"]] = []
+		by_zone[c["zone"]].append(c)
+	return by_zone
+
+func _try_grow(zone: int, cands: Array, instant: bool) -> Dictionary:
+	var info: Dictionary = ZoneGrid.ZONE_INFO[zone]
+	var fws: Array = info["fw"]
+	var fds: Array = info["fd"]
+	var tries := mini(cands.size(), 8)
+	for _k in range(tries):
+		var idx := rng.randi_range(0, cands.size() - 1)
+		var c: Dictionary = cands[idx]
+		if c["bid"] > 0:
+			cands.remove_at(idx)
+			continue
+		for vi in range(fws.size()):
+			var fw: int = fws[vi]
+			var fd: int = fds[vi]
+			var fp := zones.footprint_from(c, fw, fd)
+			if fp.is_empty():
+				# try smaller depth
+				fp = zones.footprint_from(c, fw, maxi(2, fd - 1)) if fd > 2 else []
+				if not fp.is_empty():
+					fd = maxi(2, fd - 1)
+			if fp.is_empty():
+				continue
+			cands.remove_at(idx)
+			return _spawn_zoned(zone, fp, fw, fd, instant)
+		cands.remove_at(idx)
+	return {}
+
+func _spawn_zoned(zone: int, fp: Array, fw: int, fd: int, instant: bool) -> Dictionary:
+	var btype: String = ZoneGrid.ZONE_INFO[zone]["btype"]
+	var center := Vector3.ZERO
+	for c in fp:
+		center += c["pos"]
+	center /= float(fp.size())
+	var first: Dictionary = fp[0]
+	var b := _make_building(btype, center, first["yaw"], 1)
+	b["zoned"] = true
+	b["w"] = float(fw) * ZoneGrid.CELL - 1.4
+	b["d"] = float(fd) * ZoneGrid.CELL - 1.4
+	b["area_mul"] = float(fw * fd) / 4.0
+	_apply_level_stats(b)
+	var ids: Array[int] = []
+	for c in fp:
+		c["bid"] = b["id"]
+		ids.append(c["id"])
+	b["cells"] = ids
+	if not instant:
+		b["status"] = "building"
+		b["build_t"] = rng.randf_range(5.0, 9.0)
+		b["fill"] = 0.0
+	_register(b)
+	if not instant:
+		building_added.emit(b)
+	return b
+
+func _grow_all_instant() -> void:
+	var by_zone := _zone_candidates()
+	for zone in by_zone.keys():
+		var cands: Array = by_zone[zone]
+		var guard := 0
+		while cands.size() > 0 and guard < 4000:
+			guard += 1
+			_try_grow(zone, cands, true)
+
+func _grow(tick_dt: float) -> void:
+	if tick_dt <= 0.0:
+		return
+	var by_zone := _zone_candidates()
+	if by_zone.is_empty():
+		return
+	var dem := {
+		ZoneGrid.Zone.RES_LOW: state["demand_r"], ZoneGrid.Zone.RES_HIGH: state["demand_r"],
+		ZoneGrid.Zone.COM_LOW: state["demand_c"], ZoneGrid.Zone.COM_HIGH: state["demand_c"],
+		ZoneGrid.Zone.OFFICE: state["demand_o"], ZoneGrid.Zone.IND: state["demand_i"]
+	}
+	for zone in by_zone.keys():
+		var d: float = dem[zone]
+		if d < 0.18:
+			continue
+		var n := 1 + int(d * 2.2) if rng.randf() < d + 0.25 else 0
+		var cands: Array = by_zone[zone]
+		for _i in range(n):
+			if cands.is_empty():
+				break
+			_try_grow(zone, cands, false)
+
+func _target_level(b: Dictionary, lv: float) -> int:
+	var mx: int = BUILDING_SPECS[b["type"]].get("max_lvl", 1)
+	var t := 1
+	match b["type"]:
+		"res_low", "res_high":
+			var edu := sample_map("edu", b["pos"])
+			t = 1 + int(lv >= 22.0) + int(lv >= 40.0) + int(lv >= 58.0 and edu > 0.3) + int(lv >= 76.0 and edu > 0.55)
+		"com_low", "com_high":
+			t = 1 + int(lv >= 28.0) + int(lv >= 52.0)
+		"office":
+			t = 1 + int(lv >= 32.0) + int(lv >= 56.0)
+		"ind":
+			var e: float = state["edu_well"] + state["edu_high"]
+			t = 1 + int(e > 0.30) + int(e > 0.48)
+	return clampi(t, 1, mx)
+
+# ---------------------------------------------------------------------------
+# Coverage & land value maps
+# ---------------------------------------------------------------------------
+static func map_index(x: float, z: float) -> int:
+	var gx := clampi(int(x / MAP_CELL), 0, MAP_RES - 1)
+	var gz := clampi(int(z / MAP_CELL), 0, MAP_RES - 1)
+	return gz * MAP_RES + gx
+
+func sample_map(key: String, pos: Vector3) -> float:
+	var arr: PackedFloat32Array = maps[key]
+	var fx := clampf(pos.x / MAP_CELL - 0.5, 0.0, float(MAP_RES - 1.001))
+	var fz := clampf(pos.z / MAP_CELL - 0.5, 0.0, float(MAP_RES - 1.001))
+	var x0 := int(fx); var z0 := int(fz)
+	var tx := fx - float(x0); var tz := fz - float(z0)
+	var x1 := mini(x0 + 1, MAP_RES - 1); var z1 := mini(z0 + 1, MAP_RES - 1)
+	var a := lerpf(arr[z0 * MAP_RES + x0], arr[z0 * MAP_RES + x1], tx)
+	var b := lerpf(arr[z1 * MAP_RES + x0], arr[z1 * MAP_RES + x1], tx)
+	return lerpf(a, b, tz)
+
+func _splat(key: String, pos: Vector3, radius: float, strength: float, additive: bool) -> void:
+	var arr: PackedFloat32Array = maps[key]
+	var r_cells := int(ceil(radius / MAP_CELL))
+	var cgx := int(pos.x / MAP_CELL)
+	var cgz := int(pos.z / MAP_CELL)
+	for gz in range(maxi(0, cgz - r_cells), mini(MAP_RES, cgz + r_cells + 1)):
+		for gx in range(maxi(0, cgx - r_cells), mini(MAP_RES, cgx + r_cells + 1)):
+			var wx := (float(gx) + 0.5) * MAP_CELL
+			var wz := (float(gz) + 0.5) * MAP_CELL
+			var d := Vector2(wx - pos.x, wz - pos.z).length()
+			if d > radius:
+				continue
+			var f := 1.0 - (d / radius)
+			var v := strength * clampf(f * 1.6, 0.0, 1.0)
+			var i := gz * MAP_RES + gx
+			arr[i] = minf(1.5, arr[i] + v) if additive else maxf(arr[i], v)
+	maps[key] = arr
+
+func _recompute_maps() -> void:
+	for k in MAP_KEYS:
+		var arr: PackedFloat32Array = maps[k]
+		arr.fill(0.0)
+		maps[k] = arr
+	for b in buildings:
+		if b["status"] == "building":
+			continue
+		var spec: Dictionary = BUILDING_SPECS[b["type"]]
+		if spec.has("svc"):
+			var key: String = spec["svc"]
+			_splat(key, b["pos"], spec["radius"], 1.0 if key != "park" else (0.7 if b["type"] == "park" else 1.0), key == "park")
+		if b["type"] == "ind" and b["status"] == "active":
+			_splat("poll", b["pos"], 70.0 + 10.0 * float(b["level"]), 0.32, true)
+	var lv: PackedFloat32Array = maps["lv"]
+	var f: PackedFloat32Array = maps["fire"]
+	var p: PackedFloat32Array = maps["police"]
+	var h: PackedFloat32Array = maps["health"]
+	var e: PackedFloat32Array = maps["edu"]
+	var pk: PackedFloat32Array = maps["park"]
+	var pl: PackedFloat32Array = maps["poll"]
+	for i in range(MAP_RES * MAP_RES):
+		var v := 12.0 + 13.0 * minf(f[i], 1.0) + 12.0 * minf(p[i], 1.0) + 13.0 * minf(h[i], 1.0) + 13.0 * minf(e[i], 1.0) \
+			+ 26.0 * minf(pk[i], 1.2) - 42.0 * minf(pl[i], 1.0)
+		lv[i] = clampf(v, 0.0, 100.0)
+	maps["lv"] = lv
+	_maps_dirty = false
+	maps_version += 1
+
+# ---------------------------------------------------------------------------
+# Main loop
+# ---------------------------------------------------------------------------
 func step_frame(delta: float, speed_mult: float) -> void:
 	var dt: float = delta * maxf(0.0, speed_mult)
 	if dt <= 0.0:
 		return
-	state["time_hours"] = fmod(state["time_hours"] + dt * 0.22, 24.0)
+	state["time_hours"] = fmod(state["time_hours"] + dt * 24.0 / DAY_SECONDS, 24.0)
 	_day_acc += dt
-	if _day_acc >= 12.0:
-		_day_acc -= 12.0
+	if _day_acc >= DAY_SECONDS:
+		_day_acc -= DAY_SECONDS
 		state["day"] += 1
 		state["treasury"] += state["daily_net"]
+		var ph: Array = state["pop_history"]
+		ph.append(state["population"])
+		if ph.size() > 40: ph.pop_front()
+		var mh: Array = state["money_history"]
+		mh.append(state["treasury"])
+		if mh.size() > 40: mh.pop_front()
 	_update_vehicles(dt)
 	_tick_acc += dt
-	if _tick_acc >= 2.0:
-		_tick_acc -= 2.0
-		run_tick()
+	while _tick_acc >= TICK:
+		_tick_acc -= TICK
+		run_tick(TICK)
 
-func run_tick() -> void:
-	var pop := 0
-	var jobs := 0
+func run_tick(tick_dt: float = 0.0) -> void:
+	if _maps_dirty:
+		_recompute_maps()
+
 	var p_prod := 0.0
 	var p_use := 0.0
 	var w_prod := 0.0
 	var w_use := 0.0
+	for b in buildings:
+		if b["status"] == "building":
+			continue
+		var sp: Dictionary = BUILDING_SPECS[b["type"]]
+		var on: float = 0.0 if b["status"] == "abandoned" else 1.0
+		var occ: float = maxf(0.25, b["fill"]) if b["zoned"] else 1.0
+		if sp["pow"] > 0.0: p_prod += sp["pow"]
+		else: p_use += -sp["pow"] * on * occ * (1.0 + 0.25 * float(b["level"] - 1))
+		if sp["wat"] > 0.0: w_prod += sp["wat"]
+		else: w_use += -sp["wat"] * on * occ * (1.0 + 0.25 * float(b["level"] - 1))
+	state["power_prod"] = p_prod
+	state["power_use"] = p_use
+	state["water_prod"] = w_prod
+	state["water_use"] = w_use
+	var p_ratio := 1.0 if p_use <= 0.01 else clampf(p_prod / p_use, 0.0, 1.0)
+	var w_ratio := 1.0 if w_use <= 0.01 else clampf(w_prod / w_use, 0.0, 1.0)
+
+	var pop := 0
+	var jobs := 0
+	var com_jobs := 0
+	var ind_jobs := 0
+	var off_jobs := 0
 	var ind_goods := 0.0
 	var com_demand := 0.0
-	var r_tax := 0
-	var c_tax := 0
-	var i_tax := 0
-	var upkeep := 0
-	var schools := 0
-	var unis := 0
-	var hosps := 0
-	var parks := 0
+	var r_base := 0.0
+	var c_base := 0.0
+	var i_base := 0.0
+	var o_base := 0.0
+	var svc_upkeep := 0
+	var lv_sum := 0.0
+	var lv_n := 0
+	var happy_sum := 0.0
+	var happy_n := 0
+	var to_remove: Array[int] = []
 
 	for b in buildings:
 		var sp: Dictionary = BUILDING_SPECS[b["type"]]
+		svc_upkeep += sp["upkeep"]
+		if b["status"] == "building":
+			b["build_t"] -= tick_dt
+			if b["build_t"] <= 0.0:
+				b["status"] = "active"
+				b["fill"] = 0.05
+				_maps_dirty = true
+				building_updated.emit(b)
+			continue
+		var hsh: float = fposmod(float(b["id"]) * 0.6180339, 1.0)
+		var had_power: bool = b["has_power"]
+		var had_water: bool = b["has_water"]
+		b["has_power"] = sp["pow"] > 0.0 or hsh < p_ratio
+		b["has_water"] = sp["wat"] > 0.0 or fposmod(hsh * 7.31, 1.0) < w_ratio
+		b["has_goods"] = true
+		if not b["zoned"]:
+			jobs += b["cap_jobs"]
+			if b["has_power"] != had_power or b["has_water"] != had_water:
+				building_updated.emit(b)
+			continue
+
+		var lv := sample_map("lv", b["pos"])
+		b["land_value"] = lv
+		lv_sum += lv; lv_n += 1
+		var poll := sample_map("poll", b["pos"])
+		var probs: Array[String] = []
+		if not b["has_power"]: probs.append("power")
+		if not b["has_water"]: probs.append("water")
+		var is_res: bool = b["type"] == "res_low" or b["type"] == "res_high"
+		if b["type"] == "com_low" or b["type"] == "com_high":
+			b["has_goods"] = state["goods_ratio"] > 0.55 or hsh < state["goods_ratio"]
+			if not b["has_goods"]: probs.append("goods")
+		if is_res and poll > 0.62: probs.append("pollution")
+
+		var happy := 0.58 + 0.07 * minf(sample_map("health", b["pos"]), 1.0) + 0.06 * minf(sample_map("police", b["pos"]), 1.0) \
+			+ 0.06 * minf(sample_map("fire", b["pos"]), 1.0) + 0.10 * minf(sample_map("park", b["pos"]), 1.0)
+		if is_res:
+			happy += 0.06 * minf(sample_map("edu", b["pos"]), 1.0) - 0.35 * minf(poll, 1.0) - (state["tax_res"] - 0.09) * 2.5
+		elif b["type"] == "ind":
+			happy += 0.08 - (state["tax_ind"] - 0.09) * 2.5
+		elif b["type"] == "office":
+			happy += 0.06 - (state["tax_off"] - 0.09) * 2.5
+		else:
+			happy -= (state["tax_com"] - 0.09) * 2.5
+		if not b["has_power"]: happy -= 0.25
+		if not b["has_water"]: happy -= 0.25
+		if not b["has_goods"]: happy -= 0.12
+		b["happy"] = clampf(happy, 0.05, 1.0)
+
+		var prev_probs: Array = b["problems"]
+		var probs_changed := prev_probs.size() != probs.size()
+		if not probs_changed:
+			for pr in probs:
+				if not prev_probs.has(pr):
+					probs_changed = true
+		b["problems"] = probs
+
+		if b["status"] == "abandoned":
+			b["abandon_t"] += tick_dt
+			if b["abandon_t"] > 45.0 and not b["historical"]:
+				to_remove.append(b["id"])
+			elif probs.is_empty() and b["abandon_t"] > 12.0 and b["happy"] > 0.45:
+				b["status"] = "active"
+				b["fill"] = 0.1
+				b["problem_t"] = 0.0
+				building_updated.emit(b)
+			continue
+
+		var severe: bool = probs.has("power") or probs.has("water") or probs.has("goods") or b["happy"] < 0.2
+		b["problem_t"] = b["problem_t"] + tick_dt if severe else maxf(0.0, b["problem_t"] - tick_dt * 2.0)
+		if b["problem_t"] > 50.0 and not b["historical"]:
+			b["status"] = "abandoned"
+			b["abandon_t"] = 0.0
+			b["residents"] = 0
+			b["jobs"] = 0
+			var why: Array[String] = []
+			if probs.has("power"): why.append("전력")
+			if probs.has("water"): why.append("수도")
+			if probs.has("goods"): why.append("상품")
+			if probs.has("pollution"): why.append("오염")
+			if why.is_empty(): why.append("낮은 행복도")
+			push_news("건물이 버려졌습니다: %s (%s 문제)" % [sp["name"], "·".join(why)], b["pos"], b["id"], "warn")
+			building_updated.emit(b)
+			continue
+
+		# Move-in / staffing
+		b["fill"] = minf(1.0, b["fill"] + tick_dt * 0.08)
+		b["residents"] = int(b["cap_res"] * b["fill"])
+		b["jobs"] = int(b["cap_jobs"] * b["fill"])
+
+		# Level-up
+		var tgt := _target_level(b, lv)
+		if tgt > b["level"] and not b["historical"] and probs.is_empty():
+			b["lvl_progress"] += tick_dt * 0.035
+			if b["lvl_progress"] >= 1.0:
+				b["lvl_progress"] = 0.0
+				b["level"] += 1
+				b["style"] = rng.randi_range(0, 11)
+				_apply_level_stats(b)
+				building_updated.emit(b)
+				continue
+		if probs_changed:
+			building_updated.emit(b)
+
+		happy_sum += b["happy"]; happy_n += 1
 		pop += b["residents"]
 		jobs += b["jobs"]
-		upkeep += sp["upkeep"]
-		if sp["pow"] > 0.0: p_prod += sp["pow"]
-		else: p_use += -sp["pow"]
-		if sp["wat"] > 0.0: w_prod += sp["wat"]
-		else: w_use += -sp["wat"]
-
+		var lvf := 1.0 + 0.35 * float(b["level"] - 1)
 		match b["type"]:
-			"ind":
-				ind_goods += 14.0 * b["level"]
-				i_tax += b["jobs"] * 12
-			"com_low", "com_high":
-				com_demand += 11.0 * b["level"]
-				c_tax += b["jobs"] * 15
-			"office":
-				c_tax += b["jobs"] * 19
 			"res_low", "res_high":
-				r_tax += b["residents"] * 10
-			"school": schools += 1
-			"university": unis += 1
-			"hospital": hosps += 1
-			"park", "landmark": parks += 1
+				r_base += b["residents"] * lvf
+			"com_low", "com_high":
+				com_jobs += b["jobs"]
+				com_demand += 3.2 * b["fill"] * float(b["area_mul"]) * lvf
+				c_base += b["jobs"] * lvf
+			"office":
+				off_jobs += b["jobs"]
+				o_base += b["jobs"] * lvf
+			"ind":
+				ind_jobs += b["jobs"]
+				ind_goods += 4.5 * b["fill"] * float(b["area_mul"]) * lvf
+				i_base += b["jobs"] * lvf
 
+	for bid in to_remove:
+		var bb: Dictionary = _b_index[bid]
+		push_news("버려진 건물이 붕괴되어 철거되었습니다.", bb["pos"], -1, "warn")
+		_remove_building(bid, true)
+
+	# Road upkeep
+	var road_upkeep := 0
 	for seg in roads.segments.values():
+		if seg.get("regional", false):
+			continue
 		var rsp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
-		upkeep += maxi(1, int(seg["length"] / 10.0 * rsp["upkeep_10m"]))
+		road_upkeep += maxi(1, int(seg["length"] / 10.0 * rsp["upkeep_10m"]))
 
+	# Goods supply chain
 	state["goods_prod"] = ind_goods
 	state["goods_demand"] = com_demand
 	var net_g: float = ind_goods - com_demand
 	state["goods_export"] = net_g if net_g > 0.0 else 0.0
-	state["goods_import"] = -net_g * 0.85 if net_g < 0.0 else 0.0
+	state["goods_import"] = -net_g * 0.8 if net_g < 0.0 else 0.0
 	state["goods_ratio"] = 1.0 if com_demand <= 0.1 else minf(1.0, (ind_goods + state["goods_import"]) / com_demand)
 
-	var edu_boost: float = minf(1.0, schools * 0.28 + unis * 0.45)
-	state["edu_high"] = 0.08 + edu_boost * 0.26
-	state["edu_well"] = 0.18 + edu_boost * 0.24
-	state["edu_basic"] = 0.34 - edu_boost * 0.12
-	state["edu_unedu"] = maxf(0.04, 1.0 - (state["edu_high"] + state["edu_well"] + state["edu_basic"]))
+	var edu_cov := 0.0
+	var edu_n := 0
+	for b in buildings:
+		if b["zoned"] and (b["type"] == "res_low" or b["type"] == "res_high") and b["status"] == "active":
+			edu_cov += minf(1.0, sample_map("edu", b["pos"])) * float(b["residents"])
+			edu_n += b["residents"]
+	var edu_boost: float = edu_cov / float(edu_n) if edu_n > 0 else 0.0
+	state["edu_high"] = 0.04 + edu_boost * 0.24
+	state["edu_well"] = 0.12 + edu_boost * 0.26
+	state["edu_basic"] = 0.42 - edu_boost * 0.12
+	state["edu_unedu"] = maxf(0.03, 1.0 - (state["edu_high"] + state["edu_well"] + state["edu_basic"]))
 
 	var workforce: int = int(pop * 0.62)
 	var emp: int = mini(workforce, jobs)
 	state["population"] = pop
 	state["total_jobs"] = jobs
 	state["employed"] = emp
+	state["workforce"] = workforce
 	state["unemployment"] = maxf(0.0, float(workforce - emp) / float(workforce)) if workforce > 0 else 0.0
+	state["avg_land_value"] = lv_sum / float(lv_n) if lv_n > 0 else 0.0
 
-	state["power_prod"] = p_prod
-	state["power_use"] = p_use
-	state["water_prod"] = w_prod
-	state["water_use"] = w_use
-	var p_ok := p_prod >= p_use * 0.90
-	var w_ok := w_prod >= w_use * 0.90
-	for b in buildings:
-		b["has_power"] = p_ok
-		b["has_water"] = w_ok
-		b["has_goods"] = state["goods_ratio"] > 0.72
-
-	var inc: int = int(r_tax * state["tax_res"] * 2.4 + c_tax * state["tax_com"] * 2.5 + i_tax * state["tax_ind"] * 2.2)
-	state["daily_income"] = inc
-	state["daily_upkeep"] = upkeep
-	state["daily_net"] = inc - upkeep
+	# Economy (per day)
+	var inc_r := int(r_base * state["tax_res"] * 14.0)
+	var inc_c := int(c_base * state["tax_com"] * 18.0)
+	var inc_i := int(i_base * state["tax_ind"] * 16.0)
+	var inc_o := int(o_base * state["tax_off"] * 22.0)
+	state["income_res"] = inc_r
+	state["income_com"] = inc_c
+	state["income_ind"] = inc_i
+	state["income_off"] = inc_o
+	state["daily_income"] = inc_r + inc_c + inc_i + inc_o
+	state["upkeep_roads"] = road_upkeep
+	state["upkeep_services"] = svc_upkeep
+	state["daily_upkeep"] = road_upkeep + svc_upkeep
+	state["daily_net"] = state["daily_income"] - state["daily_upkeep"]
 
 	var flow_sum := 0.0
 	for seg in roads.segments.values():
 		var rsp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
-		seg["congestion"] = seg["traffic"] / maxf(1.0, rsp["capacity"])
-		flow_sum += maxf(0.25, 1.0 - seg["congestion"] * 0.55)
+		seg["congestion"] = seg["traffic"] / maxf(1.0, rsp["capacity"] * maxf(0.4, seg["length"] / 120.0))
+		flow_sum += clampf(1.0 - seg["congestion"] * 0.55, 0.25, 1.0)
 	state["traffic_flow"] = flow_sum / float(roads.segments.size()) if roads.segments.size() > 0 else 1.0
 
-	var bonus: float = minf(0.18, hosps * 0.05 + parks * 0.04 + edu_boost * 0.09)
-	var pen: float = (0.0 if p_ok else 0.22) + (0.0 if w_ok else 0.22) + state["unemployment"] * 0.35
-	state["happiness"] = clampf(0.76 + bonus - pen, 0.15, 0.99)
-	state["demand_r"] = clampf(0.45 + (0.35 if jobs > workforce else -0.15) + (state["happiness"] - 0.65), 0.08, 1.0)
-	state["demand_c"] = clampf(0.42 + (float(pop) / 6000.0) * 0.25, 0.08, 1.0)
-	state["demand_i"] = clampf(0.36 + (0.38 if com_demand > ind_goods else 0.08) + state["unemployment"], 0.08, 1.0)
+	var city_happy := happy_sum / float(happy_n) if happy_n > 0 else 0.8
+	state["happiness"] = city_happy
 
-	# Track real 3D hotspot location for the active Chirper / Event alert (click to jump!)
-	var focus_pos := Vector3(TerrainField.WORLD_CENTER - 225.0, 24.0, TerrainField.WORLD_CENTER + 40.0)
-	var focus_bid := -1
-	var focus_msg := "#%s | 인구 %d명 · 실업률 %d%% · 물류 충족 %d%% [클릭하여 도심 이동]" % [
-		state["city_name"], pop, int(state["unemployment"] * 100.0), int(state["goods_ratio"] * 100.0)
-	]
+	# RCI demand
+	var free_jobs := float(jobs - workforce)
+	var dr: float = 0.55 + clampf(free_jobs / maxf(150.0, float(workforce)), -0.6, 0.6) * 0.7 + (city_happy - 0.7) * 0.8 - (state["tax_res"] - 0.09) * 5.0
+	if pop < 300:
+		dr = maxf(dr, 0.75)
+	var want_com := float(pop) * 0.16
+	var dc: float = 0.15 + clampf((want_com - float(com_jobs)) / maxf(60.0, want_com), -0.5, 1.0) * 0.75 - (state["tax_com"] - 0.09) * 5.0
+	var unemployed := float(workforce - emp)
+	var di: float = 0.18 + clampf(unemployed / maxf(120.0, float(workforce)), 0.0, 1.0) * 0.9 + clampf(-net_g / maxf(20.0, com_demand), 0.0, 1.0) * 0.35 - (state["tax_ind"] - 0.09) * 5.0
+	var educated: float = state["edu_well"] + state["edu_high"]
+	var do_: float = (0.05 + clampf(unemployed / maxf(120.0, float(workforce)), 0.0, 1.0) * 0.7) * clampf(educated * 2.2, 0.0, 1.2) - (state["tax_off"] - 0.09) * 5.0
+	if not is_zone_unlocked(ZoneGrid.Zone.OFFICE):
+		di += do_ * 0.5
+	state["demand_r"] = clampf(dr, 0.0, 1.0)
+	state["demand_c"] = clampf(dc, 0.0, 1.0)
+	state["demand_i"] = clampf(di, 0.0, 1.0)
+	state["demand_o"] = clampf(do_, 0.0, 1.0)
+
+	_grow(tick_dt)
+	if tick_dt > 0.0:
+		_update_milestones(false)
+		_city_chatter(tick_dt, p_ratio, w_ratio)
+
+# ---------------------------------------------------------------------------
+# Milestones & news
+# ---------------------------------------------------------------------------
+func _update_milestones(silent: bool) -> void:
+	var pop: int = state["population"]
+	while state["milestone"] < MILESTONES.size() - 1 and pop >= MILESTONES[state["milestone"] + 1]["pop"]:
+		state["milestone"] += 1
+		var m: Dictionary = MILESTONES[state["milestone"]]
+		if not silent:
+			state["treasury"] += m["reward"]
+			push_news("마일스톤 달성: %s! 보상 ₩%d · 새 건물이 해금되었습니다." % [m["name"], m["reward"]], state["event_pos"], -1, "milestone")
+			milestone_reached.emit(state["milestone"])
+
+func push_news(text: String, pos: Vector3, bid: int, kind: String) -> void:
+	news.push_front({"text": text, "pos": pos, "bid": bid, "kind": kind, "day": state["day"]})
+	if news.size() > 30:
+		news.pop_back()
+	state["event_text"] = text
+	state["event_pos"] = pos
+	state["event_building_id"] = bid
+	notify.emit(text, kind)
+
+func _city_chatter(dt: float, p_ratio: float, w_ratio: float) -> void:
+	if p_ratio < 0.98 or w_ratio < 0.98:
+		_shortage_t += dt
+		if _shortage_t > 6.0:
+			_shortage_t = -30.0
+			var b := _first_with_problem("power" if p_ratio < 0.98 else "water")
+			if p_ratio < 0.98:
+				push_news("[전력 부족] 발전소를 더 지어 주세요! 정전된 건물이 늘고 있습니다.", b.get("pos", state["event_pos"]), b.get("id", -1), "warn")
+			else:
+				push_news("[수도 부족] 취수장을 강가에 더 지어 주세요!", b.get("pos", state["event_pos"]), b.get("id", -1), "warn")
+	else:
+		_shortage_t = minf(0.0, _shortage_t + dt)
+	_chatter_t -= dt
+	if _chatter_t > 0.0:
+		return
+	_chatter_t = rng.randf_range(22.0, 38.0)
+	if buildings.is_empty():
+		return
+	var pool: Array = []
+	if state["traffic_flow"] < 0.72:
+		pool.append("출근길 정체가 너무 심해요... 도로를 넓혀 주세요 #교통")
+	if state["unemployment"] > 0.10:
+		pool.append("일자리를 찾고 있어요. 산업·상업 지구가 더 필요해요 #구직")
+	if state["tax_res"] > 0.12:
+		pool.append("세금이 너무 높아요! 이사를 고민 중입니다 #세금")
+	if state["demand_c"] > 0.6:
+		pool.append("동네에 가게가 없어서 장보기가 힘들어요 #상업")
+	if state["goods_ratio"] < 0.8:
+		pool.append("가게 진열대가 텅 비었어요. 공장 물건이 부족하대요 #물류")
+	if state["happiness"] > 0.82:
+		pool.append("우리 도시 정말 살기 좋아요! 공원도 많고 깨끗해요 #행복")
+	pool.append("오늘 날씨 최고! 강변 산책 중입니다 #%s" % state["city_name"])
+	pool.append("새로 지은 건물들 덕분에 스카이라인이 멋져졌어요 #도시성장")
+	var b: Dictionary = buildings[rng.randi_range(0, buildings.size() - 1)]
+	push_news("@시민%d: %s" % [rng.randi_range(100, 999), pool[rng.randi_range(0, pool.size() - 1)]], b["pos"], b["id"], "chirp")
+
+func _first_with_problem(p: String) -> Dictionary:
 	for b in buildings:
-		if b["type"] == "landmark":
-			focus_pos = b["pos"]
-			focus_bid = b["id"]
-			break
-	if not p_ok:
-		for b in buildings:
-			if b["type"] == "solar" or b["type"] == "wind" or b["type"] == "office":
-				focus_pos = b["pos"]; focus_bid = b["id"]; break
-		focus_msg = "[전력 경보] 발전 용량이 부족합니다! (클릭하여 해당 위치로 이동)"
-	elif not w_ok:
-		for b in buildings:
-			if b["type"] == "water" or b["type"] == "res_high":
-				focus_pos = b["pos"]; focus_bid = b["id"]; break
-		focus_msg = "[수도 경보] 취수 용량이 부족합니다! (클릭하여 해당 위치로 이동)"
-	elif state["goods_ratio"] < 0.80:
-		for b in buildings:
-			if b["type"] == "com_high" or b["type"] == "ind":
-				focus_pos = b["pos"]; focus_bid = b["id"]; break
-		focus_msg = "[물류 소식] 상업지구 상품 수요 급증! (클릭하여 해당 위치로 이동)"
-	elif state["traffic_flow"] < 0.78:
-		var max_c := -1.0
-		for seg in roads.segments.values():
-			if seg["congestion"] > max_c:
-				max_c = seg["congestion"]
-				focus_pos = roads.sample_pos(seg, 0.5)
-				focus_bid = -1
-		focus_msg = "[교통 혼잡] 간선도로 정체 발생! (클릭하여 혼잡 구간으로 이동)"
+		if (b["problems"] as Array).has(p):
+			return b
+	return {}
 
-	state["event_pos"] = focus_pos
-	state["event_building_id"] = focus_bid
-	state["event_text"] = focus_msg
+# ---------------------------------------------------------------------------
+# Traffic agents
+# ---------------------------------------------------------------------------
+func target_vehicle_count() -> int:
+	return clampi(12 + int(state["population"] / 55), 12, 240)
 
-func _spawn_initial_vehicles(count: int) -> void:
+func _spawn_vehicle() -> bool:
 	var nids := roads.nodes.keys()
 	if nids.size() < 2:
-		return
-	for _i in range(count):
-		var a: int = nids[rng.randi_range(0, nids.size() - 1)]
-		var b: int = nids[rng.randi_range(0, nids.size() - 1)]
-		if a == b:
-			continue
-		var route := roads.find_route(a, b)
-		if not route["found"] or route["segments"].is_empty():
-			continue
-		var v := {
-			"id": _next_v_id,
-			"is_truck": rng.randf() < 0.26,
-			"color_idx": rng.randi_range(0, 7),
-			"nodes": route["nodes"],
-			"segs": route["segments"],
-			"idx": 0,
-			"seg_id": route["segments"][0],
-			"forward": roads.segments[route["segments"][0]]["start_id"] == route["nodes"][0],
-			"t": rng.randf(),
-			"pos": Vector3.ZERO,
-			"dir": Vector3.FORWARD
-		}
-		var pose := roads.sample_lane_pose(roads.segments[v["seg_id"]], v["t"], v["forward"])
-		v["pos"] = pose["pos"]
-		v["dir"] = pose["dir"]
-		_next_v_id += 1
-		vehicles.append(v)
+		return false
+	var a: int = nids[rng.randi_range(0, nids.size() - 1)]
+	var b: int = nids[rng.randi_range(0, nids.size() - 1)]
+	if a == b:
+		return false
+	var route := roads.find_route(a, b)
+	if not route["found"] or route["segments"].is_empty():
+		return false
+	var v := {
+		"id": _next_v_id,
+		"is_truck": rng.randf() < 0.22,
+		"color_idx": rng.randi_range(0, 8),
+		"nodes": route["nodes"],
+		"segs": route["segments"],
+		"idx": 0,
+		"seg_id": route["segments"][0],
+		"forward": roads.segments[route["segments"][0]]["start_id"] == route["nodes"][0],
+		"t": rng.randf(),
+		"pos": Vector3.ZERO,
+		"dir": Vector3.FORWARD
+	}
+	var pose := roads.sample_lane_pose(roads.segments[v["seg_id"]], v["t"], v["forward"])
+	v["pos"] = pose["pos"]
+	v["dir"] = pose["dir"]
+	_next_v_id += 1
+	vehicles.append(v)
+	return true
+
+func _spawn_initial_vehicles(count: int) -> void:
+	for _i in range(count * 2):
+		if vehicles.size() >= count:
+			break
+		_spawn_vehicle()
+
+func _fix_vehicles() -> void:
+	for i in range(vehicles.size() - 1, -1, -1):
+		var v: Dictionary = vehicles[i]
+		var ok := true
+		for sid in v["segs"]:
+			if not roads.segments.has(sid):
+				ok = false
+				break
+		if not ok:
+			vehicles.remove_at(i)
 
 func _update_vehicles(dt: float) -> void:
 	for seg in roads.segments.values():
 		seg["traffic"] = 0.0
+	var target := target_vehicle_count()
+	if vehicles.size() < target and rng.randf() < 0.3:
+		_spawn_vehicle()
+	elif vehicles.size() > target + 4:
+		vehicles.pop_back()
 	var nids := roads.nodes.keys()
 	for v in vehicles:
 		if not roads.segments.has(v["seg_id"]):
@@ -499,21 +1324,15 @@ func _update_vehicles(dt: float) -> void:
 					v["forward"] = seg["start_id"] == v["nodes"][0]
 				else:
 					v["idx"] = 0
+					v["segs"] = [v["seg_id"]]
+					v["nodes"] = [seg["end_id"] if v["forward"] else seg["start_id"], seg["start_id"] if v["forward"] else seg["end_id"]]
 					v["forward"] = not v["forward"]
 			else:
 				v["seg_id"] = v["segs"][v["idx"]]
+				if not roads.segments.has(v["seg_id"]):
+					continue
 				seg = roads.segments[v["seg_id"]]
 				v["forward"] = seg["start_id"] == v["nodes"][v["idx"]]
 		var pose := roads.sample_lane_pose(seg, v["t"], v["forward"])
 		v["pos"] = pose["pos"]
 		v["dir"] = pose["dir"]
-
-func _is_near_building(pos: Vector3, min_d: float) -> bool:
-	var msq: float = min_d * min_d
-	for b in buildings:
-		var bp: Vector3 = b["pos"]
-		var dx: float = bp.x - pos.x
-		var dz: float = bp.z - pos.z
-		if dx * dx + dz * dz < msq:
-			return true
-	return false

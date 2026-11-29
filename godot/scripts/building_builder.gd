@@ -1,0 +1,1004 @@
+class_name BuildingBuilder
+extends RefCounted
+
+# Procedural architecture kit: builds every building/lot/prop out of primitives and then merges them into a
+# single multi-surface ArrayMesh per building (one draw call per material instead of dozens of nodes).
+
+var mat_road_2: ShaderMaterial
+var mat_road_4: ShaderMaterial
+var mat_road_6: ShaderMaterial
+var mat_junction: ShaderMaterial
+var mat_glass_blue: ShaderMaterial
+var mat_glass_gold: ShaderMaterial
+var mat_glass_emerald: ShaderMaterial
+var mat_glass_dark: ShaderMaterial
+var mat_stone_white: ShaderMaterial
+var mat_terracotta: ShaderMaterial
+var mat_brick_red: ShaderMaterial
+var mat_house_wall: ShaderMaterial
+var mat_shop_wall: ShaderMaterial
+var facade_mats: Array[ShaderMaterial] = []
+
+var mat_sidewalk: StandardMaterial3D
+var mat_sidewalk_paver: Dictionary = {}
+var mat_bridge_steel: StandardMaterial3D
+var mat_concrete: StandardMaterial3D
+var mat_granite_dark: StandardMaterial3D
+var mat_aluminum: StandardMaterial3D
+var mat_roof_dark: StandardMaterial3D
+var mat_solar: StandardMaterial3D
+var mat_park_turf: StandardMaterial3D
+var mat_lawn: StandardMaterial3D
+var mat_paving: StandardMaterial3D
+var mat_asphalt_lot: StandardMaterial3D
+var mat_dirt: StandardMaterial3D
+var mat_hedge: StandardMaterial3D
+var mat_pool: StandardMaterial3D
+var mat_water_blue: StandardMaterial3D
+var mat_red_accent: StandardMaterial3D
+var mat_blue_accent: StandardMaterial3D
+var mat_white_mark: StandardMaterial3D
+var mat_wood_bench: StandardMaterial3D
+var mat_wood_clad: StandardMaterial3D
+var mat_industrial: StandardMaterial3D
+var mat_trunk: StandardMaterial3D
+var mat_scaffold: StandardMaterial3D
+var mat_crane: StandardMaterial3D
+var mat_car_glass: StandardMaterial3D
+var mat_signal_green: StandardMaterial3D
+var mat_signal_amber: StandardMaterial3D
+var mat_signal_red: StandardMaterial3D
+var mat_lamp_glow: StandardMaterial3D
+var mat_beacon_red: StandardMaterial3D
+var mat_preview: StandardMaterial3D
+var mat_awnings: Array[StandardMaterial3D] = []
+var mat_roofs: Array[StandardMaterial3D] = []
+var mat_containers: Array[StandardMaterial3D] = []
+var mat_cars: Array[StandardMaterial3D] = []
+
+var mat_street_tree_fol: ShaderMaterial
+var smoke_enabled: bool = true
+var particles_enabled: bool = true
+
+var mat_pine: ShaderMaterial
+var mat_oak: ShaderMaterial
+
+const HOUSE_TINTS := [
+	Color(1.0, 0.97, 0.88), Color(1.0, 1.0, 1.0), Color(1.0, 0.92, 0.74), Color(0.86, 0.92, 1.0),
+	Color(0.88, 0.97, 0.86), Color(1.0, 0.86, 0.78), Color(0.84, 0.84, 0.86), Color(0.96, 0.88, 0.96)
+]
+const TOWER_TINTS := [
+	Color(1.0, 1.0, 1.0), Color(0.94, 0.96, 1.0), Color(1.0, 0.96, 0.90), Color(0.90, 0.92, 0.94), Color(1.04, 1.0, 0.94)
+]
+
+func _init() -> void:
+	_init_materials()
+
+func set_night_factor(night_val: float) -> void:
+	for m in facade_mats:
+		m.set_shader_parameter("night_factor", night_val)
+	mat_lamp_glow.emission_energy_multiplier = lerpf(0.5, 4.5, night_val)
+
+# ---------------------------------------------------------------------------
+# Building entry point
+# ---------------------------------------------------------------------------
+func build_building(b: Dictionary) -> Node3D:
+	var root := Node3D.new()
+	root.name = "B_%d" % b["id"]
+	root.position = b["pos"]
+	root.rotation.y = b["yaw"]
+	var w: float = b["w"]
+	var d: float = b["d"]
+	var h: float = b["h"]
+	var btype: String = b["type"]
+	var style: int = b["style"]
+	var lvl: int = b["level"]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(b["id"]) * 7919 + style * 31 + lvl
+
+	smoke_enabled = particles_enabled and b["status"] == "active"
+	if b["status"] == "building":
+		_build_construction(root, w, d, h, rng)
+	else:
+		_build_lot(root, btype, w, d, rng)
+		match btype:
+			"park": _build_park_detail(root, w, d)
+			"wind": _build_wind_turbine_detail(root)
+			"solar": _build_solar_farm_detail(root, w, d)
+			"water": _build_water_station_detail(root, w, d)
+			"hospital": _build_hospital_detail(root, w, d, h)
+			"fire": _build_fire_station_detail(root, w, d, h)
+			"police": _build_police_hq_detail(root, w, d, h)
+			"university", "school": _build_campus_detail(root, w, d, h, btype == "university")
+			"ind":
+				_build_factory_detail(root, w * 0.92, d * 0.86, h, style)
+				_build_ind_yard(root, w, d, rng)
+			"res_low": _build_house(root, w, d, h, style, lvl, rng)
+			"com_low": _build_shop(root, w, d, h, style, rng)
+			"res_high": _build_apartment(root, w, d, h, pick_facade_mat(b), style, rng)
+			"com_high", "office", "landmark":
+				var fw := minf(w, d)
+				_build_skyscraper_detail(root, fw * 0.92, fw * 0.92, h, pick_facade_mat(b), btype, lvl, style)
+				if btype != "landmark":
+					_build_plaza_props(root, w, d, rng)
+	batch(root)
+	var mi: MeshInstance3D = (root.get_meta("merged") if root.has_meta("merged") else null)
+	if mi != null:
+		var tints: Array = HOUSE_TINTS if btype == "res_low" or btype == "com_low" else TOWER_TINTS
+		var tint: Color = tints[rng.randi_range(0, tints.size() - 1)]
+		var abandoned: bool = b["status"] == "abandoned"
+		if abandoned:
+			tint = tint * Color(0.78, 0.74, 0.70)
+		var shop: bool = btype == "com_low" or btype == "com_high"
+		var code := (128 if shop else 0) + (64 if abandoned else 0) + (int(b["id"]) * 37) % 64
+		var attr := Color(clampf(tint.r, 0.0, 1.0), clampf(tint.g, 0.0, 1.0), clampf(tint.b, 0.0, 1.0), 1.0 - float(code) / 255.0)
+		mi.mesh = _bake_facade_attr(mi.mesh, attr)
+	return root
+
+# Rewrites facade surfaces with a constant vertex color carrying per-building tint & flags
+func _bake_facade_attr(src: ArrayMesh, attr: Color) -> ArrayMesh:
+	var out := ArrayMesh.new()
+	for i in range(src.get_surface_count()):
+		var mat := src.surface_get_material(i)
+		var arrays := src.surface_get_arrays(i)
+		if mat is ShaderMaterial and facade_mats.has(mat):
+			var n: int = (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+			var cols := PackedColorArray()
+			cols.resize(n)
+			cols.fill(attr)
+			arrays[Mesh.ARRAY_COLOR] = cols
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		out.surface_set_material(out.get_surface_count() - 1, mat)
+	return out
+
+func pick_facade_mat(b: Dictionary) -> Material:
+	var st: int = b["style"]
+	match b["type"]:
+		"office", "landmark":
+			return [mat_glass_blue, mat_glass_gold, mat_glass_emerald, mat_glass_dark][st % 4]
+		"com_high":
+			return [mat_glass_gold, mat_glass_blue, mat_glass_dark][st % 3]
+		"res_high":
+			return [mat_stone_white, mat_terracotta, mat_brick_red, mat_stone_white][st % 4]
+		"res_low":
+			return mat_house_wall
+		"com_low":
+			return mat_shop_wall
+		"ind":
+			return mat_industrial
+		_:
+			return mat_stone_white
+
+# ---------------------------------------------------------------------------
+# Lots & ground
+# ---------------------------------------------------------------------------
+func _build_lot(root: Node3D, btype: String, w: float, d: float, rng: RandomNumberGenerator) -> void:
+	# Foundation plinth hides terrain slope under the lot
+	spawn_box(root, Vector3(0, -1.35, 0), Vector3(w + 0.9, 3.2, d + 0.9), 0.0, mat_concrete)
+	var surf: Material = mat_paving
+	match btype:
+		"res_low", "park", "school", "university": surf = mat_lawn
+		"ind", "solar", "water": surf = mat_asphalt_lot
+		"wind": surf = mat_lawn
+		"res_high", "office", "com_high", "landmark", "hospital", "police", "fire", "com_low": surf = mat_paving
+	spawn_box(root, Vector3(0, 0.26, 0), Vector3(w + 0.7, 0.12, d + 0.7), 0.0, surf)
+
+func _build_construction(root: Node3D, w: float, d: float, h: float, rng: RandomNumberGenerator) -> void:
+	spawn_box(root, Vector3(0, -1.35, 0), Vector3(w + 0.9, 3.2, d + 0.9), 0.0, mat_concrete)
+	spawn_box(root, Vector3(0, 0.27, 0), Vector3(w + 0.6, 0.14, d + 0.6), 0.0, mat_dirt)
+	# Perimeter fence
+	for s in [-1.0, 1.0]:
+		spawn_box(root, Vector3(0, 1.0, s * (d * 0.5 + 0.1)), Vector3(w + 0.4, 1.6, 0.12), 0.0, mat_scaffold)
+		spawn_box(root, Vector3(s * (w * 0.5 + 0.1), 1.0, 0), Vector3(0.12, 1.6, d + 0.4), 0.0, mat_scaffold)
+	var fh := clampf(h * 0.45, 4.0, 40.0)
+	var cw := w * 0.66
+	var cd := d * 0.62
+	spawn_box(root, Vector3(0, 0.6, -d * 0.04), Vector3(cw + 1.0, 0.7, cd + 1.0), 0.0, mat_concrete)
+	# Concrete core + column grid + floor slabs
+	spawn_box(root, Vector3(0, fh * 0.5, -d * 0.04), Vector3(cw * 0.28, fh, cd * 0.30), 0.0, mat_concrete)
+	for cx in [-0.5, 0.0, 0.5]:
+		for cz in [-0.5, 0.5]:
+			spawn_box(root, Vector3(cw * float(cx), fh * 0.5, -d * 0.04 + cd * float(cz)), Vector3(0.6, fh, 0.6), 0.0, mat_concrete)
+	var y := 3.4
+	while y < fh:
+		spawn_box(root, Vector3(0, y, -d * 0.04), Vector3(cw, 0.35, cd), 0.0, mat_concrete)
+		y += 3.4
+	# Scaffold skin on two faces
+	spawn_box(root, Vector3(0, fh * 0.5, -d * 0.04 + cd * 0.5 + 0.6), Vector3(cw + 0.8, fh, 0.15), 0.0, mat_aluminum)
+	# Tower crane
+	var ch := fh + 14.0
+	var mx := w * 0.42
+	var mz := -d * 0.40
+	spawn_box(root, Vector3(mx, ch * 0.5, mz), Vector3(1.1, ch, 1.1), 0.0, mat_crane)
+	var jib_yaw := rng.randf_range(0.0, TAU)
+	var jdir := Vector3(sin(jib_yaw), 0, cos(jib_yaw))
+	var jl := maxf(w, d) * 1.05
+	spawn_beam(root, Vector3(mx, ch, mz) - jdir * 5.0, Vector3(mx, ch, mz) + jdir * jl, 0.75, mat_crane)
+	spawn_box(root, Vector3(mx, ch + 1.6, mz), Vector3(1.4, 2.4, 1.4), 0.0, mat_crane)
+	var cwp := Vector3(mx, ch - 0.6, mz) - jdir * 4.6
+	spawn_box(root, cwp, Vector3(1.6, 1.4, 1.6), 0.0, mat_concrete)
+	var hook := Vector3(mx, ch, mz) + jdir * jl * 0.6
+	spawn_beam(root, hook, hook - Vector3(0, ch * 0.55, 0), 0.06, mat_granite_dark)
+	# Material pallets
+	spawn_box(root, Vector3(-w * 0.32, 0.8, d * 0.34), Vector3(3.0, 1.0, 2.0), 0.4, mat_wood_bench)
+	spawn_box(root, Vector3(-w * 0.18, 0.9, d * 0.36), Vector3(2.2, 1.2, 1.6), -0.2, mat_aluminum)
+
+# ---------------------------------------------------------------------------
+# Residential low density — detached houses with yards
+# ---------------------------------------------------------------------------
+func _gable(root: Node3D, center: Vector3, along_x: float, across: float, rise: float, mat: Material, ridge_along_x: bool) -> void:
+	var pr := PrismMesh.new()
+	pr.size = Vector3(across, rise, along_x)
+	var n := add_mesh_node(root, "Gable", pr, mat)
+	n.position = center
+	if ridge_along_x:
+		n.rotation.y = PI * 0.5
+
+func _build_house(root: Node3D, w: float, d: float, h: float, style: int, lvl: int, rng: RandomNumberGenerator) -> void:
+	var wall_mat: Material = mat_house_wall
+	var roof_mat: Material = mat_roofs[rng.randi_range(0, mat_roofs.size() - 1)]
+	var stories := 1 if h < 8.0 else 2
+	var wall_h := 3.3 * float(stories) + 0.4
+	var bw := w * rng.randf_range(0.50, 0.60)
+	var bd := d * rng.randf_range(0.40, 0.48)
+	var bx := -w * 0.08 if style % 2 == 0 else w * 0.08
+	var bz := -d * 0.08
+	var rise := 2.6 + bd * 0.12
+	var variant := style % 4
+	var garage_side := 1.0 if bx < 0.0 else -1.0
+
+	if variant == 3:
+		# Modern two-volume villa with flat roofs and timber cladding
+		spawn_box(root, Vector3(bx, 0.3 + 1.8, bz), Vector3(bw, 3.6, bd), 0.0, wall_mat)
+		spawn_box(root, Vector3(bx + bw * 0.12, 0.3 + 3.6 + 1.6, bz - bd * 0.08), Vector3(bw * 0.82, 3.2, bd * 1.05), 0.0, wall_mat)
+		spawn_box(root, Vector3(bx + bw * 0.12, 0.3 + 6.9, bz - bd * 0.08), Vector3(bw * 0.86, 0.35, bd * 1.10), 0.0, mat_roof_dark)
+		spawn_box(root, Vector3(bx, 0.3 + 3.75, bz), Vector3(bw + 0.3, 0.3, bd + 0.3), 0.0, mat_roof_dark)
+		spawn_box(root, Vector3(bx - bw * 0.30, 0.3 + 3.6 + 1.6, bz + bd * 0.46), Vector3(bw * 0.3, 3.0, 0.25), 0.0, mat_wood_clad)
+	else:
+		spawn_box(root, Vector3(bx, 0.3 + wall_h * 0.5, bz), Vector3(bw, wall_h, bd), 0.0, wall_mat)
+		_gable(root, Vector3(bx, 0.3 + wall_h + rise * 0.5, bz), bw + 0.9, bd + 1.0, rise, roof_mat, true)
+		if variant == 1:
+			# Cross-gable front wing toward the street
+			var ww := bw * 0.42
+			var wd := bd * 0.55
+			var wx := bx + bw * 0.22 * (-garage_side)
+			spawn_box(root, Vector3(wx, 0.3 + wall_h * 0.5, bz + bd * 0.5 + wd * 0.4), Vector3(ww, wall_h, wd), 0.0, wall_mat)
+			_gable(root, Vector3(wx, 0.3 + wall_h + rise * 0.45, bz + bd * 0.5 + wd * 0.42), wd + 0.8, ww + 0.8, rise * 0.9, roof_mat, false)
+		elif variant == 2:
+			# L-shaped rear wing
+			var ww := bw * 0.40
+			var wd := bd * 0.75
+			var wx := bx - bw * 0.30 * garage_side
+			spawn_box(root, Vector3(wx, 0.3 + wall_h * 0.42, bz - bd * 0.5 - wd * 0.35), Vector3(ww, wall_h * 0.84, wd), 0.0, wall_mat)
+			_gable(root, Vector3(wx, 0.3 + wall_h * 0.84 + rise * 0.4, bz - bd * 0.5 - wd * 0.35), wd + 0.6, ww + 0.8, rise * 0.8, roof_mat, false)
+		# Chimney
+		spawn_box(root, Vector3(bx + bw * 0.28 * garage_side, 0.3 + wall_h + rise * 0.7, bz - bd * 0.18), Vector3(0.8, rise * 1.1, 0.8), 0.0, mat_brick_red)
+
+	# Porch canopy + steps
+	spawn_box(root, Vector3(bx, 2.9, bz + bd * 0.5 + 0.8), Vector3(2.6, 0.18, 1.6), 0.0, mat_wood_bench)
+	spawn_box(root, Vector3(bx, 0.42, bz + bd * 0.5 + 0.6), Vector3(2.0, 0.25, 1.2), 0.0, mat_concrete)
+
+	# Garage + driveway
+	var gx := bx + garage_side * (bw * 0.5 + 2.0)
+	if absf(gx) + 2.0 < w * 0.5:
+		spawn_box(root, Vector3(gx, 0.3 + 1.5, bz + bd * 0.12), Vector3(3.8, 3.0, bd * 0.62), 0.0, wall_mat)
+		spawn_box(root, Vector3(gx, 0.3 + 3.1, bz + bd * 0.12), Vector3(4.1, 0.25, bd * 0.66), 0.0, mat_roof_dark)
+		spawn_box(root, Vector3(gx, 1.4, bz + bd * 0.12 + bd * 0.31 + 0.02), Vector3(2.9, 2.2, 0.08), 0.0, mat_white_mark)
+		var drive_len := d * 0.5 - (bz + bd * 0.12 + bd * 0.31)
+		spawn_box(root, Vector3(gx, 0.34, d * 0.5 - drive_len * 0.5), Vector3(3.2, 0.06, drive_len), 0.0, mat_paving)
+		if rng.randf() < 0.55:
+			_parked_car(root, Vector3(gx, 0.36, d * 0.5 - drive_len * 0.45), 0.0, rng)
+	# Front path
+	spawn_box(root, Vector3(bx, 0.34, (bz + bd * 0.5 + d * 0.5) * 0.5 + 0.6), Vector3(1.3, 0.05, d * 0.5 - (bz + bd * 0.5) - 1.2), 0.0, mat_paving)
+
+	# Hedges on sides and back
+	spawn_box(root, Vector3(-w * 0.5 + 0.35, 0.85, -d * 0.05), Vector3(0.7, 1.1, d * 0.88), 0.0, mat_hedge)
+	spawn_box(root, Vector3(w * 0.5 - 0.35, 0.85, -d * 0.05), Vector3(0.7, 1.1, d * 0.88), 0.0, mat_hedge)
+	spawn_box(root, Vector3(0, 0.85, -d * 0.5 + 0.35), Vector3(w - 1.0, 1.1, 0.7), 0.0, mat_hedge)
+	# Back-yard trees
+	_yard_tree(root, Vector3(-w * 0.32 * garage_side, 0.3, -d * 0.36), rng.randf_range(0.75, 1.05), rng)
+	if rng.randf() < 0.6:
+		_yard_tree(root, Vector3(w * 0.30 * garage_side, 0.3, -d * 0.40), rng.randf_range(0.6, 0.95), rng)
+	if lvl >= 3 and rng.randf() < 0.55:
+		spawn_box(root, Vector3(w * 0.18 * garage_side, 0.36, -d * 0.36), Vector3(3.6, 0.14, 2.2), 0.0, mat_pool)
+		spawn_box(root, Vector3(w * 0.18 * garage_side, 0.33, -d * 0.36), Vector3(4.4, 0.10, 3.0), 0.0, mat_paving)
+
+func _yard_tree(root: Node3D, base: Vector3, sc: float, rng: RandomNumberGenerator) -> void:
+	var tr := add_mesh_node(root, "YardTrunk", make_cyl(0.14 * sc, 0.22 * sc, 2.6 * sc), mat_trunk)
+	tr.position = base + Vector3(0, 1.3 * sc, 0)
+	var sp := SphereMesh.new(); sp.radius = 2.1 * sc; sp.height = 3.6 * sc; sp.radial_segments = 10; sp.rings = 6
+	var cn := add_mesh_node(root, "YardCanopy", sp, mat_street_tree_fol)
+	cn.position = base + Vector3(rng.randf_range(-0.3, 0.3), 3.6 * sc, rng.randf_range(-0.3, 0.3))
+	if rng.randf() < 0.5:
+		var sp2 := SphereMesh.new(); sp2.radius = 1.4 * sc; sp2.height = 2.4 * sc; sp2.radial_segments = 8; sp2.rings = 5
+		var cn2 := add_mesh_node(root, "YardCanopy2", sp2, mat_street_tree_fol)
+		cn2.position = base + Vector3(0.9 * sc, 3.0 * sc, 0.5 * sc)
+
+func _parked_car(root: Node3D, pos: Vector3, yaw: float, rng: RandomNumberGenerator) -> void:
+	var cm: Material = mat_cars[rng.randi_range(0, mat_cars.size() - 1)]
+	var fwd := Vector3(sin(yaw), 0, cos(yaw))
+	spawn_box(root, pos + Vector3(0, 0.62, 0), Vector3(1.8, 0.75, 4.2), yaw, cm)
+	spawn_box(root, pos + Vector3(0, 1.22, 0) - fwd * 0.2, Vector3(1.55, 0.55, 2.2), yaw, mat_car_glass)
+
+# ---------------------------------------------------------------------------
+# Commercial low density — main-street shops
+# ---------------------------------------------------------------------------
+func _build_shop(root: Node3D, w: float, d: float, h: float, style: int, rng: RandomNumberGenerator) -> void:
+	var bw := w * 0.86
+	var bd := d * 0.62
+	var bz := d * 0.5 - bd * 0.5 - 1.2
+	spawn_box(root, Vector3(0, 0.3 + h * 0.5, bz), Vector3(bw, h, bd), 0.0, mat_shop_wall)
+	spawn_box(root, Vector3(0, 0.3 + h + 0.4, bz), Vector3(bw + 0.4, 0.8, bd + 0.4), 0.0, mat_concrete)
+	var aw_mat: StandardMaterial3D = mat_awnings[style % mat_awnings.size()]
+	var segs := 2 if bw > 18.0 else 1
+	for i in range(segs):
+		var ax := 0.0 if segs == 1 else (float(i) - 0.5) * bw * 0.5
+		var aw := spawn_box(root, Vector3(ax, 3.4, bz + bd * 0.5 + 0.9), Vector3(bw / float(segs) * 0.86, 0.18, 1.9), 0.0, aw_mat)
+		aw.rotation.x = 0.30
+	# Rooftop sign & AC
+	if style % 3 == 0:
+		spawn_box(root, Vector3(0, 0.3 + h + 1.8, bz + bd * 0.42), Vector3(bw * 0.5, 1.8, 0.25), 0.0, aw_mat)
+	_roof_clutter(root, Vector3(0, 0.3 + h + 0.8, bz), bw * 0.8, bd * 0.8, rng, false)
+	# Rear parking with a couple of cars
+	var pz := -d * 0.5 + (d - bd - 1.2) * 0.5
+	spawn_box(root, Vector3(0, 0.34, pz), Vector3(w * 0.9, 0.05, d - bd - 2.0), 0.0, mat_asphalt_lot)
+	for i in range(3):
+		var px := (float(i) - 1.0) * 3.2
+		spawn_box(root, Vector3(px + 1.6, 0.38, pz), Vector3(0.12, 0.03, 4.6), 0.0, mat_white_mark)
+		if rng.randf() < 0.6:
+			_parked_car(root, Vector3(px, 0.36, pz), 0.0, rng)
+	# Planters at the shop front
+	for sx in [-0.42, 0.42]:
+		spawn_box(root, Vector3(bw * float(sx), 0.6, d * 0.5 - 0.6), Vector3(1.2, 0.6, 1.2), 0.0, mat_granite_dark)
+		spawn_box(root, Vector3(bw * float(sx), 1.1, d * 0.5 - 0.6), Vector3(1.0, 0.5, 1.0), 0.0, mat_hedge)
+
+# ---------------------------------------------------------------------------
+# Residential high density
+# ---------------------------------------------------------------------------
+func _build_apartment(root: Node3D, w: float, d: float, h: float, fmat: Material, style: int, rng: RandomNumberGenerator) -> void:
+	var tw := w * 0.80
+	var td := minf(d * 0.70, w * 1.1)
+	var tz := d * 0.5 - td * 0.5 - 2.5
+	var pod_h := 4.6
+	spawn_box(root, Vector3(0, pod_h * 0.5, tz), Vector3(tw + 0.6, pod_h, td + 0.6), 0.0, mat_granite_dark)
+	spawn_box(root, Vector3(0, pod_h + 0.3, tz), Vector3(tw + 1.0, 0.6, td + 1.0), 0.0, mat_concrete)
+	var body_h := h - pod_h
+	if style % 3 == 2 and tw > 16.0:
+		# Twin slab towers joined by a podium
+		var sw := tw * 0.44
+		spawn_box(root, Vector3(-tw * 0.28, pod_h + body_h * 0.5, tz), Vector3(sw, body_h, td * 0.9), 0.0, fmat)
+		spawn_box(root, Vector3(tw * 0.28, pod_h + body_h * 0.42, tz), Vector3(sw, body_h * 0.84, td * 0.9), 0.0, fmat)
+		spawn_box(root, Vector3(-tw * 0.28, h + 0.4, tz), Vector3(sw + 0.4, 0.8, td * 0.9 + 0.4), 0.0, mat_concrete)
+		spawn_box(root, Vector3(tw * 0.28, pod_h + body_h * 0.84 + 0.4, tz), Vector3(sw + 0.4, 0.8, td * 0.9 + 0.4), 0.0, mat_concrete)
+	else:
+		spawn_box(root, Vector3(0, pod_h + body_h * 0.5, tz), Vector3(tw * 0.92, body_h, td * 0.92), 0.0, fmat)
+		# Balcony bands
+		var y_cur := pod_h + 3.2
+		var flip := style % 2
+		while y_cur < h - 2.0:
+			var off_x := tw * 0.12 if flip % 2 == 0 else -tw * 0.12
+			spawn_box(root, Vector3(off_x, y_cur, tz + td * 0.46 + 0.55), Vector3(tw * 0.56, 0.32, 1.25), 0.0, mat_concrete)
+			spawn_box(root, Vector3(off_x, y_cur + 0.55, tz + td * 0.46 + 1.12), Vector3(tw * 0.56, 0.8, 0.08), 0.0, mat_car_glass)
+			y_cur += 3.3
+			flip += 1
+		spawn_box(root, Vector3(0, h + 0.45, tz), Vector3(tw * 0.96, 0.9, td * 0.96), 0.0, mat_concrete)
+		spawn_box(root, Vector3(-tw * 0.18, h + 1.9, tz - td * 0.12), Vector3(tw * 0.30, 2.8, td * 0.30), 0.0, mat_roof_dark)
+		var tank := add_mesh_node(root, "RoofTank", make_cyl(1.1, 1.1, 2.4), mat_aluminum)
+		tank.position = Vector3(tw * 0.22, h + 2.1, tz + td * 0.14)
+		_roof_clutter(root, Vector3(0, h + 0.9, tz), tw * 0.85, td * 0.85, rng, true)
+	# Entrance canopy
+	spawn_box(root, Vector3(0, 3.6, tz + td * 0.5 + 1.4), Vector3(tw * 0.34, 0.25, 2.8), 0.0, mat_aluminum)
+	_build_plaza_props(root, w, d, rng)
+
+# Rooftop mechanical equipment: AC condensers, vents, solar arrays, dishes, access hatches
+func _roof_clutter(root: Node3D, c: Vector3, w: float, d: float, rng: RandomNumberGenerator, tall: bool) -> void:
+	var n := rng.randi_range(2, 5)
+	for _i in range(n):
+		var p := c + Vector3(rng.randf_range(-0.4, 0.4) * w, 0.0, rng.randf_range(-0.4, 0.4) * d)
+		var k := rng.randi_range(0, 3)
+		match k:
+			0, 1:
+				spawn_box(root, p + Vector3(0, 0.5, 0), Vector3(1.5, 1.0, 1.1), 0.0, mat_aluminum)
+				var fan := add_mesh_node(root, "Fan", make_cyl(0.42, 0.42, 0.06), mat_granite_dark)
+				fan.position = p + Vector3(0, 1.03, 0)
+			2:
+				for v in range(rng.randi_range(2, 4)):
+					var vent := add_mesh_node(root, "Vent", make_cyl(0.14, 0.14, 0.9), mat_aluminum)
+					vent.position = p + Vector3(float(v) * 0.5, 0.45, 0)
+			3:
+				spawn_box(root, p + Vector3(0, 0.15, 0), Vector3(1.2, 0.3, 1.2), 0.0, mat_roof_dark)
+	if rng.randf() < 0.45 and w > 8.0:
+		# solar array
+		var rows := 2 if d > 10.0 else 1
+		for r in range(rows):
+			var sp := spawn_box(root, c + Vector3(-w * 0.15, 0.55, -d * 0.25 + float(r) * 2.4), Vector3(w * 0.45, 0.08, 1.7), 0.0, mat_solar)
+			sp.rotation.x = -0.4
+	if tall and rng.randf() < 0.5:
+		var dish := add_mesh_node(root, "Dish", make_cyl(0.7, 0.15, 0.25), mat_white_mark)
+		dish.position = c + Vector3(w * 0.3, 1.0, d * 0.3)
+		dish.rotation.x = 0.8
+	if rng.randf() < 0.6:
+		var ant := add_mesh_node(root, "Antenna", make_cyl(0.03, 0.05, 3.0), mat_aluminum)
+		ant.position = c + Vector3(-w * 0.35, 1.5, d * 0.35)
+
+func _build_plaza_props(root: Node3D, w: float, d: float, rng: RandomNumberGenerator) -> void:
+	# Corner planters with trees at the street edge
+	for sx in [-0.42, 0.42]:
+		var p := Vector3(w * float(sx), 0.3, d * 0.5 - 1.6)
+		spawn_box(root, p + Vector3(0, 0.35, 0), Vector3(2.2, 0.7, 2.2), 0.0, mat_granite_dark)
+		_yard_tree(root, p + Vector3(0, 0.5, 0), rng.randf_range(0.7, 0.95), rng)
+	# Benches
+	spawn_box(root, Vector3(-w * 0.18, 0.75, d * 0.5 - 1.2), Vector3(2.0, 0.4, 0.6), 0.0, mat_wood_bench)
+	spawn_box(root, Vector3(w * 0.18, 0.75, d * 0.5 - 1.2), Vector3(2.0, 0.4, 0.6), 0.0, mat_wood_bench)
+
+# ---------------------------------------------------------------------------
+# Industrial yard
+# ---------------------------------------------------------------------------
+func _build_ind_yard(root: Node3D, w: float, d: float, rng: RandomNumberGenerator) -> void:
+	var n := rng.randi_range(3, 7)
+	for i in range(n):
+		var cm: Material = mat_containers[rng.randi_range(0, mat_containers.size() - 1)]
+		var px := -w * 0.40 + float(i % 4) * 3.0
+		var pz := d * 0.36
+		var stack := 1 + int(rng.randf() < 0.4)
+		for s in range(stack):
+			var c2: Material = mat_containers[rng.randi_range(0, mat_containers.size() - 1)] if s > 0 else cm
+			spawn_box(root, Vector3(px, 0.3 + 1.3 + float(s) * 2.6, pz + (float(i / 4) * 6.4)), Vector3(2.44, 2.59, 6.0), 0.0, c2)
+	# Loading dock truck
+	spawn_box(root, Vector3(w * 0.10, 0.3 + 1.9, d * 0.40), Vector3(2.5, 2.8, 7.0), 0.0, mat_white_mark)
+	spawn_box(root, Vector3(w * 0.10, 0.3 + 1.3, d * 0.40 + 4.4), Vector3(2.4, 2.0, 1.8), 0.0, mat_red_accent)
+	# Fence
+	spawn_box(root, Vector3(-w * 0.5 + 0.1, 1.2, 0), Vector3(0.1, 2.0, d), 0.0, mat_aluminum)
+	spawn_box(root, Vector3(w * 0.5 - 0.1, 1.2, 0), Vector3(0.1, 2.0, d), 0.0, mat_aluminum)
+
+# ---------------------------------------------------------------------------
+# Mesh batching
+# ---------------------------------------------------------------------------
+func batch(root: Node3D, chunk_size: float = 0.0) -> void:
+	var groups: Dictionary = {}
+	var order: Array = []
+	var to_free: Array = []
+	_collect(root, Transform3D.IDENTITY, groups, order, to_free, chunk_size)
+	if order.is_empty():
+		return
+	var merged_nodes: Array = []
+	var meshes_by_chunk: Dictionary = {}
+	for key in order:
+		var g: Dictionary = groups[key]
+		if g["count"] < 2 and chunk_size > 0.0:
+			# keep singletons (e.g. per-segment road ribbons with unique materials)
+			g["keep"] = true
+			continue
+		var ck: String = g["chunk"]
+		if not meshes_by_chunk.has(ck):
+			meshes_by_chunk[ck] = ArrayMesh.new()
+		var am: ArrayMesh = meshes_by_chunk[ck]
+		var st: SurfaceTool = g["st"]
+		st.commit(am)
+		am.surface_set_material(am.get_surface_count() - 1, g["mat"])
+	for key in order:
+		var g: Dictionary = groups[key]
+		if g.get("keep", false):
+			continue
+		for n in g["nodes"]:
+			if is_instance_valid(n):
+				n.get_parent().remove_child(n)
+				n.free()
+	for ck in meshes_by_chunk.keys():
+		var mi := MeshInstance3D.new()
+		mi.name = "Merged_%s" % ck
+		mi.mesh = meshes_by_chunk[ck]
+		root.add_child(mi)
+		merged_nodes.append(mi)
+	if merged_nodes.size() == 1:
+		root.set_meta("merged", merged_nodes[0])
+
+func _collect(node: Node, xf: Transform3D, groups: Dictionary, order: Array, to_free: Array, chunk_size: float) -> void:
+	for c in node.get_children():
+		if c.has_meta("dyn") or c.has_meta("keep"):
+			continue
+		if not (c is Node3D):
+			continue
+		var cxf: Transform3D = xf * (c as Node3D).transform
+		if c is MeshInstance3D and (c as MeshInstance3D).mesh != null:
+			var mi: MeshInstance3D = c
+			var mat: Material = mi.material_override
+			var kind := "A" if mi.mesh is ArrayMesh else "P"
+			var ck := "0"
+			if chunk_size > 0.0:
+				ck = "%d_%d" % [int(floor(cxf.origin.x / chunk_size)), int(floor(cxf.origin.z / chunk_size))]
+			var key := "%d:%s:%s" % [mat.get_instance_id() if mat != null else 0, kind, ck]
+			if not groups.has(key):
+				var st := SurfaceTool.new()
+				st.begin(Mesh.PRIMITIVE_TRIANGLES)
+				groups[key] = {"st": st, "mat": mat, "nodes": [], "count": 0, "chunk": ck}
+				order.append(key)
+			var g: Dictionary = groups[key]
+			(g["st"] as SurfaceTool).append_from(mi.mesh, 0, cxf)
+			g["nodes"].append(mi)
+			g["count"] += 1
+		_collect(c, cxf, groups, order, to_free, chunk_size)
+
+# ---------------------------------------------------------------------------
+# Materials
+# ---------------------------------------------------------------------------
+func _facade(sh: Shader, facade: Color, glass: Color, mullion: float, punched: float, win_pm: float = 0.25, floor_pm: float = 0.28) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	m.set_shader_parameter("facade_color", facade)
+	m.set_shader_parameter("glass_tint", glass)
+	m.set_shader_parameter("mullion_width", mullion)
+	m.set_shader_parameter("punched", punched)
+	m.set_shader_parameter("windows_per_meter", win_pm)
+	m.set_shader_parameter("floors_per_meter", floor_pm)
+	facade_mats.append(m)
+	return m
+
+func _foliage(tint: Color, use_inst: bool, disp: float, sway: float) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = load("res://shaders/foliage.gdshader")
+	m.set_shader_parameter("base_tint", tint)
+	m.set_shader_parameter("use_instance_color", use_inst)
+	m.set_shader_parameter("displace", disp)
+	m.set_shader_parameter("sway", sway)
+	return m
+
+func _init_materials() -> void:
+	var road_sh: Shader = load("res://shaders/road_pbr.gdshader")
+	mat_road_2 = ShaderMaterial.new(); mat_road_2.shader = road_sh; mat_road_2.set_shader_parameter("lane_count", 2)
+	mat_road_4 = ShaderMaterial.new(); mat_road_4.shader = road_sh; mat_road_4.set_shader_parameter("lane_count", 4)
+	mat_road_6 = ShaderMaterial.new(); mat_road_6.shader = road_sh; mat_road_6.set_shader_parameter("lane_count", 6)
+	mat_road_2.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[0]["asphalt_w"])
+	mat_road_4.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[1]["asphalt_w"])
+	mat_road_6.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[2]["asphalt_w"])
+	mat_junction = ShaderMaterial.new(); mat_junction.shader = load("res://shaders/junction_asphalt.gdshader")
+	var an := TextureKit.asphalt_normal()
+	for rm in [mat_road_2, mat_road_4, mat_road_6, mat_junction]:
+		rm.set_shader_parameter("asphalt_normal", an)
+
+	var sh: Shader = load("res://shaders/skyscraper_interior.gdshader")
+	mat_glass_blue = _facade(sh, Color(0.80, 0.84, 0.89), Color(0.28, 0.50, 0.72), 0.13, 0.0, 0.42, 0.29)
+	mat_glass_gold = _facade(sh, Color(0.84, 0.80, 0.72), Color(0.64, 0.54, 0.38), 0.14, 0.0, 0.40, 0.29)
+	mat_glass_emerald = _facade(sh, Color(0.76, 0.82, 0.84), Color(0.24, 0.54, 0.56), 0.12, 0.0, 0.46, 0.29)
+	mat_glass_dark = _facade(sh, Color(0.30, 0.32, 0.36), Color(0.20, 0.28, 0.38), 0.10, 0.0, 0.50, 0.28)
+	mat_stone_white = _facade(sh, Color(0.90, 0.89, 0.85), Color(0.38, 0.54, 0.66), 0.21, 1.0, 0.46, 0.31)
+	mat_terracotta = _facade(sh, Color(0.78, 0.55, 0.40), Color(0.40, 0.50, 0.58), 0.24, 1.0, 0.46, 0.31)
+	mat_brick_red = _facade(sh, Color(0.62, 0.31, 0.25), Color(0.36, 0.44, 0.54), 0.26, 1.0, 0.46, 0.31)
+	mat_house_wall = _facade(sh, Color(0.93, 0.91, 0.86), Color(0.34, 0.44, 0.52), 0.25, 1.0, 0.42, 0.30)
+	mat_shop_wall = _facade(sh, Color(0.86, 0.80, 0.70), Color(0.34, 0.44, 0.52), 0.25, 1.0, 0.40, 0.28)
+
+	var sw_sh: Shader = load("res://shaders/sidewalk.gdshader")
+	for rt in RoadNetwork.ROAD_SPECS.keys():
+		var sm := ShaderMaterial.new()
+		sm.shader = sw_sh
+		sm.set_shader_parameter("width_m", RoadNetwork.ROAD_SPECS[rt]["sidewalk_w"])
+		mat_sidewalk_paver[rt] = sm
+	mat_sidewalk = std_mat(Color(0.66, 0.67, 0.68), 0.86, 0.0)
+	mat_sidewalk.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat_bridge_steel = std_mat(Color(0.86, 0.89, 0.93), 0.34, 0.40)
+	mat_concrete = std_mat(Color(0.70, 0.70, 0.69), 0.88, 0.0)
+	mat_granite_dark = std_mat(Color(0.22, 0.24, 0.27), 0.58, 0.10)
+	mat_aluminum = std_mat(Color(0.76, 0.79, 0.83), 0.34, 0.55)
+	mat_roof_dark = std_mat(Color(0.22, 0.23, 0.26), 0.78, 0.05)
+	mat_solar = std_mat(Color(0.07, 0.15, 0.34), 0.10, 0.80)
+	mat_park_turf = std_mat(Color(0.25, 0.44, 0.15), 0.92, 0.0)
+	mat_lawn = std_mat(Color(0.30, 0.48, 0.17), 0.94, 0.0)
+	mat_paving = std_mat(Color(0.62, 0.61, 0.58), 0.86, 0.0)
+	mat_asphalt_lot = std_mat(Color(0.22, 0.23, 0.25), 0.88, 0.0)
+	mat_dirt = std_mat(Color(0.45, 0.36, 0.26), 0.96, 0.0)
+	mat_hedge = std_mat(Color(0.14, 0.30, 0.11), 0.92, 0.0)
+	mat_pool = std_mat(Color(0.18, 0.62, 0.78), 0.05, 0.1)
+	mat_water_blue = std_mat(Color(0.14, 0.56, 0.78), 0.12, 0.22)
+	mat_red_accent = std_mat(Color(0.78, 0.16, 0.15), 0.45, 0.05)
+	mat_blue_accent = std_mat(Color(0.12, 0.40, 0.74), 0.38, 0.1)
+	mat_white_mark = std_mat(Color(0.94, 0.95, 0.96), 0.65, 0.0)
+	mat_wood_bench = std_mat(Color(0.50, 0.32, 0.17), 0.84, 0.0)
+	mat_wood_clad = std_mat(Color(0.58, 0.40, 0.24), 0.80, 0.0)
+	mat_industrial = std_mat(Color(0.56, 0.58, 0.60), 0.70, 0.30)
+	mat_trunk = std_mat(Color(0.30, 0.22, 0.15), 0.95, 0.0)
+	mat_scaffold = std_mat(Color(0.86, 0.50, 0.12), 0.7, 0.1)
+	mat_crane = std_mat(Color(0.95, 0.72, 0.10), 0.5, 0.3)
+	mat_car_glass = std_mat(Color(0.10, 0.14, 0.20), 0.08, 0.5)
+
+	mat_awnings = [
+		std_mat(Color(0.76, 0.18, 0.20), 0.78, 0.0), std_mat(Color(0.14, 0.38, 0.68), 0.78, 0.0),
+		std_mat(Color(0.16, 0.52, 0.34), 0.78, 0.0), std_mat(Color(0.86, 0.56, 0.14), 0.78, 0.0),
+		std_mat(Color(0.46, 0.22, 0.52), 0.78, 0.0)
+	]
+	mat_roofs = [
+		std_mat(Color(0.62, 0.30, 0.20), 0.82, 0.0), std_mat(Color(0.24, 0.26, 0.30), 0.70, 0.05),
+		std_mat(Color(0.42, 0.29, 0.21), 0.85, 0.0), std_mat(Color(0.32, 0.38, 0.46), 0.70, 0.05),
+		std_mat(Color(0.52, 0.22, 0.18), 0.80, 0.0), std_mat(Color(0.30, 0.40, 0.34), 0.72, 0.05)
+	]
+	mat_containers = [
+		std_mat(Color(0.72, 0.18, 0.14), 0.7, 0.3), std_mat(Color(0.14, 0.36, 0.62), 0.7, 0.3),
+		std_mat(Color(0.18, 0.50, 0.30), 0.7, 0.3), std_mat(Color(0.86, 0.60, 0.12), 0.7, 0.3),
+		std_mat(Color(0.82, 0.82, 0.80), 0.7, 0.3)
+	]
+	mat_cars = [
+		std_mat(Color(0.92, 0.93, 0.95), 0.25, 0.5), std_mat(Color(0.12, 0.14, 0.18), 0.25, 0.5),
+		std_mat(Color(0.70, 0.14, 0.15), 0.25, 0.5), std_mat(Color(0.18, 0.36, 0.66), 0.25, 0.5),
+		std_mat(Color(0.56, 0.58, 0.62), 0.25, 0.5)
+	]
+
+	mat_street_tree_fol = _foliage(Color(0.22, 0.42, 0.15), false, 0.45, 0.03)
+	mat_pine = _foliage(Color(0.82, 0.86, 0.82), true, 0.30, 0.08)
+	mat_oak = _foliage(Color(0.92, 0.94, 0.88), true, 0.65, 0.10)
+
+	mat_signal_green = _emissive(Color(0.14, 0.94, 0.42), 2.4)
+	mat_signal_amber = _emissive(Color(0.95, 0.68, 0.10), 1.1)
+	mat_signal_red = _emissive(Color(0.94, 0.16, 0.16), 1.6)
+	mat_lamp_glow = _emissive(Color(1.0, 0.88, 0.62), 0.6)
+	mat_beacon_red = _emissive(Color(1.0, 0.12, 0.10), 3.2)
+
+	mat_preview = StandardMaterial3D.new()
+	mat_preview.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat_preview.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat_preview.albedo_color = Color(0.18, 0.80, 1.0, 0.6)
+	mat_preview.no_depth_test = true
+	mat_preview.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+# Particle smoke plume (CPUParticles3D works identically on Forward+ and GL Compatibility), excluded from batching
+var _smoke_mesh: QuadMesh
+var _smoke_ramp: Gradient
+var _smoke_curve: Curve
+
+func _add_smoke(root: Node3D, pos: Vector3, strength: float) -> void:
+	if _smoke_mesh == null:
+		_smoke_mesh = QuadMesh.new()
+		_smoke_mesh.size = Vector2(1, 1)
+		var dm := StandardMaterial3D.new()
+		dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		dm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		dm.billboard_keep_scale = true
+		dm.vertex_color_use_as_albedo = true
+		dm.albedo_texture = TextureKit.soft_puff()
+		dm.roughness = 1.0
+		dm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_smoke_mesh.material = dm
+		_smoke_ramp = Gradient.new()
+		_smoke_ramp.set_color(0, Color(0.78, 0.78, 0.79, 0.0))
+		_smoke_ramp.set_color(1, Color(0.88, 0.89, 0.90, 0.0))
+		_smoke_ramp.add_point(0.10, Color(0.66, 0.66, 0.68, 0.75))
+		_smoke_ramp.add_point(0.55, Color(0.80, 0.81, 0.83, 0.40))
+		_smoke_curve = Curve.new()
+		_smoke_curve.max_value = 3.0
+		_smoke_curve.add_point(Vector2(0.0, 0.4))
+		_smoke_curve.add_point(Vector2(1.0, 3.0))
+	var p := CPUParticles3D.new()
+	p.name = "Smoke"
+	p.amount = int(26 * strength)
+	p.lifetime = 10.0
+	p.preprocess = 10.0
+	p.randomness = 0.4
+	p.mesh = _smoke_mesh
+	p.direction = Vector3(0, 1, 0)
+	p.spread = 9.0
+	p.initial_velocity_min = 2.2
+	p.initial_velocity_max = 3.6
+	p.gravity = Vector3(0.9, 0.3, 0.4)
+	p.damping_min = 0.25
+	p.damping_max = 0.5
+	p.scale_amount_min = 2.4
+	p.scale_amount_max = 3.8
+	p.scale_amount_curve = _smoke_curve
+	p.color_ramp = _smoke_ramp
+	p.angle_min = -180.0
+	p.angle_max = 180.0
+	p.local_coords = false
+	p.custom_aabb = AABB(Vector3(-60, -10, -60), Vector3(120, 110, 120))
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	p.position = pos
+	p.set_meta("dyn", true)
+	root.add_child(p)
+
+func _emissive(col: Color, energy: float) -> StandardMaterial3D:
+	var m := std_mat(col, 0.2, 0.0)
+	m.emission_enabled = true
+	m.emission = col
+	m.emission_energy_multiplier = energy
+	return m
+
+func spawn_beam(parent: Node3D, a: Vector3, b: Vector3, thickness: float, mat: Material) -> void:
+	var diff := b - a
+	var length := diff.length()
+	if length < 0.05:
+		return
+	var bm := BoxMesh.new()
+	bm.size = Vector3(thickness, thickness, length)
+	var mi := add_mesh_node(parent, "Beam", bm, mat)
+	var dirn := diff / length
+	var up := Vector3.UP if absf(dirn.dot(Vector3.UP)) < 0.99 else Vector3.RIGHT
+	var basis := Basis.looking_at(-dirn, up)
+	mi.transform = Transform3D(basis, (a + b) * 0.5)
+
+func _build_skyscraper_detail(root: Node3D, w: float, d: float, h: float, fmat: Material, btype: String, lvl: int, style: int) -> void:
+	var variant: int = 0 if btype == "landmark" else (style % 4)
+	var pod_h: float = minf(9.0, h * 0.22)
+
+	# 1. Ground-floor dark granite podium + glass lobby entrance vestibule & cantilevered canopy
+	spawn_box(root, Vector3(0, 1.8, 0), Vector3(w + 0.5, 3.6, d + 0.5), 0.0, mat_granite_dark)
+	spawn_box(root, Vector3(0, pod_h * 0.5 + 1.2, 0), Vector3(w, pod_h - 1.2, d), 0.0, fmat)
+	spawn_box(root, Vector3(0, pod_h + 0.45, 0), Vector3(w + 1.2, 0.85, d + 1.2), 0.0, mat_concrete)
+	# Cantilevered glass/steel lobby canopy + entrance frame
+	spawn_box(root, Vector3(0, 4.1, d * 0.5 + 1.1), Vector3(w * 0.46, 0.32, 2.4), 0.0, mat_aluminum)
+	spawn_box(root, Vector3(0, 2.0, d * 0.5 + 0.35), Vector3(w * 0.36, 3.8, 0.6), 0.0, mat_glass_blue)
+
+	# 2. Architectural Silhouette by Style
+	if variant == 0:
+		# Art-Deco / Iconic Stepped Setback Spire Tower
+		var s1_h := h * 0.48
+		spawn_box(root, Vector3(0, pod_h + s1_h * 0.5, 0), Vector3(w * 0.86, s1_h, d * 0.86), 0.0, fmat)
+		_spawn_corner_pilasters(root, w * 0.86, d * 0.86, pod_h, s1_h, mat_aluminum)
+		spawn_box(root, Vector3(0, pod_h + s1_h + 0.35, 0), Vector3(w * 0.92, 0.72, d * 0.92), 0.0, mat_concrete)
+
+		var s2_h := maxf(6.0, h - pod_h - s1_h)
+		spawn_box(root, Vector3(0, pod_h + s1_h + s2_h * 0.5, 0), Vector3(w * 0.64, s2_h, d * 0.64), 0.0, fmat)
+		spawn_box(root, Vector3(0, h + 0.45, 0), Vector3(w * 0.68, 0.85, d * 0.68), 0.0, mat_aluminum)
+		spawn_box(root, Vector3(0, h + 2.1, 0), Vector3(w * 0.38, 2.6, d * 0.38), 0.0, mat_granite_dark)
+		_spawn_rooftop_hvac(root, w * 0.62, d * 0.62, h + 0.9)
+
+		var spire_h := 24.0 if btype == "landmark" else 16.0
+		var spire := add_mesh_node(root, "Spire", make_cyl(0.10, 0.52, spire_h), mat_bridge_steel)
+		spire.position = Vector3(0, h + 3.0 + spire_h * 0.5, 0)
+		spawn_box(root, Vector3(0, h + 3.2 + spire_h, 0), Vector3(0.45, 0.45, 0.45), 0.0, mat_beacon_red)
+
+	elif variant == 1:
+		# Modern Twin-Wing Offset Glass Tower + Rooftop Helipad!
+		var main_h := h - pod_h
+		spawn_box(root, Vector3(-w * 0.10, pod_h + main_h * 0.5, -d * 0.06), Vector3(w * 0.72, main_h, d * 0.76), 0.0, fmat)
+		var wing_h := main_h * 0.72
+		spawn_box(root, Vector3(w * 0.24, pod_h + wing_h * 0.5, d * 0.14), Vector3(w * 0.44, wing_h, d * 0.56), 0.0, mat_glass_emerald)
+		spawn_box(root, Vector3(w * 0.24, pod_h + wing_h + 0.4, d * 0.14), Vector3(w * 0.48, 0.8, d * 0.60), 0.0, mat_aluminum)
+		_spawn_corner_pilasters(root, w * 0.72, d * 0.76, pod_h, main_h, mat_aluminum, Vector3(-w * 0.10, 0, -d * 0.06))
+		# Rooftop Helipad with H-Marking on Main Roof!
+		_spawn_helipad(root, Vector3(-w * 0.10, h + 0.28, -d * 0.06), minf(w, d) * 0.26)
+
+	elif variant == 2:
+		# Corporate Sloped-Crown Tower with Mechanical Penthouse & Comms Dish
+		var shaft_h := h - pod_h - 5.5
+		spawn_box(root, Vector3(0, pod_h + shaft_h * 0.5, 0), Vector3(w * 0.84, shaft_h, d * 0.84), 0.0, fmat)
+		_spawn_corner_pilasters(root, w * 0.84, d * 0.84, pod_h, shaft_h, mat_granite_dark)
+		var crown_prism := PrismMesh.new()
+		crown_prism.left_to_right = 0.25
+		crown_prism.size = Vector3(w * 0.84, 5.8, d * 0.84)
+		var cn := add_mesh_node(root, "SlopedCrown", crown_prism, fmat)
+		cn.position = Vector3(0, pod_h + shaft_h + 2.9, 0)
+		spawn_box(root, Vector3(w * 0.16, pod_h + shaft_h + 1.8, -d * 0.14), Vector3(w * 0.30, 3.2, d * 0.30), 0.0, mat_roof_dark)
+		var mast := add_mesh_node(root, "CommsMast", make_cyl(0.08, 0.22, 10.0), mat_aluminum)
+		mast.position = Vector3(-w * 0.18, pod_h + shaft_h + 8.5, 0)
+
+	else:
+		# Financial Curtain-Wall Tower with Mid-Tower Louver Band & Cantilevered Roof
+		var mid_y := pod_h + (h - pod_h) * 0.52
+		var lower_h := mid_y - pod_h
+		var upper_h := h - mid_y - 2.6
+		spawn_box(root, Vector3(0, pod_h + lower_h * 0.5, 0), Vector3(w * 0.86, lower_h, d * 0.86), 0.0, fmat)
+		# Dark recessed mechanical floor louver band
+		spawn_box(root, Vector3(0, mid_y + 1.3, 0), Vector3(w * 0.82, 2.6, d * 0.82), 0.0, mat_granite_dark)
+		spawn_box(root, Vector3(0, mid_y + 2.6 + upper_h * 0.5, 0), Vector3(w * 0.84, upper_h, d * 0.84), 0.0, fmat)
+		_spawn_corner_pilasters(root, w * 0.86, d * 0.86, pod_h, h - pod_h, mat_aluminum)
+		# Cantilevered roof cornice & HVAC chiller bank
+		spawn_box(root, Vector3(0, h + 0.5, 0), Vector3(w * 0.94, 1.0, d * 0.94), 0.0, mat_concrete)
+		_spawn_rooftop_hvac(root, w * 0.78, d * 0.78, h + 1.0)
+		if lvl >= 4:
+			for sx in [-w * 0.22, w * 0.22]:
+				var ant := add_mesh_node(root, "Ant", make_cyl(0.06, 0.16, 11.0), mat_aluminum)
+				ant.position = Vector3(sx, h + 6.5, -d * 0.18)
+
+func _build_factory_detail(root: Node3D, w: float, d: float, h: float, style: int) -> void:
+	var hall_h := maxf(8.5, h * 0.78)
+	spawn_box(root, Vector3(-w * 0.08, hall_h * 0.5, 0), Vector3(w * 0.76, hall_h, d * 0.84), 0.0, mat_industrial)
+	# 3-Bay Sawtooth Factory Roof Skylights
+	for k in range(-1, 2):
+		var saw := PrismMesh.new()
+		saw.left_to_right = 0.18
+		saw.size = Vector3(w * 0.76, 2.6, d * 0.26)
+		var sn := add_mesh_node(root, "SawRoof", saw, mat_roof_dark)
+		sn.position = Vector3(-w * 0.08, hall_h + 1.3, k * d * 0.27)
+	# Tall Tapered Industrial Smokestack with Red & White Safety Bands!
+	var stack_h := hall_h + 15.0 + float(style % 3) * 3.0
+	var stack_x := w * 0.34
+	var stack := add_mesh_node(root, "Smokestack", make_cyl(0.85, 1.45, stack_h), mat_concrete)
+	stack.position = Vector3(stack_x, stack_h * 0.5, -d * 0.28)
+	var band := add_mesh_node(root, "StackBand", make_cyl(0.95, 1.02, 2.4), mat_red_accent)
+	band.position = Vector3(stack_x, stack_h - 3.2, -d * 0.28)
+	if smoke_enabled:
+		_add_smoke(root, Vector3(stack_x, stack_h + 0.5, -d * 0.28), 1.0)
+	# Twin Metallic Storage Silos + Connecting Pipe
+	for sz in [0.08, 0.30]:
+		var silo := add_mesh_node(root, "Silo", make_cyl(2.1, 2.1, hall_h * 0.85), mat_aluminum)
+		silo.position = Vector3(w * 0.34, hall_h * 0.425, d * sz)
+	spawn_beam(root, Vector3(w * 0.28, hall_h * 0.72, d * 0.08), Vector3(w * 0.12, hall_h * 0.72, d * 0.08), 0.45, mat_aluminum)
+
+func _build_water_station_detail(root: Node3D, w: float, d: float) -> void:
+	# Concrete riverfront deck + blue-roofed control station + dual turquoise filtration tanks + steel pipes!
+	spawn_box(root, Vector3(-w * 0.22, 3.6, -d * 0.12), Vector3(w * 0.44, 7.2, d * 0.62), 0.0, mat_stone_white)
+	var roof := PrismMesh.new(); roof.size = Vector3(w * 0.48, 2.4, d * 0.68)
+	var rn := add_mesh_node(root, "PumpRoof", roof, mat_blue_accent)
+	rn.position = Vector3(-w * 0.22, 8.4, -d * 0.12)
+	# Dual Cylindrical Blue Filtration Tanks
+	for tz in [-d * 0.22, d * 0.20]:
+		var tk := add_mesh_node(root, "WaterTank", make_cyl(3.2, 3.2, 6.2), mat_water_blue)
+		tk.position = Vector3(w * 0.22, 3.3, tz)
+		var cap := add_mesh_node(root, "TankCap", make_cyl(2.2, 3.25, 0.9), mat_aluminum)
+		cap.position = Vector3(w * 0.22, 6.85, tz)
+	# Overhead Steel Intake Pipe Manifold
+	spawn_beam(root, Vector3(-w * 0.05, 5.2, -d * 0.22), Vector3(w * 0.22, 5.2, -d * 0.22), 0.52, mat_aluminum)
+	spawn_beam(root, Vector3(-w * 0.05, 5.2, d * 0.20), Vector3(w * 0.22, 5.2, d * 0.20), 0.52, mat_aluminum)
+
+func _build_hospital_detail(root: Node3D, w: float, d: float, h: float) -> void:
+	spawn_box(root, Vector3(0, h * 0.28, 0), Vector3(w * 0.94, h * 0.56, d * 0.88), 0.0, mat_stone_white)
+	spawn_box(root, Vector3(-w * 0.10, h * 0.68, -d * 0.08), Vector3(w * 0.64, h * 0.64, d * 0.62), 0.0, mat_stone_white)
+	# Blue Glass Medical Atrium + Ambulance Canopy
+	spawn_box(root, Vector3(w * 0.24, 5.2, d * 0.30), Vector3(w * 0.34, 10.0, d * 0.36), 0.0, mat_glass_blue)
+	spawn_box(root, Vector3(w * 0.24, 3.6, d * 0.52), Vector3(w * 0.36, 0.38, 2.8), 0.0, mat_aluminum)
+	# Bold Red Cross Medical Emblem on Upper Facade
+	spawn_box(root, Vector3(-w * 0.10, h * 0.82, d * 0.24), Vector3(3.4, 0.95, 0.32), 0.0, mat_red_accent)
+	spawn_box(root, Vector3(-w * 0.10, h * 0.82, d * 0.24), Vector3(0.95, 3.4, 0.32), 0.0, mat_red_accent)
+	# Rooftop Medical Helipad
+	_spawn_helipad(root, Vector3(-w * 0.10, h + 0.30, -d * 0.08), 4.6)
+
+func _build_fire_station_detail(root: Node3D, w: float, d: float, h: float) -> void:
+	spawn_box(root, Vector3(-w * 0.08, h * 0.48, 0), Vector3(w * 0.80, h * 0.96, d * 0.84), 0.0, mat_brick_red)
+	spawn_box(root, Vector3(-w * 0.08, h * 0.98, 0), Vector3(w * 0.84, 0.8, d * 0.88), 0.0, mat_concrete)
+	# Three Recessed Fire Engine Garage Bays
+	for gx in [-w * 0.30, -w * 0.08, w * 0.14]:
+		spawn_box(root, Vector3(gx, 2.4, d * 0.43), Vector3(w * 0.17, 4.4, 0.38), 0.0, mat_granite_dark)
+		spawn_box(root, Vector3(gx, 4.75, d * 0.44), Vector3(w * 0.19, 0.35, 0.45), 0.0, mat_red_accent)
+	# Hose-Drying Watch Tower + Red Emergency Beacon
+	var tw_h := h + 7.5
+	spawn_box(root, Vector3(w * 0.32, tw_h * 0.5, -d * 0.24), Vector3(4.2, tw_h, 4.2), 0.0, mat_brick_red)
+	spawn_box(root, Vector3(w * 0.32, tw_h + 0.45, -d * 0.24), Vector3(0.7, 0.7, 0.7), 0.0, mat_beacon_red)
+
+func _build_police_hq_detail(root: Node3D, w: float, d: float, h: float) -> void:
+	spawn_box(root, Vector3(0, h * 0.5, 0), Vector3(w * 0.88, h, d * 0.84), 0.0, mat_stone_white)
+	spawn_box(root, Vector3(0, h + 0.4, 0), Vector3(w * 0.92, 0.85, d * 0.88), 0.0, mat_granite_dark)
+	# Authoritative Blue Trim Sign Band & Entrance Portico Columns
+	spawn_box(root, Vector3(0, 4.4, d * 0.44), Vector3(w * 0.56, 0.95, 0.45), 0.0, mat_blue_accent)
+	for cx in [-w * 0.20, 0.0, w * 0.20]:
+		var col := add_mesh_node(root, "Col", make_cyl(0.32, 0.36, 4.2), mat_concrete)
+		col.position = Vector3(cx, 2.1, d * 0.46)
+	# Rooftop Police Radio Comms Mast
+	var mast := add_mesh_node(root, "RadioMast", make_cyl(0.10, 0.28, 9.5), mat_aluminum)
+	mast.position = Vector3(w * 0.24, h + 5.2, -d * 0.18)
+
+func _build_campus_detail(root: Node3D, w: float, d: float, h: float, is_uni: bool) -> void:
+	spawn_box(root, Vector3(0, 0.28, 0), Vector3(w + 1.4, 0.22, d + 1.4), 0.0, mat_park_turf)
+	var mat := mat_brick_red if is_uni else mat_terracotta
+	# Main Academic Hall + Twin Campus Wings
+	spawn_box(root, Vector3(0, h * 0.44, -d * 0.16), Vector3(w * 0.86, h * 0.88, d * 0.42), 0.0, mat)
+	spawn_box(root, Vector3(-w * 0.30, h * 0.36, d * 0.18), Vector3(w * 0.26, h * 0.72, d * 0.46), 0.0, mat)
+	spawn_box(root, Vector3(w * 0.30, h * 0.36, d * 0.18), Vector3(w * 0.26, h * 0.72, d * 0.46), 0.0, mat)
+	# Pitched Main Roof
+	var mr := PrismMesh.new(); mr.size = Vector3(w * 0.90, 3.2, d * 0.46)
+	var mn := add_mesh_node(root, "CampusRoof", mr, mat_roof_dark)
+	mn.position = Vector3(0, h * 0.88 + 1.6, -d * 0.16)
+	# Iconic Central Clock Tower with Pointed Spire!
+	var tw_h := h + (12.0 if is_uni else 6.5)
+	spawn_box(root, Vector3(0, tw_h * 0.5, -d * 0.16), Vector3(4.6, tw_h, 4.6), 0.0, mat_stone_white)
+	var sp := add_mesh_node(root, "ClockSpire", make_cone(2.8, 6.2), mat_roof_dark)
+	sp.position = Vector3(0, tw_h + 3.1, -d * 0.16)
+	# Courtyard Flagpole
+	var fp := add_mesh_node(root, "Flagpole", make_cyl(0.08, 0.12, 9.0), mat_aluminum)
+	fp.position = Vector3(0, 4.5, d * 0.26)
+	spawn_box(root, Vector3(0.95, 8.2, d * 0.26), Vector3(1.8, 1.1, 0.10), 0.0, mat_blue_accent)
+
+func _build_park_detail(root: Node3D, w: float, d: float) -> void:
+	spawn_box(root, Vector3(0, 0.36, 0), Vector3(w, 0.26, d), 0.0, mat_park_turf)
+	# Cross-Shaped Paved Stone Walkways
+	spawn_box(root, Vector3(0, 0.51, 0), Vector3(w, 0.08, 2.8), 0.0, mat_sidewalk)
+	spawn_box(root, Vector3(0, 0.51, 0), Vector3(2.8, 0.08, d), 0.0, mat_sidewalk)
+	# Two-Tier Central Stone Fountain with Turquoise Water Basin!
+	var f_rim := add_mesh_node(root, "FountainRim", make_cyl(3.4, 3.7, 0.85), mat_concrete)
+	f_rim.position = Vector3(0, 0.82, 0)
+	var f_wat := add_mesh_node(root, "FountainWater", make_cyl(2.95, 2.95, 0.25), mat_water_blue)
+	f_wat.position = Vector3(0, 1.18, 0)
+	var f_ped := add_mesh_node(root, "FountainPed", make_cyl(0.65, 0.95, 2.1), mat_concrete)
+	f_ped.position = Vector3(0, 1.85, 0)
+	var f_bowl := add_mesh_node(root, "FountainBowl", make_cyl(1.45, 0.55, 0.55), mat_concrete)
+	f_bowl.position = Vector3(0, 2.65, 0)
+	# 4 Wooden Park Benches + 4 Lush Ornamental Trees + 2 Glowing Park Lamps
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			spawn_box(root, Vector3(sx * 4.8, 0.92, sz * 2.4), Vector3(1.9, 0.45, 0.65), 0.0, mat_wood_bench)
+			var tx: float = float(sx) * (w * 0.34)
+			var tz: float = float(sz) * (d * 0.34)
+			var tr := add_mesh_node(root, "ParkTrk", make_cyl(0.22, 0.34, 3.0), mat_trunk)
+			tr.position = Vector3(tx, 1.8, tz)
+			var sp := SphereMesh.new(); sp.radius = 2.4; sp.height = 4.0; sp.radial_segments = 9; sp.rings = 5
+			var cn := add_mesh_node(root, "ParkCan", sp, mat_street_tree_fol)
+			cn.position = Vector3(tx, 4.4, tz)
+	for lx in [-w * 0.26, w * 0.26]:
+		var lp := add_mesh_node(root, "ParkLamp", make_cyl(0.08, 0.12, 4.4), mat_granite_dark)
+		lp.position = Vector3(lx, 2.5, 2.2)
+		var lb := SphereMesh.new(); lb.radius = 0.34; lb.height = 0.68
+		var lbn := add_mesh_node(root, "ParkBulb", lb, mat_lamp_glow)
+		lbn.position = Vector3(lx, 4.85, 2.2)
+
+func _build_wind_turbine_detail(root: Node3D) -> void:
+	var base := add_mesh_node(root, "TurbBase", make_cyl(2.6, 3.2, 1.2), mat_concrete)
+	base.position = Vector3(0, 0.6, 0)
+	var mast := add_mesh_node(root, "Mast", make_cyl(0.55, 1.25, 40.0), mat_bridge_steel)
+	mast.position = Vector3(0, 20.5, 0)
+	var band := add_mesh_node(root, "SafetyBand", make_cyl(0.75, 0.80, 2.2), mat_red_accent)
+	band.position = Vector3(0, 28.0, 0)
+	spawn_box(root, Vector3(0, 40.8, 0.9), Vector3(2.0, 2.0, 4.8), 0.0, mat_bridge_steel)
+	spawn_box(root, Vector3(0, 42.1, -0.8), Vector3(0.45, 0.45, 0.45), 0.0, mat_beacon_red)
+	var nose := add_mesh_node(root, "Nose", make_cone(1.0, 2.2), mat_bridge_steel)
+	nose.position = Vector3(0, 40.8, 3.8); nose.rotation.x = PI * 0.5
+	var hub := Node3D.new(); hub.position = Vector3(0, 40.8, 3.5); root.add_child(hub)
+	for k in range(3):
+		var blade_p := Node3D.new(); blade_p.rotation.z = k * (TAU / 3.0); hub.add_child(blade_p)
+		spawn_box(blade_p, Vector3(0, 7.6, 0), Vector3(0.72, 15.2, 0.22), 0.0, mat_bridge_steel)
+		spawn_box(blade_p, Vector3(0, 14.4, 0), Vector3(0.48, 2.2, 0.24), 0.0, mat_red_accent)
+	hub.set_meta("dyn", true)
+	root.set_meta("rotor", hub)
+
+func _build_solar_farm_detail(root: Node3D, w: float, d: float) -> void:
+	# Transformer substation cabin
+	spawn_box(root, Vector3(-w * 0.36, 1.8, -d * 0.32), Vector3(4.2, 3.2, 3.6), 0.0, mat_industrial)
+	for rx in [-6.8, 0.5, 7.8]:
+		for rz in [-6.2, 0.4, 7.0]:
+			if rx < -4.0 and rz < -3.0:
+				continue
+			spawn_box(root, Vector3(rx, 1.25, rz), Vector3(0.35, 2.2, 0.35), 0.0, mat_aluminum)
+			var frame := spawn_box(root, Vector3(rx, 2.35, rz), Vector3(6.4, 0.16, 4.9), 0.0, mat_aluminum)
+			frame.rotation.x = 0.32
+			var panel := spawn_box(root, Vector3(rx, 2.48, rz), Vector3(6.1, 0.14, 4.6), 0.0, mat_solar)
+			panel.rotation.x = 0.32
+
+func _spawn_corner_pilasters(root: Node3D, w: float, d: float, base_y: float, h: float, mat: Material, off := Vector3.ZERO) -> void:
+	for sx in [-0.5, 0.5]:
+		for sz in [-0.5, 0.5]:
+			spawn_box(root, off + Vector3(sx * w, base_y + h * 0.5, sz * d), Vector3(0.85, h, 0.85), 0.0, mat)
+
+func _spawn_rooftop_hvac(root: Node3D, w: float, d: float, y: float) -> void:
+	spawn_box(root, Vector3(w * 0.20, y + 0.85, d * 0.16), Vector3(2.8, 1.6, 2.2), 0.0, mat_aluminum)
+	spawn_box(root, Vector3(-w * 0.22, y + 0.65, -d * 0.18), Vector3(2.2, 1.2, 1.8), 0.0, mat_aluminum)
+	var fan := add_mesh_node(root, "ChillerFan", make_cyl(0.82, 0.82, 0.35), mat_granite_dark)
+	fan.position = Vector3(w * 0.20, y + 1.72, d * 0.16)
+
+func _spawn_helipad(root: Node3D, pos: Vector3, r: float) -> void:
+	var pad := add_mesh_node(root, "HeliPad", make_cyl(r, r + 0.2, 0.42), mat_granite_dark)
+	pad.position = pos
+	var ring := add_mesh_node(root, "HeliRing", make_cyl(r * 0.84, r * 0.84, 0.46), mat_white_mark)
+	ring.position = pos + Vector3(0, 0.01, 0)
+	var inner := add_mesh_node(root, "HeliInner", make_cyl(r * 0.72, r * 0.72, 0.48), mat_granite_dark)
+	inner.position = pos + Vector3(0, 0.02, 0)
+	# Crisp White 'H' Helipad Crossbar
+	spawn_box(root, pos + Vector3(-r * 0.26, 0.28, 0), Vector3(r * 0.16, 0.08, r * 0.86), 0.0, mat_white_mark)
+	spawn_box(root, pos + Vector3(r * 0.26, 0.28, 0), Vector3(r * 0.16, 0.08, r * 0.86), 0.0, mat_white_mark)
+	spawn_box(root, pos + Vector3(0, 0.28, 0), Vector3(r * 0.56, 0.08, r * 0.16), 0.0, mat_white_mark)
+
+static func std_mat(col: Color, rough: float, metal: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.roughness = rough
+	m.metallic = metal
+	return m
+
+static func make_cyl(r_top: float, r_bot: float, h: float) -> CylinderMesh:
+	var c := CylinderMesh.new(); c.top_radius = r_top; c.bottom_radius = r_bot; c.height = h; c.radial_segments = 10
+	return c
+
+static func make_cone(r: float, h: float) -> CylinderMesh:
+	var c := CylinderMesh.new(); c.top_radius = 0.08; c.bottom_radius = r; c.height = h; c.radial_segments = 8
+	return c
+
+func add_mesh_node(parent: Node3D, node_name: String, mesh: Mesh, mat: Material) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.name = node_name
+	mi.mesh = mesh
+	mi.material_override = mat
+	parent.add_child(mi)
+	return mi
+
+func spawn_box(parent: Node3D, pos: Vector3, sz: Vector3, yaw: float, mat: Material) -> MeshInstance3D:
+	var bm := BoxMesh.new()
+	bm.size = sz
+	var mi := add_mesh_node(parent, "Box", bm, mat)
+	mi.position = pos
+	mi.rotation.y = yaw
+	return mi
+

@@ -1,6 +1,8 @@
 class_name SkylinesCamera
 extends Camera3D
 
+# City-builder orbit camera: smooth inertial pan/orbit/zoom, zoom-toward-cursor, zoom-dependent tilt limits.
+
 var target := Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER)
 var yaw_deg: float = 32.0
 var pitch_deg: float = 34.0
@@ -14,18 +16,19 @@ var _cur_dist: float = 360.0
 var _dragging_orbit := false
 var _dragging_pan := false
 var allow_left_pan: bool = true
+var allow_right_orbit: bool = true
 var left_drag_moved_px: float = 0.0
 var is_multi_touching: bool = false
 var _touches: Dictionary = {}
 var _prev_pinch_dist: float = 0.0
 var _prev_two_center := Vector2.ZERO
 
-const MIN_DIST: float = 36.0
-const MAX_DIST: float = 1750.0
+const MIN_DIST: float = 30.0
+const MAX_DIST: float = 1800.0
 
 func _ready() -> void:
-	fov = 42.0
-	near = 1.2
+	fov = 40.0
+	near = 1.0
 	far = 9500.0
 	snap_immediately()
 
@@ -40,14 +43,14 @@ func focus_on(world_pos: Vector3, zoom_dist: float = 155.0) -> void:
 func set_satellite_overview() -> void:
 	target = Vector3(TerrainField.WORLD_CENTER, 26.0, TerrainField.WORLD_CENTER - 160.0)
 	yaw_deg = 18.0
-	pitch_deg = 26.0
-	distance = 1320.0
+	pitch_deg = 30.0
+	distance = 1380.0
 
 func set_downtown_view() -> void:
-	target = Vector3(TerrainField.WORLD_CENTER - 10.0, 24.0, TerrainField.WORLD_CENTER - 20.0)
+	target = Vector3(TerrainField.WORLD_CENTER - 30.0, 24.0, TerrainField.WORLD_CENTER - 10.0)
 	yaw_deg = 26.0
-	pitch_deg = 29.0
-	distance = 365.0
+	pitch_deg = 32.0
+	distance = 420.0
 
 func snap_immediately() -> void:
 	_cur_target = target
@@ -55,6 +58,23 @@ func snap_immediately() -> void:
 	_cur_pitch = pitch_deg
 	_cur_dist = distance
 	_apply_transform()
+
+static func min_pitch_for(dist: float) -> float:
+	return lerpf(10.0, 34.0, clampf((dist - 60.0) / 1500.0, 0.0, 1.0))
+
+func _zoom_at(screen_pos: Vector2, factor: float) -> void:
+	var new_dist := clampf(distance * factor, MIN_DIST, MAX_DIST)
+	# Move the pivot toward the point under the cursor (zoom-to-cursor)
+	var from := project_ray_origin(screen_pos)
+	var dir := project_ray_normal(screen_pos)
+	var plane := Plane(Vector3.UP, target.y)
+	var hit = plane.intersects_ray(from, dir)
+	if hit != null:
+		var k := 1.0 - new_dist / distance
+		var shift: Vector3 = (hit - target) * k
+		shift.y = 0.0
+		target += shift
+	distance = new_dist
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
@@ -96,7 +116,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _prev_two_center.length_squared() > 0.0:
 				var dm := cur_mid - _prev_two_center
 				yaw_deg -= dm.x * 0.24
-				pitch_deg = clampf(pitch_deg + dm.y * 0.20, 14.0, 78.0)
+				pitch_deg = clampf(pitch_deg + dm.y * 0.20, 10.0, 82.0)
 			_prev_pinch_dist = cur_dist
 			_prev_two_center = cur_mid
 		return
@@ -107,58 +127,74 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
-			_dragging_orbit = mb.pressed
+			_dragging_orbit = mb.pressed and allow_right_orbit
 		elif mb.button_index == MOUSE_BUTTON_MIDDLE:
-			_dragging_pan = mb.pressed
+			if mb.shift_pressed:
+				_dragging_pan = mb.pressed
+			else:
+				_dragging_orbit = mb.pressed
 		elif mb.button_index == MOUSE_BUTTON_LEFT and allow_left_pan:
 			if mb.pressed:
 				_dragging_pan = true
 				left_drag_moved_px = 0.0
 			else:
 				_dragging_pan = false
-		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-			distance = clampf(distance * 0.87, MIN_DIST, MAX_DIST)
-		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-			distance = clampf(distance * 1.15, MIN_DIST, MAX_DIST)
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed and not mb.ctrl_pressed:
+			_zoom_at(mb.position, 0.86)
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed and not mb.ctrl_pressed:
+			_zoom_at(mb.position, 1.16)
 	elif event is InputEventMouseMotion:
 		var mm: InputEventMouseMotion = event
 		if _dragging_orbit:
 			yaw_deg -= mm.relative.x * 0.28
-			pitch_deg = clampf(pitch_deg + mm.relative.y * 0.24, 14.0, 78.0)
+			pitch_deg = clampf(pitch_deg + mm.relative.y * 0.24, 10.0, 82.0)
 		elif _dragging_pan:
 			left_drag_moved_px += mm.relative.length()
 			var rad := deg_to_rad(yaw_deg)
 			var right := Vector3(cos(rad), 0.0, -sin(rad))
 			var fwd := Vector3(-sin(rad), 0.0, -cos(rad))
-			var sc := distance * 0.0018
+			var sc := distance * 0.0019
 			target -= right * mm.relative.x * sc
 			target += fwd * mm.relative.y * sc
+
+func cancel_drags() -> void:
+	_dragging_orbit = false
+	_dragging_pan = false
 
 func _process(delta: float) -> void:
 	var h := 0.0
 	var v := 0.0
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): h -= 1.0
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): h += 1.0
-	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): v += 1.0
-	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): v -= 1.0
-	if Input.is_key_pressed(KEY_Q): yaw_deg += 68.0 * delta
-	if Input.is_key_pressed(KEY_E): yaw_deg -= 68.0 * delta
+	var focus_ok := get_viewport().gui_get_focus_owner() == null
+	if focus_ok:
+		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): h -= 1.0
+		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): h += 1.0
+		if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): v += 1.0
+		if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): v -= 1.0
+		if Input.is_key_pressed(KEY_Q): yaw_deg += 70.0 * delta
+		if Input.is_key_pressed(KEY_E): yaw_deg -= 70.0 * delta
+		if Input.is_key_pressed(KEY_Z): distance = clampf(distance * (1.0 - 1.4 * delta), MIN_DIST, MAX_DIST)
+		if Input.is_key_pressed(KEY_X): distance = clampf(distance * (1.0 + 1.4 * delta), MIN_DIST, MAX_DIST)
+		if Input.is_key_pressed(KEY_PAGEUP): pitch_deg = clampf(pitch_deg + 40.0 * delta, 10.0, 82.0)
+		if Input.is_key_pressed(KEY_PAGEDOWN): pitch_deg = clampf(pitch_deg - 40.0 * delta, 10.0, 82.0)
 
 	if absf(h) > 0.01 or absf(v) > 0.01:
 		var rad := deg_to_rad(yaw_deg)
 		var right := Vector3(cos(rad), 0.0, -sin(rad))
 		var fwd := Vector3(-sin(rad), 0.0, -cos(rad))
-		var spd := maxf(65.0, distance * 1.15) * delta
+		var spd := maxf(70.0, distance * 1.2) * delta
+		if Input.is_key_pressed(KEY_SHIFT):
+			spd *= 2.5
 		target += (right * h + fwd * v).normalized() * spd
 
 	target.x = clampf(target.x, 180.0, TerrainField.WORLD_SIZE - 180.0)
 	target.z = clampf(target.z, 180.0, TerrainField.WORLD_SIZE - 180.0)
 	target.y = maxf(TerrainField.WATER_LEVEL, TerrainField.sample_height(target.x, target.z))
 
-	var k := 1.0 - exp(-10.0 * delta)
+	var k := 1.0 - exp(-9.0 * delta)
 	_cur_target = _cur_target.lerp(target, k)
 	_cur_yaw = lerpf(_cur_yaw, yaw_deg, k)
-	_cur_pitch = lerpf(_cur_pitch, pitch_deg, k)
+	var eff_pitch := maxf(pitch_deg, min_pitch_for(distance))
+	_cur_pitch = lerpf(_cur_pitch, eff_pitch, k)
 	_cur_dist = lerpf(_cur_dist, distance, k)
 	_apply_transform()
 
@@ -170,5 +206,13 @@ func _apply_transform() -> void:
 		sin(rp) * _cur_dist,
 		cos(ry) * cos(rp) * _cur_dist
 	)
-	global_position = _cur_target + offset
+	var pos := _cur_target + offset
+	# Never clip into terrain
+	var gh := TerrainField.sample_height(pos.x, pos.z) + 6.0
+	if pos.y < gh:
+		pos.y = gh
+	global_position = pos
 	look_at(_cur_target, Vector3.UP)
+
+func current_distance() -> float:
+	return _cur_dist
