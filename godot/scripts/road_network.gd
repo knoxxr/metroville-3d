@@ -4,8 +4,16 @@ extends RefCounted
 enum RoadType {
 	TWO_LANE = 0,
 	FOUR_LANE = 1,
-	SIX_LANE_HIGHWAY = 2
+	SIX_LANE_HIGHWAY = 2,
+	EXPRESSWAY = 3
 }
+
+# Vertical alignment of a segment: at grade, viaduct (고가) or bored tunnel (터널)
+enum Elev { TUNNEL = -1, GROUND = 0, ELEVATED = 1 }
+const ELEV_HEIGHT: float = 9.5
+const ELEV_COST_MUL := {-1: 5.0, 0: 1.0, 1: 2.6}
+const ELEV_UPKEEP_MUL := {-1: 2.6, 0: 1.0, 1: 1.8}
+const ELEV_NAMES := {-1: "터널", 0: "지상", 1: "고가"}
 
 const ROAD_SPECS := {
 	RoadType.TWO_LANE: {
@@ -19,6 +27,11 @@ const ROAD_SPECS := {
 	RoadType.SIX_LANE_HIGHWAY: {
 		"name": "6차선 고속도로", "asphalt_w": 20.0, "sidewalk_w": 1.4,
 		"lanes": 6, "speed": 31.0, "capacity": 65.0, "cost_10m": 300, "upkeep_10m": 6, "sidewalks": false, "zoning": false
+	},
+	# Urban expressway (도시고속화도로, e.g. riverside 강변북로/올림픽대로): divided, sound walls, no frontage
+	RoadType.EXPRESSWAY: {
+		"name": "도시고속화도로", "asphalt_w": 16.0, "sidewalk_w": 1.2,
+		"lanes": 4, "speed": 25.0, "capacity": 52.0, "cost_10m": 210, "upkeep_10m": 4, "sidewalks": false, "zoning": false, "walls": true
 	}
 }
 
@@ -27,14 +40,59 @@ const MIN_PIECE_LEN: float = 7.0
 
 var nodes: Dictionary = {}      # int -> Dictionary
 var segments: Dictionary = {}   # int -> Dictionary
+# Spatial hash of segments by AABB (128 m buckets) so lookups scale to a 16 km region
+const SEG_BUCKET: float = 128.0
+var _seg_buckets: Dictionary = {}   # Vector2i -> Array[int]
 var _next_node_id: int = 1
 var _next_seg_id: int = 1
+var _index_seg_later: Array = []
 
 func clear() -> void:
 	nodes.clear()
 	segments.clear()
+	_seg_buckets.clear()
 	_next_node_id = 1
 	_next_seg_id = 1
+
+# ---------------------------------------------------------------------------
+# Serialization
+# ---------------------------------------------------------------------------
+func to_dict() -> Dictionary:
+	var ns: Array = []
+	for n in nodes.values():
+		ns.append([n["id"], n["pos"].x, n["pos"].y, n["pos"].z, n["hw_conn"]])
+	var ss: Array = []
+	for g in segments.values():
+		ss.append([g["id"], g["start_id"], g["end_id"], g["p1"].x, g["p1"].y, g["p1"].z, g["p2"].x, g["p2"].y, g["p2"].z,
+			g["type"], g["is_bridge"], g.get("regional", false), int(g.get("elev", 0))])
+	return {"next_node": _next_node_id, "next_seg": _next_seg_id, "nodes": ns, "segments": ss}
+
+func from_dict(d: Dictionary) -> void:
+	clear()
+	for n in d.get("nodes", []):
+		var node := {"id": int(n[0]), "pos": Vector3(n[1], n[2], n[3]), "hw_conn": bool(n[4]), "segments": [] as Array[int]}
+		nodes[node["id"]] = node
+	for g in d.get("segments", []):
+		var sid := int(g[0])
+		var a := int(g[1])
+		var b := int(g[2])
+		if not nodes.has(a) or not nodes.has(b):
+			continue
+		var seg := {"id": sid, "start_id": a, "end_id": b, "p1": Vector3(g[3], g[4], g[5]), "p2": Vector3(g[6], g[7], g[8]),
+			"type": int(g[9]), "is_bridge": bool(g[10]), "length": 0.0, "traffic": 0.0, "congestion": 0.0,
+			"elev": int(g[12]) if g.size() > 12 else 0}
+		if bool(g[11]):
+			seg["regional"] = true
+		segments[sid] = seg
+		nodes[a]["segments"].append(sid)
+		nodes[b]["segments"].append(sid)
+		_index_seg_later.append(seg)
+	for seg in _index_seg_later:
+		_make_poly(seg)
+		_index_seg(seg, true)
+	_index_seg_later.clear()
+	_next_node_id = int(d.get("next_node", nodes.size() + 1))
+	_next_seg_id = int(d.get("next_seg", segments.size() + 1))
 
 static func half_total_width(road_type: int) -> float:
 	var sp: Dictionary = ROAD_SPECS[road_type]
@@ -90,7 +148,14 @@ static func split_cubic(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, t: f
 	var m := ab.lerp(bc, t)
 	return [[p0, a, ab, m], [m, bc, c, p3]]
 
-static func _finalize_controls(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3) -> Dictionary:
+static func _finalize_controls(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, elev: int = 0) -> Dictionary:
+	if elev < 0:
+		# Bored tunnel: straight grade between the portals, independent of the terrain above
+		return {"p1": Vector3(p1.x, lerpf(p0.y, p3.y, 1.0 / 3.0), p1.z), "p2": Vector3(p2.x, lerpf(p0.y, p3.y, 2.0 / 3.0), p2.z), "is_bridge": false}
+	if elev > 0:
+		# Viaduct: base line follows the terrain/water surface, the deck is lifted in sample_pos()
+		return {"p1": Vector3(p1.x, maxf(TerrainField.sample_height(p1.x, p1.z), TerrainField.WATER_LEVEL) + 0.25, p1.z),
+			"p2": Vector3(p2.x, maxf(TerrainField.sample_height(p2.x, p2.z), TerrainField.WATER_LEVEL) + 0.25, p2.z), "is_bridge": false}
 	# Auto-detect river crossings and arch the bridge deck gracefully above water
 	var crosses_water := false
 	for i in range(1, 12):
@@ -110,6 +175,38 @@ static func _finalize_controls(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector
 		q2.y = TerrainField.sample_height(q2.x, q2.z) + 0.25
 	return {"p1": q1, "p2": q2, "is_bridge": crosses_water}
 
+func _bucket_range(r: Rect2) -> Array:
+	return [Vector2i(int(floor(r.position.x / SEG_BUCKET)), int(floor(r.position.y / SEG_BUCKET))),
+		Vector2i(int(floor(r.end.x / SEG_BUCKET)), int(floor(r.end.y / SEG_BUCKET)))]
+
+func _index_seg(seg: Dictionary, add: bool) -> void:
+	var br := _bucket_range((seg["aabb"] as Rect2).grow(24.0))
+	for bx in range(br[0].x, br[1].x + 1):
+		for bz in range(br[0].y, br[1].y + 1):
+			var k := Vector2i(bx, bz)
+			if add:
+				if not _seg_buckets.has(k):
+					_seg_buckets[k] = []
+				_seg_buckets[k].append(seg["id"])
+			elif _seg_buckets.has(k):
+				_seg_buckets[k].erase(seg["id"])
+
+# Segments whose AABB may intersect the rectangle
+func segments_near(r: Rect2) -> Array:
+	var out: Array = []
+	var seen: Dictionary = {}
+	var br := _bucket_range(r)
+	for bx in range(br[0].x, br[1].x + 1):
+		for bz in range(br[0].y, br[1].y + 1):
+			var k := Vector2i(bx, bz)
+			if not _seg_buckets.has(k):
+				continue
+			for sid in _seg_buckets[k]:
+				if not seen.has(sid) and segments.has(sid):
+					seen[sid] = true
+					out.append(segments[sid])
+	return out
+
 func _make_poly(seg: Dictionary) -> void:
 	var p0: Vector3 = nodes[seg["start_id"]]["pos"]
 	var p3: Vector3 = nodes[seg["end_id"]]["pos"]
@@ -117,8 +214,10 @@ func _make_poly(seg: Dictionary) -> void:
 	var minx := INF; var maxx := -INF; var minz := INF; var maxz := -INF
 	var length := 0.0
 	var prev := p0
+	var chord := Vector2(p3.x - p0.x, p3.z - p0.z).length()
+	seg["length"] = maxf(chord, 1.0)
 	for i in range(POLY_SAMPLES + 1):
-		var p := eval_cubic(p0, seg["p1"], seg["p2"], p3, float(i) / float(POLY_SAMPLES))
+		var p := _pos_at(seg, float(i) / float(POLY_SAMPLES))
 		poly.append(p)
 		if i > 0:
 			length += prev.distance_to(p)
@@ -129,7 +228,7 @@ func _make_poly(seg: Dictionary) -> void:
 	seg["length"] = length
 	seg["aabb"] = Rect2(minx, minz, maxx - minx, maxz - minz)
 
-func _add_raw_segment(n_start: Dictionary, n_end: Dictionary, p1: Vector3, p2: Vector3, road_type: int, is_bridge: bool) -> Dictionary:
+func _add_raw_segment(n_start: Dictionary, n_end: Dictionary, p1: Vector3, p2: Vector3, road_type: int, is_bridge: bool, elev: int = 0) -> Dictionary:
 	var seg := {
 		"id": _next_seg_id,
 		"start_id": n_start["id"],
@@ -138,6 +237,7 @@ func _add_raw_segment(n_start: Dictionary, n_end: Dictionary, p1: Vector3, p2: V
 		"p2": p2,
 		"type": road_type,
 		"is_bridge": is_bridge,
+		"elev": elev,
 		"length": 0.0,
 		"traffic": 0.0,
 		"congestion": 0.0
@@ -147,6 +247,7 @@ func _add_raw_segment(n_start: Dictionary, n_end: Dictionary, p1: Vector3, p2: V
 	n_end["segments"].append(_next_seg_id)
 	_next_seg_id += 1
 	_make_poly(seg)
+	_index_seg(seg, true)
 	return seg
 
 func _existing_between(a: Dictionary, b: Dictionary) -> Dictionary:
@@ -158,7 +259,7 @@ func _existing_between(a: Dictionary, b: Dictionary) -> Dictionary:
 	return {}
 
 # Simple node-to-node segment (used by scripted demo layouts)
-func add_segment(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid = null, snap_radius: float = 12.0) -> Dictionary:
+func add_segment(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid = null, snap_radius: float = 12.0, elev: int = 0) -> Dictionary:
 	var n_start := get_or_create_node(start_pos, snap_radius)
 	var n_end := get_or_create_node(end_pos, snap_radius)
 	if n_start["id"] == n_end["id"]:
@@ -170,13 +271,17 @@ func add_segment(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid
 	var p0: Vector3 = n_start["pos"]
 	var p3: Vector3 = n_end["pos"]
 	var c := controls_from_mid(p0, p3, curve_mid)
-	var fin := _finalize_controls(p0, c[0], c[1], p3)
-	return _add_raw_segment(n_start, n_end, fin["p1"], fin["p2"], road_type, fin["is_bridge"])
+	var fin := _finalize_controls(p0, c[0], c[1], p3, elev)
+	var s := _add_raw_segment(n_start, n_end, fin["p1"], fin["p2"], road_type, fin["is_bridge"], elev)
+	if elev != 0:
+		_refresh_ramps([n_start["id"], n_end["id"]])
+	return s
 
 func remove_segment(seg_id: int) -> void:
 	if not segments.has(seg_id):
 		return
 	var seg: Dictionary = segments[seg_id]
+	_index_seg(seg, false)
 	for nid in [seg["start_id"], seg["end_id"]]:
 		if nodes.has(nid):
 			var arr: Array = nodes[nid]["segments"]
@@ -194,6 +299,7 @@ func split_segment(seg_id: int, t: float, created: Array = []) -> Dictionary:
 	var mid_pos: Vector3 = halves[0][3]
 	var rtype: int = seg["type"]
 	var bridge: bool = seg["is_bridge"]
+	var elev: int = int(seg.get("elev", 0))
 	var regional: bool = seg.get("regional", false)
 	remove_segment(seg_id)
 	# remove_segment may erase endpoint nodes if they become empty — re-add them if needed
@@ -202,8 +308,11 @@ func split_segment(seg_id: int, t: float, created: Array = []) -> Dictionary:
 	if not nodes.has(nb["id"]):
 		nodes[nb["id"]] = nb
 	var nm := _new_node(mid_pos)
-	var s1 := _add_raw_segment(na, nm, halves[0][1], halves[0][2], rtype, bridge)
-	var s2 := _add_raw_segment(nm, nb, halves[1][1], halves[1][2], rtype, bridge)
+	if elev != 0:
+		mid_pos = Vector3(mid_pos.x, halves[0][3].y, mid_pos.z)
+		nm["pos"] = mid_pos
+	var s1 := _add_raw_segment(na, nm, halves[0][1], halves[0][2], rtype, bridge, elev)
+	var s2 := _add_raw_segment(nm, nb, halves[1][1], halves[1][2], rtype, bridge, elev)
 	if regional:
 		s1["regional"] = true
 		s2["regional"] = true
@@ -216,7 +325,7 @@ func nearest_on_segments(pos: Vector3, radius: float, exclude: Array = []) -> Di
 	var best: Dictionary = {}
 	var best_d := radius
 	var p2 := Vector2(pos.x, pos.z)
-	for seg in segments.values():
+	for seg in segments_near(Rect2(p2 - Vector2(radius, radius), Vector2(radius, radius) * 2.0)):
 		if exclude.has(seg["id"]):
 			continue
 		var bb: Rect2 = seg["aabb"]
@@ -252,7 +361,7 @@ static func _seg_intersect_2d(a: Vector2, b: Vector2, c: Vector2, d: Vector2) ->
 	return Vector2(u, v)
 
 # Finds where a prospective curve crosses existing segments (excluding endpoints handled by snapping)
-func find_crossings(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, is_bridge: bool) -> Array:
+func find_crossings(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, is_bridge: bool, elev: int = 0) -> Array:
 	var res: Array = []
 	var n := 28
 	var pts: Array[Vector3] = []
@@ -262,7 +371,7 @@ func find_crossings(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, is_bridg
 		pts.append(p)
 		minx = minf(minx, p.x); maxx = maxf(maxx, p.x); minz = minf(minz, p.z); maxz = maxf(maxz, p.z)
 	var bb := Rect2(minx, minz, maxx - minx, maxz - minz).grow(2.0)
-	for seg in segments.values():
+	for seg in segments_near(bb):
 		if not bb.intersects(seg["aabb"]):
 			continue
 		var poly: PackedVector3Array = seg["poly"]
@@ -278,18 +387,25 @@ func find_crossings(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, is_bridg
 				var y_new := pts[i].lerp(pts[i + 1], uv.x).y
 				var y_old := poly[j].lerp(poly[j + 1], uv.y).y
 				# Grade-separated (bridge over road) -> no junction
-				if absf(y_new - y_old) > 4.5 or (is_bridge != seg["is_bridge"]):
+				if absf(y_new - y_old) > 4.5 or (is_bridge != seg["is_bridge"]) or elev != int(seg.get("elev", 0)) or elev != 0:
 					continue
 				res.append({"seg_id": seg["id"], "t_new": t_new, "t_old": t_old})
 	res.sort_custom(func(x, y): return x["t_new"] < y["t_new"])
 	return res
 
 # Resolves a world point into a node: existing node, a split of an existing segment, or a new node.
-func _resolve_endpoint(pos: Vector3, snap_node: float, snap_seg: float, created: Array) -> Dictionary:
+func _resolve_endpoint(pos: Vector3, snap_node: float, snap_seg: float, created: Array, elev: int = 0) -> Dictionary:
 	var near := find_nearest_node(pos, snap_node)
 	if not near.is_empty():
 		return near
-	var on := nearest_on_segments(pos, snap_seg)
+	# Only join roads on the same level (or surface roads, which become ramps)
+	var excl: Array = []
+	var p2 := Vector2(pos.x, pos.z)
+	for sg in segments_near(Rect2(p2 - Vector2(snap_seg, snap_seg), Vector2(snap_seg, snap_seg) * 2.0)):
+		var se: int = int(sg.get("elev", 0))
+		if se != 0 and se != elev:
+			excl.append(sg["id"])
+	var on := nearest_on_segments(pos, snap_seg, excl)
 	if not on.is_empty():
 		var seg: Dictionary = segments[on["seg_id"]]
 		var t: float = on["t"]
@@ -303,12 +419,12 @@ func _resolve_endpoint(pos: Vector3, snap_node: float, snap_seg: float, created:
 
 # Full road-building pipeline: snaps endpoints to nodes/segments (T-junctions), splits on crossings (X-junctions)
 # and builds the chain of new pieces. Returns {"created": [seg ids], "removed": [seg ids]}.
-func build_road(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid = null) -> Dictionary:
+func build_road(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid = null, elev: int = 0) -> Dictionary:
 	var created: Array = []
 	var before := segments.keys()
 	var snap_seg: float = half_total_width(road_type) + 3.0
-	var n_start := _resolve_endpoint(start_pos, 10.0, snap_seg, created)
-	var n_end := _resolve_endpoint(end_pos, 10.0, snap_seg, created)
+	var n_start := _resolve_endpoint(start_pos, 10.0, snap_seg, created, elev)
+	var n_end := _resolve_endpoint(end_pos, 10.0, snap_seg, created, elev)
 	if n_start["id"] == n_end["id"]:
 		return _diff(before, created)
 	var p0: Vector3 = n_start["pos"]
@@ -316,13 +432,13 @@ func build_road(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid 
 	if Vector2(p0.x - p3.x, p0.z - p3.z).length() < MIN_PIECE_LEN:
 		return _diff(before, created)
 	var c := controls_from_mid(p0, p3, curve_mid)
-	var fin := _finalize_controls(p0, c[0], c[1], p3)
+	var fin := _finalize_controls(p0, c[0], c[1], p3, elev)
 
 	# Split existing roads at crossings
 	var chain_nodes: Array = [n_start]
 	var chain_t: Array = [0.0]
 	var total_len := estimate_length(p0, fin["p1"], fin["p2"], p3, 20)
-	for cr in find_crossings(p0, fin["p1"], fin["p2"], p3, fin["is_bridge"]):
+	for cr in find_crossings(p0, fin["p1"], fin["p2"], p3, fin["is_bridge"], elev):
 		var tn: float = cr["t_new"]
 		if tn * total_len < MIN_PIECE_LEN or (1.0 - tn) * total_len < MIN_PIECE_LEN:
 			continue
@@ -374,10 +490,68 @@ func build_road(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid 
 		var off3: Vector3 = q3 - piece[3]
 		var q1: Vector3 = piece[1] + off0
 		var q2: Vector3 = piece[2] + off3
-		var f2 := _finalize_controls(q0, q1, q2, q3)
-		var s := _add_raw_segment(a, b, f2["p1"], f2["p2"], road_type, f2["is_bridge"])
+		var f2 := _finalize_controls(q0, q1, q2, q3, elev)
+		var s := _add_raw_segment(a, b, f2["p1"], f2["p2"], road_type, f2["is_bridge"], elev)
 		created.append(s["id"])
+	var touched: Array = []
+	for sid in created:
+		if segments.has(sid):
+			touched.append(segments[sid]["start_id"])
+			touched.append(segments[sid]["end_id"])
+	_refresh_ramps(touched)
 	return _diff(before, created)
+
+# Ramp shapes depend on what meets at each end, so re-sample raised/sunk segments around these nodes
+func _refresh_ramps(node_ids: Array) -> void:
+	var done: Dictionary = {}
+	for nid in node_ids:
+		if not nodes.has(nid):
+			continue
+		for sid in nodes[nid]["segments"]:
+			if done.has(sid) or not segments.has(sid):
+				continue
+			done[sid] = true
+			var sg: Dictionary = segments[sid]
+			if int(sg.get("elev", 0)) != 0:
+				_index_seg(sg, false)
+				_make_poly(sg)
+				_index_seg(sg, true)
+
+# True when every segment meeting at the node shares this elevation (an elevated/tunnel junction, no ramp)
+func node_level_full(nid: int, elev: int) -> bool:
+	if not nodes.has(nid):
+		return false
+	var segs: Array = nodes[nid]["segments"]
+	if segs.size() < 2:
+		return false   # loose ends ramp back down to grade
+	for sid in segs:
+		if segments.has(sid) and int(segments[sid].get("elev", 0)) != elev:
+			return false
+	return true
+
+# Height of a viaduct above its base line: ramps down to grade at ends that meet surface roads
+func deck_lift(seg: Dictionary, t: float) -> float:
+	var L: float = maxf(8.0, seg.get("length", 60.0))
+	var rl: float = minf(70.0, L * 0.45)
+	var a := 1.0 if node_level_full(seg["start_id"], 1) else smoothstep(0.0, 1.0, t * L / rl)
+	var b := 1.0 if node_level_full(seg["end_id"], 1) else smoothstep(0.0, 1.0, (1.0 - t) * L / rl)
+	return ELEV_HEIGHT * a * b
+
+func _pos_at(seg: Dictionary, t: float) -> Vector3:
+	var p0: Vector3 = nodes[seg["start_id"]]["pos"]
+	var p3: Vector3 = nodes[seg["end_id"]]["pos"]
+	var tc := clampf(t, 0.0, 1.0)
+	var p := eval_cubic(p0, seg["p1"], seg["p2"], p3, tc)
+	var ev: int = int(seg.get("elev", 0))
+	if ev > 0:
+		var base := maxf(maxf(p.y, TerrainField.sample_height(p.x, p.z) + 0.25), TerrainField.WATER_LEVEL + 0.25)
+		p.y = base + deck_lift(seg, tc)
+	elif ev < 0:
+		# Tunnels stay at grade on the approaches and dive to the bored grade line once the hill rises
+		var gy := TerrainField.sample_height(p.x, p.z) + 0.25
+		var depth := gy - p.y
+		p.y = minf(gy, lerpf(gy, p.y, smoothstep(2.5, 9.0, depth)))
+	return p
 
 func _diff(before: Array, created: Array) -> Dictionary:
 	var removed: Array = []
@@ -390,20 +564,19 @@ func _diff(before: Array, created: Array) -> Dictionary:
 			alive.append(sid)
 	return {"created": alive, "removed": removed}
 
-func preview_cost(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid = null) -> int:
+func preview_cost(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid = null, elev: int = 0) -> int:
 	var c := controls_from_mid(start_pos, end_pos, curve_mid)
 	var l := estimate_length(start_pos, c[0], c[1], end_pos, 16)
 	var spec: Dictionary = ROAD_SPECS[road_type]
-	return maxi(spec["cost_10m"], int(l / 10.0 * spec["cost_10m"]))
+	var cm: float = ELEV_COST_MUL[elev]
+	return maxi(spec["cost_10m"], int(l / 10.0 * spec["cost_10m"] * cm))
 
 func distance_to_roads(pos: Vector3, max_d: float = 60.0) -> float:
 	var on := nearest_on_segments(pos, max_d)
 	return max_d if on.is_empty() else on["dist"]
 
 func sample_pos(seg: Dictionary, t: float) -> Vector3:
-	var p0: Vector3 = nodes[seg["start_id"]]["pos"]
-	var p3: Vector3 = nodes[seg["end_id"]]["pos"]
-	return eval_cubic(p0, seg["p1"], seg["p2"], p3, clampf(t, 0.0, 1.0))
+	return _pos_at(seg, t)
 
 func sample_tangent(seg: Dictionary, t: float) -> Vector3:
 	var p0: Vector3 = nodes[seg["start_id"]]["pos"]
@@ -439,7 +612,7 @@ func sample_lane_pose(seg: Dictionary, t: float, forward: bool) -> Dictionary:
 	var spec: Dictionary = ROAD_SPECS[seg["type"]]
 	var lane_off: float = spec["asphalt_w"] * 0.24
 	var pos := center + right * lane_off + Vector3(0.0, 0.35, 0.0)
-	if not seg["is_bridge"]:
+	if not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
 		pos.y = maxf(pos.y, TerrainField.sample_height(pos.x, pos.z) + 0.35)
 	return {"pos": pos, "dir": dir}
 

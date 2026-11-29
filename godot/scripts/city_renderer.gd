@@ -8,7 +8,13 @@ var roads_root: Node3D
 var buildings_root: Node3D
 var forest_root: Node3D
 var icons_root: Node3D
+var transit_root: Node3D          # bus stop shelters (always visible)
+var transit_overlay: Node3D       # line ribbons, station markers & trains (transit view / map mode)
 var terrain_mat: ShaderMaterial
+var _transit_version: int = -1
+var _train_paths: Array = []      # [{pts: PackedVector3Array, cum: PackedFloat32Array, len, color, nodes: [MeshInstance3D]}]
+var _overlay_line_mats: Dictionary = {}
+var _sim_ref: CitySimulation
 
 const VEH_KINDS := ["sedan", "suv", "truck", "bus"]
 const MAX_PEDS: int = 520
@@ -52,6 +58,9 @@ var _hover_target: GeometryInstance3D
 var _info_mode: String = "none"
 var _overlay_img: Image
 var _overlay_tex: ImageTexture
+var _tiles_img: Image
+var _tiles_tex: ImageTexture
+var map_mode: bool = false
 
 # Forest bookkeeping (so trees can be cleared when roads/buildings arrive)
 var _tree_layers: Array = []      # Array of {"mm": MultiMesh, "group": int, "off": Vector3, "twist": float}
@@ -78,6 +87,8 @@ func _ready() -> void:
 	buildings_root = Node3D.new(); buildings_root.name = "BuildingsRoot"; add_child(buildings_root)
 	forest_root = Node3D.new(); forest_root.name = "ForestRoot"; add_child(forest_root)
 	icons_root = Node3D.new(); icons_root.name = "ProblemIcons"; add_child(icons_root)
+	transit_root = Node3D.new(); transit_root.name = "TransitStops"; add_child(transit_root)
+	transit_overlay = Node3D.new(); transit_overlay.name = "TransitOverlay"; transit_overlay.visible = false; add_child(transit_overlay)
 
 	preview_mesh_inst = MeshInstance3D.new()
 	preview_mesh_inst.name = "RoadPreview"
@@ -123,6 +134,8 @@ func _ready() -> void:
 
 	_overlay_img = Image.create(CitySimulation.MAP_RES, CitySimulation.MAP_RES, false, Image.FORMAT_RGBA8)
 	_overlay_tex = ImageTexture.create_from_image(_overlay_img)
+	_tiles_img = Image.create(CitySimulation.TILES_N, CitySimulation.TILES_N, false, Image.FORMAT_RGBA8)
+	_tiles_tex = ImageTexture.create_from_image(_tiles_img)
 
 	_init_vehicle_multimeshes()
 	set_street_light_budget(street_lights_max)
@@ -139,6 +152,8 @@ func _make_ring(mat: ShaderMaterial) -> MeshInstance3D:
 
 func _process(delta: float) -> void:
 	_update_street_lights(delta)
+	if transit_overlay.visible:
+		_animate_trains()
 	for bid in _rotors.keys():
 		var rotor: Node3D = _rotors[bid]
 		if is_instance_valid(rotor):
@@ -209,6 +224,38 @@ func _update_street_lights(delta: float) -> void:
 		else:
 			l.visible = false
 
+# School zones (red pavement near schools) and bus lanes (blue lines on routes) per road segment
+var _road_flags_key: String = ""
+func refresh_road_flags(sim: CitySimulation) -> void:
+	var schools: Array = []
+	for b in sim.buildings:
+		if b["type"] == "school":
+			schools.append(b["pos"])
+	var bus_segs: Dictionary = {}
+	for l in sim.bus_lines:
+		if l["ok"]:
+			for sid in l["segs"]:
+				bus_segs[sid] = true
+	var key := "%d:%d:%d:%d" % [schools.size(), bus_segs.size(), _road_mesh_entries.size(), sim.transit_version]
+	if key == _road_flags_key:
+		return
+	_road_flags_key = key
+	for entry in _road_mesh_entries:
+		var sid: int = entry["seg_id"]
+		if not sim.roads.segments.has(sid):
+			continue
+		var seg: Dictionary = sim.roads.segments[sid]
+		var mid: Vector3 = seg["poly"][seg["poly"].size() / 2]
+		var sz := 0.0
+		if RoadNetwork.ROAD_SPECS[seg["type"]]["sidewalks"]:
+			for sp in schools:
+				if Vector2(mid.x - sp.x, mid.z - sp.z).length() < 130.0:
+					sz = 1.0
+					break
+		var mat: ShaderMaterial = entry["mat"]
+		mat.set_shader_parameter("school_zone", sz)
+		mat.set_shader_parameter("bus_lane", 1.0 if (bus_segs.has(sid) and seg["type"] == RoadNetwork.RoadType.FOUR_LANE) else 0.0)
+
 func set_traffic_overlay(enabled: bool, sim: CitySimulation) -> void:
 	for entry in _road_mesh_entries:
 		var mat: ShaderMaterial = entry["mat"]
@@ -232,16 +279,25 @@ func rebuild_world(sim: CitySimulation) -> void:
 	_rotors.clear()
 	_road_mesh_entries.clear()
 	_hover_target = null
+	var t0 := Time.get_ticks_msec()
 	_build_all_roads(sim.roads)
+	var t1 := Time.get_ticks_msec()
 	respawn_pedestrians(sim.roads)
 	_build_valley_forest(sim)
+	_build_power_lines()
+	_road_flags_key = ""
+	var t2 := Time.get_ticks_msec()
 	for b in sim.buildings:
 		add_building(b)
+	var t3 := Time.get_ticks_msec()
 	_zones_version = -1
 	refresh_zones(sim)
 	sync_vehicles(sim)
+	if OS.has_environment("MV_PROFILE"):
+		print("PROFILE roads=%d forest=%d buildings=%d zones+veh=%d" % [t1 - t0, t2 - t1, t3 - t2, Time.get_ticks_msec() - t3])
 
 func rebuild_roads(sim: CitySimulation) -> void:
+	_road_flags_key = ""
 	_hover_target = null
 	_clear_children(roads_root)
 	_road_mesh_entries.clear()
@@ -249,7 +305,10 @@ func rebuild_roads(sim: CitySimulation) -> void:
 	respawn_pedestrians(sim.roads)
 	for seg in sim.roads.segments.values():
 		var hw: float = RoadNetwork.half_total_width(seg["type"]) + 3.0
+		var tun: bool = int(seg.get("elev", 0)) < 0
 		for p in seg["poly"]:
+			if tun and TerrainField.sample_height(p.x, p.z) - p.y > 3.0:
+				continue
 			_clear_trees_circle(p, hw)
 	if _info_mode == "traffic":
 		set_traffic_overlay(true, sim)
@@ -304,6 +363,9 @@ func _update_icon(b: Dictionary) -> void:
 		elif not b["has_water"]: kind = "water"
 		elif probs.has("goods"): kind = "goods"
 		elif probs.has("pollution"): kind = "pollution"
+		elif probs.has("garbage"): kind = "garbage"
+	if b["status"] == "flooded":
+		kind = "flood"
 	if kind == "":
 		if _icons.has(bid):
 			(_icons[bid] as Node).queue_free()
@@ -426,14 +488,14 @@ func set_hover(sim: CitySimulation, bid: int, seg_id: int) -> void:
 	if target != null:
 		target.material_overlay = _hover_mat
 	elif _info_mode != "none":
-		set_infoview(_info_mode, sim)
+		refresh_infoview(sim)
 
 func clear_hover(sim: CitySimulation) -> void:
 	if _hover_target != null and is_instance_valid(_hover_target):
 		_hover_target.material_overlay = null
 	_hover_target = null
 	if _info_mode != "none":
-		set_infoview(_info_mode, sim)
+		refresh_infoview(sim)
 
 func update_road_preview(points: Array[Vector3], half_w: float = 4.5, valid: bool = true) -> void:
 	if points.size() < 2:
@@ -504,13 +566,38 @@ func _building_overlay_color(b: Dictionary, mode: String) -> Color:
 			var mx: int = spec.get("max_lvl", 1)
 			return Color(0.75, 0.80, 0.95).lerp(Color(0.40, 0.20, 0.85), float(b["level"] - 1) / maxf(1.0, float(mx - 1)))
 		"zoning":
+			if b["type"] == "apt_complex":
+				return ZoneGrid.ZONE_INFO[ZoneGrid.Zone.RES_HIGH]["color"]
 			if b["zoned"]:
-				for z in ZoneGrid.ZONE_INFO.keys():
-					if ZoneGrid.ZONE_INFO[z]["btype"] == b["type"]:
-						return ZoneGrid.ZONE_INFO[z]["color"]
+				var zz := ZoneGrid.zone_of_btype(b["type"])
+				if zz != ZoneGrid.Zone.NONE:
+					return ZoneGrid.ZONE_INFO[zz]["color"]
 			return neutral
 		"pollution":
 			return Color(0.62, 0.44, 0.18) if b["type"] == "ind" else neutral
+		"price":
+			if b["zoned"] and CitySimulation.is_res_type(b["type"]):
+				return _ramp(float(b.get("price", 0.0)) / 2600.0)
+			return neutral
+		"school":
+			if b["type"] == "school" or b["type"] == "university": return Color(0.55, 0.35, 0.95)
+			if b.get("hagwon", false): return Color(0.95, 0.45, 0.85)
+			if b["zoned"] and CitySimulation.is_res_type(b["type"]):
+				return _ramp(float(b.get("school_q", 0.0)))
+			return neutral
+		"age":
+			if not b["zoned"] or _sim_ref == null: return neutral
+			var a := float(_sim_ref.building_age(b)) / float(_sim_ref.old_days())
+			return Color(0.35, 0.85, 0.45).lerp(Color(0.95, 0.80, 0.30), clampf(a, 0.0, 1.0)).lerp(Color(0.55, 0.30, 0.15), clampf(a - 1.0, 0.0, 1.0))
+		"flood":
+			if b["status"] == "flooded": return Color(0.15, 0.40, 0.95)
+			if b["type"] == "drain_pump": return Color(0.25, 0.85, 0.55)
+			return neutral
+		"transit":
+			if b["type"] == "metro_station": return Color(0.15, 0.85, 0.45)
+			if b["zoned"] and CitySimulation.is_res_type(b["type"]):
+				return _ramp(float(b.get("transit_acc", 0.0)))
+			return neutral
 		"fire", "police", "health", "edu", "park":
 			return SVC_COLORS[mode] if SVC_TYPES[mode].has(b["type"]) else neutral
 	return neutral
@@ -526,9 +613,11 @@ func _apply_building_overlay(b: Dictionary) -> void:
 
 func set_infoview(mode: String, sim: CitySimulation) -> void:
 	_info_mode = mode
+	_sim_ref = sim
 	for b in sim.buildings:
 		_apply_building_overlay(b)
 	set_traffic_overlay(mode == "traffic", sim)
+	set_transit_overlay(mode == "transit" or map_mode)
 	set_zones_visible(mode == "zoning" or _zones_visible and mode == "none" and zone_mmi.visible, sim)
 	if terrain_mat != null:
 		if mode == "none":
@@ -539,41 +628,74 @@ func set_infoview(mode: String, sim: CitySimulation) -> void:
 			terrain_mat.set_shader_parameter("overlay_strength", 1.0)
 
 func _paint_overlay(mode: String, sim: CitySimulation) -> void:
+	# Only the developed footprint is painted (the map is 512 x 512 over 16 km)
 	var res := CitySimulation.MAP_RES
-	var near := PackedByteArray()
-	near.resize(res * res)
+	_overlay_img.fill(Color(0, 0, 0, 0))
+	var near := {}
+	var lo := Vector2i(res, res)
+	var hi := Vector2i(-1, -1)
 	for c in sim.zones.cells.values():
-		near[CitySimulation.map_index(c["pos"].x, c["pos"].z)] = 1
+		var g := Vector2i(clampi(int(c["pos"].x / CitySimulation.MAP_CELL), 0, res - 1), clampi(int(c["pos"].z / CitySimulation.MAP_CELL), 0, res - 1))
+		near[g] = true
 	for b in sim.buildings:
-		near[CitySimulation.map_index(b["pos"].x, b["pos"].z)] = 1
-	var near2 := near.duplicate()
-	for z in range(1, res - 1):
-		for x in range(1, res - 1):
-			if near[z * res + x] == 1:
-				for dz in [-1, 0, 1]:
-					for dx in [-1, 0, 1]:
-						near2[(z + dz) * res + x + dx] = 1
+		var g := Vector2i(clampi(int(b["pos"].x / CitySimulation.MAP_CELL), 0, res - 1), clampi(int(b["pos"].z / CitySimulation.MAP_CELL), 0, res - 1))
+		near[g] = true
+	for g in near.keys():
+		lo = Vector2i(mini(lo.x, g.x), mini(lo.y, g.y))
+		hi = Vector2i(maxi(hi.x, g.x), maxi(hi.y, g.y))
+	if hi.x < 0:
+		_overlay_tex.update(_overlay_img)
+		return
+	var pad := 20
+	lo = Vector2i(maxi(0, lo.x - pad), maxi(0, lo.y - pad))
+	hi = Vector2i(mini(res - 1, hi.x + pad), mini(res - 1, hi.y + pad))
 	var key := ""
 	match mode:
 		"landvalue": key = "lv"
 		"pollution": key = "poll"
 		"fire", "police", "health", "edu", "park": key = mode
-	for z in range(res):
-		for x in range(res):
-			var i := z * res + x
+		"transit": key = "transit"
+		"flood": key = "flood"
+	if key == "":
+		_overlay_tex.update(_overlay_img)
+		return
+	for z in range(lo.y, hi.y + 1):
+		for x in range(lo.x, hi.x + 1):
+			var v: float = sim.map_at(key, z * res + x) if (key != "transit" and key != "flood") else 0.0
 			var col := Color(0, 0, 0, 0)
-			if key != "":
-				var v: float = sim.maps[key][i]
-				if key == "lv":
+			if key == "flood":
+				var wx := (float(x) + 0.5) * CitySimulation.MAP_CELL
+				var wz := (float(z) + 0.5) * CitySimulation.MAP_CELL
+				var gh := TerrainField.sample_height(wx, wz)
+				var risk := TerrainField.WATER_LEVEL + 3.2 - gh
+				var dr := minf(sim.map_at("drain", z * res + x), 1.0)
+				if risk > 0.0 and gh > TerrainField.WATER_LEVEL:
+					col = Color(0.15, 0.35, 0.95, clampf(risk / 3.2, 0.25, 0.85)).lerp(Color(0.25, 0.85, 0.50, 0.6), dr)
+				elif dr > 0.05:
+					col = Color(0.25, 0.85, 0.50, dr * 0.35)
+			elif key == "transit":
+				var mv := minf(sim.map_at("metro", z * res + x), 1.0)
+				var bv := minf(sim.map_at("bus", z * res + x), 1.0)
+				if mv > 0.02:
+					col = Color(0.20, 0.80, 0.42, mv * 0.7)
+				elif bv > 0.02:
+					col = Color(0.35, 0.68, 1.0, bv * 0.55)
+			elif key == "lv":
+				var nearby := near.has(Vector2i(x, z)) or near.has(Vector2i(x + 1, z)) or near.has(Vector2i(x - 1, z)) or near.has(Vector2i(x, z + 1)) or near.has(Vector2i(x, z - 1))
+				if nearby:
 					col = _ramp(v / 80.0)
-					col.a = 0.72 if near2[i] == 1 else 0.0
-				elif key == "poll":
-					col = Color(0.55, 0.36, 0.12)
-					col.a = clampf(v, 0.0, 1.0) * 0.9
-				else:
-					col = SVC_COLORS[key]
-					col.a = clampf(v, 0.0, 1.0) * 0.78
-			_overlay_img.set_pixel(x, z, col)
+					col.a = 0.72
+			elif key == "poll":
+				col = Color(0.55, 0.36, 0.12)
+				col.a = clampf(v, 0.0, 1.0) * 0.9
+				var nb := minf(sim.map_at("nimby", z * res + x), 1.0)
+				if nb > col.a:
+					col = Color(0.60, 0.25, 0.70, nb * 0.6)
+			else:
+				col = SVC_COLORS[key]
+				col.a = clampf(v, 0.0, 1.0) * 0.78
+			if col.a > 0.0:
+				_overlay_img.set_pixel(x, z, col)
 	_overlay_tex.update(_overlay_img)
 
 func refresh_infoview(sim: CitySimulation) -> void:
@@ -588,6 +710,26 @@ func refresh_icons(sim: CitySimulation) -> void:
 	for b in sim.buildings:
 		_update_icon(b)
 
+func set_map_mode(on: bool, sim: CitySimulation) -> void:
+	map_mode = on
+	set_transit_overlay(on or _info_mode == "transit")
+	refresh_tiles(sim)
+	if terrain_mat != null:
+		terrain_mat.set_shader_parameter("map_mode", 1.0 if on else 0.0)
+		terrain_mat.set_shader_parameter("tiles_tex", _tiles_tex)
+		terrain_mat.set_shader_parameter("tile_size", CitySimulation.TILE)
+	icons_root.visible = not on
+
+func refresh_tiles(sim: CitySimulation) -> void:
+	for tz in range(CitySimulation.TILES_N):
+		for tx in range(CitySimulation.TILES_N):
+			var t := Vector2i(tx, tz)
+			var owned := sim.owned_tiles.has(t)
+			var why := sim.can_buy_tile(t)
+			var buyable := not owned and (why == "" or why.begins_with("자금"))
+			_tiles_img.set_pixel(tx, tz, Color(1.0 if owned else 0.0, 1.0 if buyable else 0.0, 0.0, 1.0))
+	_tiles_tex.update(_tiles_img)
+
 func get_info_mode() -> String:
 	return _info_mode
 
@@ -595,20 +737,21 @@ func get_info_mode() -> String:
 # Vehicles
 # ---------------------------------------------------------------------------
 func _veh_kind(v: Dictionary) -> String:
+	if v.has("bus_line"):
+		return "bus"
 	if v["is_truck"]:
 		return "truck"
 	var h: int = int(v["id"]) % 23
-	if h == 0:
-		return "bus"
 	return "suv" if h < 8 else "sedan"
 
 func sync_vehicles(sim: CitySimulation) -> void:
 	if _veh_mm.is_empty():
 		return
 	var counts := {"sedan": 0, "suv": 0, "truck": 0, "bus": 0}
-	var n: int = mini(sim.vehicles.size(), MAX_VEHICLES)
+	var nb: int = mini(sim.buses.size(), 60)
+	var n: int = mini(sim.vehicles.size(), MAX_VEHICLES - nb) + nb
 	for i in range(n):
-		var v: Dictionary = sim.vehicles[i]
+		var v: Dictionary = sim.buses[i] if i < nb else sim.vehicles[i - nb]
 		var dir: Vector3 = v["dir"]
 		if dir.length_squared() < 1e-4:
 			dir = Vector3.FORWARD
@@ -623,7 +766,7 @@ func sync_vehicles(sim: CitySimulation) -> void:
 		mm.set_instance_transform(idx, Transform3D(basis, pos))
 		var col: Color = CAR_PALETTE[int(v["color_idx"]) % CAR_PALETTE.size()]
 		if k == "bus":
-			col = Color(0.12, 0.55, 0.32) if int(v["id"]) % 2 == 0 else Color(0.20, 0.42, 0.85)
+			col = v.get("bus_color", Color(0.20, 0.42, 0.85))
 		mm.set_instance_custom_data(idx, col)
 	for k in VEH_KINDS:
 		(_veh_mm[k] as MultiMesh).visible_instance_count = counts[k]
@@ -695,7 +838,7 @@ func _init_vehicle_multimeshes() -> void:
 	rng.seed = 77
 	var boat_cols := [Color(0.95, 0.96, 0.97), Color(0.78, 0.16, 0.14), Color(0.12, 0.30, 0.58), Color(0.95, 0.80, 0.20)]
 	for i in range(BOAT_COUNT):
-		_boats.append({"z": rng.randf_range(1350.0, 3300.0), "dir": 1.0 if i % 2 == 0 else -1.0, "speed": rng.randf_range(5.0, 9.0), "col": boat_cols[i % boat_cols.size()]})
+		_boats.append({"z": TerrainField.WORLD_CENTER + rng.randf_range(-700.0, 4800.0), "dir": 1.0 if i % 2 == 0 else -1.0, "speed": rng.randf_range(5.0, 9.0), "col": boat_cols[i % boat_cols.size()]})
 
 # ---------------------------------------------------------------------------
 # Ambient life: pedestrians on sidewalks & boats on the river
@@ -705,7 +848,7 @@ func respawn_pedestrians(net: RoadNetwork) -> void:
 	var segs: Array = []
 	var total := 0.0
 	for seg in net.segments.values():
-		if RoadNetwork.ROAD_SPECS[seg["type"]]["sidewalks"] and seg["length"] > 20.0:
+		if RoadNetwork.ROAD_SPECS[seg["type"]]["sidewalks"] and seg["length"] > 20.0 and int(seg.get("elev", 0)) >= 0:
 			segs.append(seg)
 			total += seg["length"]
 	if segs.is_empty():
@@ -753,7 +896,7 @@ func update_ambient(dt: float, net: RoadNetwork) -> void:
 			var r := Vector3(-tan_v.z, 0.0, tan_v.x).normalized()
 			var off: float = spec["asphalt_w"] * 0.5 + spec["sidewalk_w"] * float(p["lat"])
 			var pos: Vector3 = c + r * float(p["side"]) * off
-			if not seg["is_bridge"]:
+			if not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
 				pos.y = maxf(c.y, TerrainField.sample_height(c.x, c.z) + 0.16)
 			pos.y += 0.32 + absf(sin(_anim_t * 7.0 + float(p["ph"]))) * 0.05
 			var fwd: Vector3 = tan_v * float(p["dir"])
@@ -767,9 +910,11 @@ func update_ambient(dt: float, net: RoadNetwork) -> void:
 	for i in range(_boats.size()):
 		var b: Dictionary = _boats[i]
 		var z: float = b["z"] + b["dir"] * b["speed"] * dt
-		if z > 3420.0 or z < 1250.0:
+		var zmin := TerrainField.WORLD_CENTER - 800.0
+		var zmax := TerrainField.WORLD_CENTER + 5200.0
+		if z > zmax or z < zmin:
 			b["dir"] = -b["dir"]
-			z = clampf(z, 1250.0, 3420.0)
+			z = clampf(z, zmin, zmax)
 		b["z"] = z
 		var lane: float = 14.0 * b["dir"]
 		var x := TerrainField.river_center_x(z) + lane
@@ -819,19 +964,20 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 	var add := func(species: String, xf: Transform3D, col: Color) -> void:
 		var key := "%s:%d:%d" % [species, int(xf.origin.x / chunk), int(xf.origin.z / chunk)]
 		if not groups.has(key):
-			groups[key] = {"species": species, "xfs": [] as Array[Transform3D], "cols": [] as Array[Color]}
+			var org := Vector3((floor(xf.origin.x / chunk) + 0.5) * chunk, 0.0, (floor(xf.origin.z / chunk) + 0.5) * chunk)
+			groups[key] = {"species": species, "xfs": [] as Array[Transform3D], "cols": [] as Array[Color], "origin": org}
 		groups[key]["xfs"].append(xf)
 		groups[key]["cols"].append(col)
 
 	# Trees: groves of conifers, broadleaf oaks and columnar poplars
 	var placed := 0
 	var attempts := 0
-	while placed < 7600 and attempts < 32000:
+	while placed < 38000 and attempts < 110000:
 		attempts += 1
-		var x := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
-		var z := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 420.0)
+		var x := rng.randf_range(120.0, TerrainField.WORLD_SIZE - 120.0)
+		var z := rng.randf_range(120.0, TerrainField.WORLD_SIZE - 120.0)
 		var y := TerrainField.sample_height(x, z)
-		if y < TerrainField.WATER_LEVEL + 1.4 or y > 122.0:
+		if y < TerrainField.WATER_LEVEL + 1.4 or y > 540.0:
 			continue
 		var grove_n := sin(x * 0.0042) * cos(z * 0.0045) + sin((x + z) * 0.008) * 0.5 + sin(x * 0.019 + z * 0.013) * 0.3
 		if grove_n < -0.15 and y < 40.0:
@@ -846,7 +992,7 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 		var b_xf := Basis(Vector3.UP, rng.randf_range(0.0, TAU)) * Basis(Vector3.RIGHT, rng.randf_range(-0.04, 0.04))
 		var xf := Transform3D(b_xf.scaled(Vector3(sc, sc * rng.randf_range(0.9, 1.18), sc)), Vector3(x, y - 0.35, z))
 		var r := rng.randf()
-		if y > 34.0 or r < 0.5:
+		if y > 90.0 or r < 0.5:
 			add.call("pine", xf, PINE_PALETTE[rng.randi() % PINE_PALETTE.size()])
 		elif r < 0.84:
 			add.call("oak", xf, OAK_PALETTE[rng.randi() % OAK_PALETTE.size()])
@@ -863,11 +1009,11 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 					add.call("bush", Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(bs, bs * rng.randf_range(0.7, 1.0), bs)), bp), BUSH_PALETTE[rng.randi() % BUSH_PALETTE.size()])
 
 	# Scattered meadow shrubs and hedgerow clumps
-	for _i in range(5200):
+	for _i in range(16000):
 		var x := rng.randf_range(200.0, TerrainField.WORLD_SIZE - 200.0)
-		var z := rng.randf_range(200.0, TerrainField.WORLD_SIZE - 460.0)
+		var z := rng.randf_range(200.0, TerrainField.WORLD_SIZE - 200.0)
 		var y := TerrainField.sample_height(x, z)
-		if y < TerrainField.WATER_LEVEL + 1.0 or y > 95.0:
+		if y < TerrainField.WATER_LEVEL + 1.0 or y > 300.0:
 			continue
 		var p := Vector3(x, y, z)
 		if not _forest_spot_ok(sim, bbk, p, 0.5):
@@ -878,19 +1024,19 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 	# Boulders on slopes, mountainsides and river banks
 	var rocks := 0
 	var ra := 0
-	while rocks < 1700 and ra < 20000:
+	while rocks < 6500 and ra < 60000:
 		ra += 1
 		var x := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
-		var z := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 400.0)
+		var z := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
 		var y := TerrainField.sample_height(x, z)
 		var nrm := TerrainField.sample_normal(x, z)
 		var shore := y > TerrainField.WATER_LEVEL - 0.5 and y < TerrainField.WATER_LEVEL + 2.5
-		if not (nrm.y < 0.93 or y > 60.0 or shore):
+		if not (nrm.y < 0.93 or y > 200.0 or shore):
 			continue
 		var p := Vector3(x, y, z)
 		if not _forest_spot_ok(sim, bbk, p, 1.0):
 			continue
-		var rs := rng.randf_range(0.5, 2.6) * (1.6 if y > 70.0 else 1.0)
+		var rs := rng.randf_range(0.5, 2.6) * (1.8 if y > 200.0 else 1.0)
 		var rb := Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3.RIGHT, rng.randf_range(-0.3, 0.3))
 		add.call("rock", Transform3D(rb.scaled(Vector3(rs * rng.randf_range(0.8, 1.4), rs * rng.randf_range(0.5, 0.9), rs)), p - Vector3(0, rs * 0.15, 0)), ROCK_PALETTE[rng.randi() % ROCK_PALETTE.size()])
 		rocks += 1
@@ -946,9 +1092,10 @@ func _add_tree_layer(gi: int, mesh: Mesh, mat: Material, g: Dictionary, local_of
 	mm.mesh = mesh
 	mm.instance_count = xfs.size()
 	var twist_b := Basis(Vector3.UP, twist_y)
+	var org: Vector3 = g["origin"]
 	for i in range(xfs.size()):
 		var xf: Transform3D = xfs[i]
-		xf.origin += xf.basis * local_off
+		xf.origin += xf.basis * local_off - org
 		if absf(twist_y) > 0.01:
 			xf.basis = xf.basis * twist_b
 		mm.set_instance_transform(i, xf)
@@ -957,6 +1104,14 @@ func _add_tree_layer(gi: int, mesh: Mesh, mat: Material, g: Dictionary, local_of
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
 	mmi.material_override = mat
+	mmi.position = org
+	# Engine HLOD: chunks fade out with distance (the terrain shader paints far forests as canopy colour)
+	var small: bool = mesh is ArrayMesh or (mesh is SphereMesh and (mesh as SphereMesh).radius < 1.5)
+	mmi.visibility_range_end = 2600.0 if small else 5200.0
+	mmi.visibility_range_end_margin = 300.0
+	mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+	if small:
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	forest_root.add_child(mmi)
 	_tree_layers.append({"mm": mm, "group": gi})
 
@@ -1030,7 +1185,8 @@ func _build_all_roads(net: RoadNetwork) -> void:
 		var trimmed_len: float = maxf(4.0, seg_len * (t_end - t_start))
 
 		var slices: int = clampi(int(ceil(trimmed_len / 4.0)), 8, 56)
-		var base_mat: ShaderMaterial = B.mat_road_2 if seg["type"] == 0 else (B.mat_road_4 if seg["type"] == 1 else B.mat_road_6)
+		var base_mat: ShaderMaterial = [B.mat_road_2, B.mat_road_4, B.mat_road_6, B.mat_road_x][seg["type"]]
+		var elev: int = int(seg.get("elev", 0))
 		var seg_mat: ShaderMaterial = base_mat.duplicate()
 		seg_mat.set_shader_parameter("seg_length", trimmed_len)
 		seg_mat.set_shader_parameter("has_start_xwalk", 1.0 if (start_deg >= 3 and spec["sidewalks"]) else 0.0)
@@ -1047,9 +1203,15 @@ func _build_all_roads(net: RoadNetwork) -> void:
 			B.add_mesh_node(roads_root, "WalkR_%d" % seg["id"], _extrude_ribbon(net, seg, slices, hw, outer, 0.32, 0.70, t_start, t_end), B.mat_sidewalk_paver[seg["type"]])
 			B.add_mesh_node(roads_root, "WalkL_%d" % seg["id"], _extrude_ribbon(net, seg, slices, -outer, -hw, 0.32, 0.70, t_start, t_end), B.mat_sidewalk_paver[seg["type"]])
 
+		if elev > 0:
+			_build_viaduct(net, seg, spec, slices, t_start, t_end)
+		elif elev < 0:
+			_build_tunnel_portals(net, seg, spec)
+		if spec.get("walls", false) and not seg["is_bridge"] and elev >= 0:
+			_build_sound_walls(net, seg, spec, slices, t_start, t_end)
 		if seg["is_bridge"]:
 			_build_suspension_bridge(net, seg, spec)
-		elif spec["sidewalks"]:
+		elif spec["sidewalks"] and elev >= 0:
 			_build_streetlamps(net, seg, spec, t_start, t_end)
 
 	# Clean unmarked weathered-asphalt intersection aprons + curbs + detailed 3-color traffic signal poles
@@ -1066,8 +1228,14 @@ func _build_all_roads(net: RoadNetwork) -> void:
 		cyl.bottom_radius = apron_r + 0.5
 		cyl.height = 0.52
 		cyl.radial_segments = 28
+		if net.node_level_full(nid, RoadNetwork.Elev.TUNNEL):
+			continue   # underground junction
+		var pad_y: float = maxf(node["pos"].y, TerrainField.sample_height(node["pos"].x, node["pos"].z))
+		if net.node_level_full(nid, RoadNetwork.Elev.ELEVATED):
+			var s0: Dictionary = net.segments[node["segments"][0]]
+			pad_y = net.sample_pos(s0, 0.0 if s0["start_id"] == nid else 1.0).y
 		var pad := B.add_mesh_node(roads_root, "Junction_%d" % nid, cyl, j_mat)
-		pad.position = Vector3(node["pos"].x, maxf(node["pos"].y, TerrainField.sample_height(node["pos"].x, node["pos"].z)) - 0.115, node["pos"].z)
+		pad.position = Vector3(node["pos"].x, pad_y - 0.115, node["pos"].z)
 
 		if deg >= 3 and node_has_sidewalk[nid]:
 			var curb_cyl := CylinderMesh.new()
@@ -1085,13 +1253,14 @@ func _build_all_roads(net: RoadNetwork) -> void:
 				var mast := B.make_cyl(0.14, 0.22, 6.8)
 				var mn := B.add_mesh_node(roads_root, "SigMast", mast, B.mat_roof_dark)
 				mn.position = pole_pos + Vector3(0, 3.4, 0)
-				B.spawn_box(roads_root, pole_pos + Vector3(-1.7 * sgn, 6.55, 0), Vector3(3.5, 0.20, 0.20), 0.0, B.mat_roof_dark)
-				# 3-aspect vertical signal head (Red / Amber / Green lenses inside dark housing!)
-				var hx: float = pole_pos.x - 2.6 * float(sgn)
-				B.spawn_box(roads_root, Vector3(hx, pole_pos.y + 6.05, pole_pos.z), Vector3(0.42, 1.15, 0.34), 0.0, B.mat_granite_dark)
-				B.spawn_box(roads_root, Vector3(hx, pole_pos.y + 6.38, pole_pos.z), Vector3(0.24, 0.22, 0.38), 0.0, B.mat_signal_red)
-				B.spawn_box(roads_root, Vector3(hx, pole_pos.y + 6.05, pole_pos.z), Vector3(0.24, 0.22, 0.38), 0.0, B.mat_signal_amber)
-				B.spawn_box(roads_root, Vector3(hx, pole_pos.y + 5.72, pole_pos.z), Vector3(0.24, 0.22, 0.38), 0.0, B.mat_signal_green)
+				B.spawn_box(roads_root, pole_pos + Vector3(-1.9 * sgn, 6.55, 0), Vector3(3.9, 0.20, 0.20), 0.0, B.mat_roof_dark)
+				# Korean-style horizontal 4-aspect signal head (적·황·좌회전 화살표·녹) hung from the mast arm
+				var hx: float = pole_pos.x - 2.9 * float(sgn)
+				var hy: float = pole_pos.y + 6.12
+				B.spawn_box(roads_root, Vector3(hx, hy, pole_pos.z), Vector3(1.55, 0.42, 0.34), 0.0, B.mat_granite_dark)
+				var lens_mats := [B.mat_signal_red, B.mat_signal_amber, B.mat_signal_green, B.mat_signal_green]
+				for li in range(4):
+					B.spawn_box(roads_root, Vector3(hx - 0.56 + float(li) * 0.373, hy, pole_pos.z), Vector3(0.24, 0.24, 0.38), 0.0, lens_mats[li])
 				# Pedestrian walk indicator box lower on the pole
 				B.spawn_box(roads_root, pole_pos + Vector3(0, 3.1, 0), Vector3(0.32, 0.48, 0.36), 0.0, B.mat_granite_dark)
 
@@ -1107,7 +1276,7 @@ func _extrude_ribbon(net: RoadNetwork, seg: Dictionary, slices: int, off_l: floa
 	for i in range(slices + 1):
 		var t: float = lerpf(t_start, t_end, float(i) / float(slices))
 		var c: Vector3 = net.sample_pos(seg, t)
-		if not seg["is_bridge"]:
+		if not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
 			c.y = maxf(c.y, TerrainField.sample_height(c.x, c.z) + 0.16)
 		var r: Vector3 = net.sample_right(seg, t)
 		if i > 0:
@@ -1242,10 +1411,7 @@ func _build_streetlamps(net: RoadNetwork, seg: Dictionary, spec: Dictionary, t_s
 				_spawn_bin(c + r * (hw + sw * 0.25) + fwd * 1.2)
 				_spawn_bench(c - r * edge - fwd * 4.0, yaw - PI * 0.5)
 			3:
-				if sw >= 3.0 and usable_len > 90.0 and i == count / 2:
-					_spawn_bus_stop(c + r * (hw + sw * 0.62), yaw + PI * 0.5)
-				else:
-					_spawn_bollards(c - r * (hw + 0.35), fwd)
+				_spawn_bollards(c - r * (hw + 0.35), fwd)
 
 func _spawn_bench(p: Vector3, yaw: float) -> void:
 	var fwd := Vector3(sin(yaw), 0, cos(yaw))
@@ -1267,16 +1433,17 @@ func _spawn_bollards(p: Vector3, fwd: Vector3) -> void:
 		var bo := B.add_mesh_node(roads_root, "Bollard", B.make_cyl(0.09, 0.11, 0.8), B.mat_granite_dark)
 		bo.position = p + fwd * (float(k) - 1.0) * 1.4 + Vector3(0, 0.4, 0)
 
-func _spawn_bus_stop(p: Vector3, yaw: float) -> void:
+func _spawn_bus_stop(p: Vector3, yaw: float, parent: Node3D = null, col_mat: Material = null) -> void:
+	var root: Node3D = parent if parent != null else roads_root
 	var fwd := Vector3(sin(yaw), 0, cos(yaw))
 	var side := Vector3(cos(yaw), 0, -sin(yaw))
-	B.spawn_box(roads_root, p + Vector3(0, 2.5, 0), Vector3(3.6, 0.12, 1.6), yaw, B.mat_aluminum)
-	B.spawn_box(roads_root, p + Vector3(0, 1.25, 0) - fwd * 0.75, Vector3(3.4, 2.4, 0.06), yaw, B.mat_car_glass)
+	B.spawn_box(root, p + Vector3(0, 2.5, 0), Vector3(3.6, 0.12, 1.6), yaw, B.mat_aluminum)
+	B.spawn_box(root, p + Vector3(0, 1.25, 0) - fwd * 0.75, Vector3(3.4, 2.4, 0.06), yaw, B.mat_car_glass)
 	for sx in [-1.7, 1.7]:
-		B.spawn_box(roads_root, p + side * sx + Vector3(0, 1.25, 0) - fwd * 0.7, Vector3(0.08, 2.5, 0.08), yaw, B.mat_aluminum)
-	B.spawn_box(roads_root, p + Vector3(0, 0.45, 0) - fwd * 0.45, Vector3(2.4, 0.08, 0.45), yaw, B.mat_wood_bench)
-	B.spawn_box(roads_root, p + side * 1.95 + Vector3(0, 1.4, 0), Vector3(0.12, 2.8, 0.12), yaw, B.mat_aluminum)
-	B.spawn_box(roads_root, p + side * 1.95 + Vector3(0, 2.6, 0), Vector3(0.5, 0.5, 0.06), yaw, B.mat_blue_accent)
+		B.spawn_box(root, p + side * sx + Vector3(0, 1.25, 0) - fwd * 0.7, Vector3(0.08, 2.5, 0.08), yaw, B.mat_aluminum)
+	B.spawn_box(root, p + Vector3(0, 0.45, 0) - fwd * 0.45, Vector3(2.4, 0.08, 0.45), yaw, B.mat_wood_bench)
+	B.spawn_box(root, p + side * 1.95 + Vector3(0, 1.4, 0), Vector3(0.12, 2.8, 0.12), yaw, B.mat_aluminum)
+	B.spawn_box(root, p + side * 1.95 + Vector3(0, 2.6, 0), Vector3(0.62, 0.62, 0.06), yaw, col_mat if col_mat != null else B.mat_blue_accent)
 
 func _spawn_arched_lamp(base_pos: Vector3, inward: Vector3, yaw: float) -> void:
 	var pole := B.make_cyl(0.09, 0.16, 7.4)
@@ -1300,6 +1467,297 @@ func _spawn_street_tree(pos: Vector3) -> void:
 	var sp2 := SphereMesh.new(); sp2.radius = 1.2 * sc; sp2.height = 2.1 * sc; sp2.radial_segments = 8; sp2.rings = 5
 	var cn2 := B.add_mesh_node(roads_root, "StTreeCan2", sp2, B.mat_street_tree_fol)
 	cn2.position = pos + Vector3(0.7 * sc, 0.3 + 4.9 * sc, -0.4 * sc)
+
+# ---------------------------------------------------------------------------
+# Grade-separated roads: viaducts (고가), tunnel portals (터널), expressway sound walls (방음벽)
+# ---------------------------------------------------------------------------
+func _build_viaduct(net: RoadNetwork, seg: Dictionary, spec: Dictionary, slices: int, t0: float, t1: float) -> void:
+	var tw: float = spec["asphalt_w"] * 0.5 + spec["sidewalk_w"] + 0.4
+	# Box girder under the deck and concrete parapets
+	B.add_mesh_node(roads_root, "Girder_%d" % seg["id"], _extrude_ribbon(net, seg, slices, -tw * 0.86, tw * 0.86, -0.1, 2.0, t0, t1), B.mat_concrete)
+	B.add_mesh_node(roads_root, "DeckEdge_%d" % seg["id"], _extrude_ribbon(net, seg, slices, -tw, tw, 0.05, 0.6, t0, t1), B.mat_concrete)
+	B.add_mesh_node(roads_root, "ParapetL_%d" % seg["id"], _extrude_ribbon(net, seg, slices, -tw, -tw + 0.35, 1.25, 1.2, t0, t1), B.mat_concrete)
+	B.add_mesh_node(roads_root, "ParapetR_%d" % seg["id"], _extrude_ribbon(net, seg, slices, tw - 0.35, tw, 1.25, 1.2, t0, t1), B.mat_concrete)
+	# Piers every ~34 m wherever the deck is clear of the ground
+	var L: float = seg["length"]
+	var n := maxi(1, int(L / 34.0))
+	for i in range(n + 1):
+		var t := (float(i) + 0.5) / float(n + 1)
+		var c := net.sample_pos(seg, t)
+		var gy := TerrainField.sample_height(c.x, c.z)
+		var base_y := maxf(gy, TerrainField.WATER_LEVEL - 2.0)
+		var clear := c.y - 2.0 - base_y
+		if clear < 2.5:
+			continue
+		var tan_v := net.sample_tangent(seg, t)
+		var yaw := atan2(tan_v.x, tan_v.z)
+		B.spawn_box(roads_root, Vector3(c.x, base_y + clear * 0.5 - 0.5, c.z), Vector3(2.4, clear + 1.0, 2.0), yaw, B.mat_concrete)
+		B.spawn_box(roads_root, Vector3(c.x, c.y - 2.6, c.z), Vector3(tw * 1.5, 1.3, 2.6), yaw, B.mat_concrete)
+		B.spawn_box(roads_root, Vector3(c.x, base_y + 0.4, c.z), Vector3(4.0, 0.8, 3.6), yaw, B.mat_granite_dark)
+
+func _tunnel_depth(net: RoadNetwork, seg: Dictionary, t: float) -> float:
+	var c := net.sample_pos(seg, t)
+	return TerrainField.sample_height(c.x, c.z) - c.y
+
+func _build_tunnel_portals(net: RoadNetwork, seg: Dictionary, spec: Dictionary) -> void:
+	var steps := 80
+	var portals: Array = []
+	for ends in [[0, 1], [steps, -1]]:
+		var i: int = ends[0]
+		while i >= 0 and i <= steps:
+			if _tunnel_depth(net, seg, float(i) / float(steps)) > 1.2:
+				portals.append([float(i) / float(steps), ends[1]])
+				break
+			i += ends[1]
+	if portals.size() < 2 or portals[0][0] >= portals[1][0]:
+		return
+	var ow: float = spec["asphalt_w"] + 2.6
+	for pt in portals:
+		var t: float = pt[0]
+		var c := net.sample_pos(seg, t)
+		var tan_v := net.sample_tangent(seg, t) * float(pt[1])
+		var right := Vector3(-tan_v.z, 0, tan_v.x).normalized()
+		var yaw := atan2(tan_v.x, tan_v.z)
+		var face := c - tan_v * 0.5
+		var oh := 7.2
+		var wall_h := oh + 3.0
+		var side_w := 3.2
+		# Portal face with an arched-look opening (piers + lintel + dark recess)
+		B.spawn_box(roads_root, face + right * (ow * 0.5 + side_w * 0.5) + Vector3(0, wall_h * 0.5 - 1.0, 0), Vector3(side_w, wall_h, 1.8), yaw, B.mat_concrete)
+		B.spawn_box(roads_root, face - right * (ow * 0.5 + side_w * 0.5) + Vector3(0, wall_h * 0.5 - 1.0, 0), Vector3(side_w, wall_h, 1.8), yaw, B.mat_concrete)
+		B.spawn_box(roads_root, face + Vector3(0, oh + (wall_h - oh) * 0.5 - 1.0, 0), Vector3(ow, wall_h - oh, 1.8), yaw, B.mat_concrete)
+		B.spawn_box(roads_root, face + Vector3(0, oh - 0.6, 0), Vector3(ow, 0.5, 2.2), yaw, B.mat_granite_dark)
+		B.spawn_box(roads_root, c + tan_v * 3.0 + Vector3(0, oh * 0.5 - 0.6, 0), Vector3(ow, oh, 6.0), yaw, B.mat_tunnel_dark)
+		# Wing walls holding back the cut slope, stepping down towards the approach
+		for sgn in [-1.0, 1.0]:
+			for k in range(3):
+				var wl := 5.0
+				var hk := wall_h * (0.8 - float(k) * 0.25)
+				var wp: Vector3 = face + right * sgn * (ow * 0.5 + side_w * 0.6 + float(k) * 1.6) - tan_v * (wl * 0.5 + float(k) * wl)
+				B.spawn_box(roads_root, wp + Vector3(0, hk * 0.5 - 1.0, 0), Vector3(1.0, hk, wl), yaw, B.mat_concrete)
+
+		# Tunnel lights band
+		B.spawn_box(roads_root, face + Vector3(0, oh + 1.4, -0.0) - tan_v * 0.95, Vector3(ow * 0.5, 0.6, 0.1), yaw, B.mat_lamp_glow)
+
+func _build_sound_walls(net: RoadNetwork, seg: Dictionary, spec: Dictionary, slices: int, t0: float, t1: float) -> void:
+	var off: float = spec["asphalt_w"] * 0.5 + spec["sidewalk_w"] - 0.2
+	for sgn in [-1.0, 1.0]:
+		var a: float = sgn * off
+		var b: float = sgn * (off + 0.35)
+		var lo := minf(a, b)
+		var hi := maxf(a, b)
+		B.add_mesh_node(roads_root, "WallBase_%d" % seg["id"], _extrude_ribbon(net, seg, slices, lo, hi, 1.1, 1.3, t0, t1), B.mat_concrete)
+		B.add_mesh_node(roads_root, "WallPanel_%d" % seg["id"], _extrude_ribbon(net, seg, slices, lo + 0.08, hi - 0.08, 4.4, 3.3, t0, t1), B.mat_sound_wall)
+		B.add_mesh_node(roads_root, "WallRail_%d" % seg["id"], _extrude_ribbon(net, seg, slices, lo - 0.05, hi + 0.05, 4.6, 0.25, t0, t1), B.mat_aluminum)
+	# Median barrier
+	B.add_mesh_node(roads_root, "Median_%d" % seg["id"], _extrude_ribbon(net, seg, slices, -0.35, 0.35, 0.95, 0.8, t0, t1), B.mat_concrete)
+
+# ---------------------------------------------------------------------------
+# Public transit visuals
+# ---------------------------------------------------------------------------
+func _line_mat(col: Color, alpha: float = 0.92) -> StandardMaterial3D:
+	var key := col.to_html(false) + str(alpha)
+	if _overlay_line_mats.has(key):
+		return _overlay_line_mats[key]
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = Color(col.r, col.g, col.b, alpha)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.no_depth_test = true
+	m.render_priority = 2
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_overlay_line_mats[key] = m
+	return m
+
+# Flat ribbon draped over the terrain through the given points (overlay only)
+func _strip_mesh(pts: PackedVector3Array, width: float, lift: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var dense := PackedVector3Array()
+	for i in range(pts.size() - 1):
+		var a := pts[i]
+		var b := pts[i + 1]
+		var n := maxi(1, int(Vector2(b.x - a.x, b.z - a.z).length() / 24.0))
+		for k in range(n):
+			dense.append(a.lerp(b, float(k) / float(n)))
+	dense.append(pts[pts.size() - 1])
+	for i in range(dense.size() - 1):
+		var a := dense[i]
+		var b := dense[i + 1]
+		var d := Vector3(b.x - a.x, 0, b.z - a.z)
+		if d.length_squared() < 1e-4:
+			continue
+		var rr := Vector3(-d.z, 0, d.x).normalized() * width * 0.5
+		var ya := maxf(TerrainField.sample_height(a.x, a.z), maxf(a.y, TerrainField.WATER_LEVEL)) + lift
+		var yb := maxf(TerrainField.sample_height(b.x, b.z), maxf(b.y, TerrainField.WATER_LEVEL)) + lift
+		var a0 := Vector3(a.x, ya, a.z) - rr
+		var a1 := Vector3(a.x, ya, a.z) + rr
+		var b0 := Vector3(b.x, yb, b.z) - rr
+		var b1 := Vector3(b.x, yb, b.z) + rr
+		for v in [a0, b0, b1, a0, b1, a1]:
+			st.add_vertex(v)
+	return st.commit()
+
+func rebuild_transit(sim: CitySimulation) -> void:
+	if sim.transit_version == _transit_version:
+		return
+	_transit_version = sim.transit_version
+	_clear_children(transit_root)
+	_clear_children(transit_overlay)
+	_train_paths.clear()
+	# Metro lines: straight bored tunnels between stations, drawn above ground in the overlay
+	for l in sim.metro_lines:
+		var pts := PackedVector3Array()
+		for bid in l["stations"]:
+			var b := sim.get_building(bid)
+			if not b.is_empty():
+				pts.append(b["pos"])
+		if pts.size() < 1:
+			continue
+		var col: Color = l["color"]
+		if pts.size() >= 2:
+			B.add_mesh_node(transit_overlay, "MetroCasing", _strip_mesh(pts, 22.0, 3.0), _line_mat(Color(1, 1, 1), 0.85))
+			B.add_mesh_node(transit_overlay, "Metro_%d" % l["id"], _strip_mesh(pts, 15.0, 3.2), _line_mat(col))
+			var cum := PackedFloat32Array([0.0])
+			for i in range(1, pts.size()):
+				cum.append(cum[i - 1] + pts[i - 1].distance_to(pts[i]))
+			var trains: Array = []
+			var nt := clampi(int(cum[cum.size() - 1] / 900.0) + 1, 1, 6)
+			for k in range(nt):
+				var box := BoxMesh.new()
+				box.size = Vector3(9.0, 4.0, 46.0)
+				var tn := B.add_mesh_node(transit_overlay, "Train", box, _line_mat(col.lightened(0.25), 1.0))
+				tn.set_meta("phase", float(k) / float(nt))
+				trains.append(tn)
+			_train_paths.append({"pts": pts, "cum": cum, "len": cum[cum.size() - 1], "nodes": trains})
+		for p in pts:
+			var ring := B.add_mesh_node(transit_overlay, "StationRing", B.make_cyl(19.0, 19.0, 1.2), _line_mat(col, 1.0))
+			ring.position = Vector3(p.x, TerrainField.sample_height(p.x, p.z) + 3.6, p.z)
+			var dot := B.add_mesh_node(transit_overlay, "StationDot", B.make_cyl(12.0, 12.0, 1.4), _line_mat(Color(1, 1, 1), 1.0))
+			dot.position = ring.position + Vector3(0, 0.3, 0)
+	# Bus lines follow their road route
+	for l in sim.bus_lines:
+		var col: Color = l["color"]
+		var cm := B.std_mat(col, 0.5, 0.1)
+		for p in l["stops"]:
+			var sn := sim.snap_bus_stop(p)
+			if not sn.is_empty():
+				_spawn_bus_stop(sn["pos"] + Vector3(0, 0.3, 0), sn["yaw"] + PI * 0.5, transit_root, cm)
+			var mk := B.add_mesh_node(transit_overlay, "BusStop", B.make_cyl(7.0, 7.0, 1.0), _line_mat(col, 1.0))
+			mk.position = Vector3(p.x, TerrainField.sample_height(p.x, p.z) + 2.6, p.z)
+		if not l["ok"]:
+			continue
+		var bp := PackedVector3Array()
+		var nodes_l: Array = l["nodes"]
+		for k in range((l["segs"] as Array).size()):
+			var sid: int = l["segs"][k]
+			if not sim.roads.segments.has(sid):
+				continue
+			var sg: Dictionary = sim.roads.segments[sid]
+			var poly: PackedVector3Array = sg["poly"]
+			var fwd: bool = sg["start_id"] == nodes_l[k]
+			for j in range(poly.size()):
+				bp.append(poly[j] if fwd else poly[poly.size() - 1 - j])
+		if bp.size() >= 2:
+			B.add_mesh_node(transit_overlay, "Bus_%d" % l["id"], _strip_mesh(bp, 6.0, 2.2), _line_mat(col, 0.85))
+	B.batch(transit_root, 256.0)
+
+func set_transit_overlay(on: bool) -> void:
+	transit_overlay.visible = on
+
+func _animate_trains() -> void:
+	var t := Time.get_ticks_msec() * 0.001
+	for tp in _train_paths:
+		var L: float = tp["len"]
+		if L < 1.0:
+			continue
+		var pts: PackedVector3Array = tp["pts"]
+		var cum: PackedFloat32Array = tp["cum"]
+		for tn in tp["nodes"]:
+			# Ping-pong along the line at ~90 km/h (sped up for readability)
+			var u: float = fposmod(t * 60.0 / L + float(tn.get_meta("phase")) * 2.0, 2.0)
+			var s: float = (u if u <= 1.0 else 2.0 - u) * L
+			var i := 1
+			while i < cum.size() - 1 and cum[i] < s:
+				i += 1
+			var a := pts[i - 1]
+			var b := pts[i]
+			var seg_l := maxf(0.01, cum[i] - cum[i - 1])
+			var p := a.lerp(b, clampf((s - cum[i - 1]) / seg_l, 0.0, 1.0))
+			var d := Vector3(b.x - a.x, 0, b.z - a.z)
+			p.y = maxf(TerrainField.sample_height(p.x, p.z), TerrainField.WATER_LEVEL) + 6.0
+			(tn as Node3D).position = p
+			if d.length_squared() > 0.01:
+				(tn as Node3D).rotation = Vector3(0, atan2(d.x, d.z), 0)
+
+# Transmission lines (송전탑) striding over the hills towards the city's substations
+func _build_power_lines() -> void:
+	var cx := TerrainField.WORLD_CENTER
+	var cz := TerrainField.WORLD_CENTER
+	var root := Node3D.new()
+	root.name = "PowerLines"
+	forest_root.add_child(root)
+	for line in [[Vector2(cx + 3400.0, cz - 3200.0), Vector2(cx + 950.0, cz - 700.0)], [Vector2(cx - 4200.0, cz - 2600.0), Vector2(cx - 1300.0, cz - 650.0)],
+			[Vector2(cx + 1500.0, cz + 4200.0), Vector2(cx + 900.0, cz + 900.0)]]:
+		var a: Vector2 = line[0]
+		var b: Vector2 = line[1]
+		var n := maxi(2, int(a.distance_to(b) / 330.0))
+		var prev_tops: Array = []
+		for i in range(n + 1):
+			var p2 := a.lerp(b, float(i) / float(n)) + Vector2(sin(float(i) * 1.7) * 30.0, cos(float(i) * 1.3) * 30.0)
+			var gy := TerrainField.sample_height(p2.x, p2.y)
+			if gy < TerrainField.WATER_LEVEL + 0.5:
+				prev_tops = []
+				continue
+			var base := Vector3(p2.x, gy, p2.y)
+			var dir := Vector3(b.x - a.x, 0, b.y - a.y).normalized()
+			var side := Vector3(-dir.z, 0, dir.x)
+			var th := 54.0
+			var tops: Array = _spawn_pylon(root, base, dir, side, th)
+			if prev_tops.size() == tops.size():
+				for k in range(tops.size()):
+					var p0: Vector3 = prev_tops[k]
+					var p1: Vector3 = tops[k]
+					var steps := 6
+					var last := p0
+					for s in range(1, steps + 1):
+						var u := float(s) / float(steps)
+						var cur := p0.lerp(p1, u)
+						cur.y -= 4.0 * 9.0 * u * (1.0 - u)
+						B.spawn_beam(root, last, cur, 0.22, B.mat_granite_dark)
+						last = cur
+			prev_tops = tops
+			_clear_trees_circle(base, 9.0)
+	B.batch(root, 1024.0)
+
+func _spawn_pylon(root: Node3D, base: Vector3, dir: Vector3, side: Vector3, th: float) -> Array:
+	var bw := 4.5
+	var tw := 1.2
+	var corners := [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]
+	var tops_c: Array = []
+	for c in corners:
+		var bot: Vector3 = base + side * c.x * bw + dir * c.y * bw
+		var top: Vector3 = base + side * c.x * tw + dir * c.y * tw + Vector3(0, th, 0)
+		B.spawn_beam(root, bot, top, 0.65, B.mat_aluminum)
+		tops_c.append(top)
+	# Lattice bracing
+	for lvl in [0.25, 0.5, 0.75]:
+		var w: float = lerpf(bw, tw, lvl)
+		var y: float = th * float(lvl)
+		for k in range(4):
+			var c0: Vector2 = corners[k]
+			var c1: Vector2 = corners[(k + 1) % 4]
+			B.spawn_beam(root, base + side * c0.x * w + dir * c0.y * w + Vector3(0, y, 0), base + side * c1.x * w + dir * c1.y * w + Vector3(0, y, 0), 0.32, B.mat_aluminum)
+	# Three cross-arms carrying the conductors
+	var out: Array = []
+	for k in range(3):
+		var y := th * (0.72 + float(k) * 0.12)
+		var arm := 7.5 - float(k) * 1.5
+		B.spawn_beam(root, base + side * -arm + Vector3(0, y, 0), base + side * arm + Vector3(0, y, 0), 0.5, B.mat_aluminum)
+		out.append(base + side * -arm + Vector3(0, y - 1.6, 0))
+		out.append(base + side * arm + Vector3(0, y - 1.6, 0))
+	B.spawn_beam(root, base + Vector3(0, th, 0), base + Vector3(0, th + 4.0, 0), 0.2, B.mat_aluminum)
+	return out
 
 static func _clear_children(node: Node) -> void:
 	for c in node.get_children():

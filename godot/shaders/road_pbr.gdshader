@@ -10,6 +10,8 @@ uniform float has_start_xwalk = 0.0;
 uniform float has_end_xwalk = 0.0;
 uniform float congestion_tint = 0.0;
 uniform float road_w = 8.0;
+uniform float school_zone = 0.0;   // 어린이 보호구역: red anti-skid pavement
+uniform float bus_lane = 0.0;      // 버스전용차로: blue lane line
 global uniform float city_night;
 
 varying vec3 v_world_pos;
@@ -102,6 +104,7 @@ void fragment() {
 			col = mix(col, lane_color, 0.88);
 		}
 
+		col = mix(col, vec3(0.52, 0.15, 0.11) * (0.85 + 0.3 * fract(sin(dot(floor(UV * 40.0), vec2(12.9, 78.2))) * 437.5)), school_zone * 0.62);
 		// Main carriageway markings (cleanly terminated before crosswalks!)
 		if (!in_start_clear && !in_end_clear) {
 			// Crisp outer white shoulder lines
@@ -117,7 +120,11 @@ void fragment() {
 			float dash = step(0.625, fract(dist_start / 8.0));
 			if (lane_count == 4) {
 				float l4 = (1.0 - step(0.010, abs(uv.x - 0.25))) + (1.0 - step(0.010, abs(uv.x - 0.75)));
-				col = mix(col, lane_color, clamp(l4, 0.0, 1.0) * dash * 0.84);
+				if (bus_lane > 0.5) {
+					col = mix(col, vec3(0.10, 0.36, 0.86), clamp(l4 * 1.6, 0.0, 1.0) * 0.92);
+				} else {
+					col = mix(col, lane_color, clamp(l4, 0.0, 1.0) * dash * 0.84);
+				}
 			} else if (lane_count >= 6) {
 				float l6 = (1.0 - step(0.008, abs(uv.x - 0.1667)))
 					+ (1.0 - step(0.008, abs(uv.x - 0.3333)))

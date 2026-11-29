@@ -77,6 +77,18 @@ jobs:
           export/android/debug_keystore_pass = "android"
           EOF
 
+      - name: Resolve game version (project.godot) & sync presets
+        run: |
+          set -e
+          VER=$(grep -oP 'config/version="\K[^"]+' godot/project.godot)
+          [ -n "$VER" ] || { echo "config/version missing"; exit 1; }
+          IFS=. read -r MA MI PA <<< "$VER"
+          CODE=$((MA * 10000 + MI * 100 + PA))
+          sed -i -E "s/^version\/name=\"[^\"]*\"/version\/name=\"$VER\"/; s/^version\/code=[0-9]+/version\/code=$CODE/" godot/export_presets.cfg
+          awk -v v="$VER" '/^## \[/{ if (take) exit; if (index($0, "## [" v "]") == 1) { take=1; next } } take' CHANGELOG.md > release-notes.md
+          echo "GAME_VERSION=$VER" >> "$GITHUB_ENV"
+          echo "Building Metroville 3D v$VER (versionCode $CODE)"
+
       - name: Import & Export Signed Metroville3D-Android.apk
         env:
           GODOT_ANDROID_KEYSTORE_RELEASE_PATH: /tmp/keys/metroville-release.keystore
@@ -115,12 +127,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          TAG="v1.0.0-android"
+          TAG="v${GAME_VERSION}-android"
           APK="godot/builds/android/Metroville3D-Android.apk"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK" --clobber
           else
             gh release create "$TAG" "$APK" \
-              --title "Metroville 3D — Android APK (Godot 4.3)" \
-              --notes "안드로이드 스마트폰·태블릿용 네이티브 설치 파일(\`Metroville3D-Android.apk\`, arm64-v8a + armeabi-v7a)입니다. 4km×4km 광역 지형, 1손가락 이동·배치, 2손가락 핀치 줌·회전 제스처를 지원합니다."
+              --title "Metroville 3D v${GAME_VERSION} — Android APK" \
+              --notes-file release-notes.md
           fi

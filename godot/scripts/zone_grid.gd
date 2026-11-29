@@ -4,21 +4,40 @@ extends RefCounted
 # Road-side zoning cells (8m x 8m, up to 4 rows deep) generated automatically along every
 # zonable road segment — the core of district-style growth city builders.
 
-enum Zone { NONE = 0, RES_LOW = 1, RES_HIGH = 2, COM_LOW = 3, COM_HIGH = 4, OFFICE = 5, IND = 6 }
+enum Zone { NONE = 0, RES_LOW = 1, RES_HIGH = 2, COM_LOW = 3, COM_HIGH = 4, OFFICE = 5, IND = 6, RES_MID = 7, MIXED = 8 }
 
 const CELL: float = 8.0
 const DEPTH: int = 4
 const END_CLEAR: float = 9.0
 const BUCKET: float = 32.0
 
+# Korean land-use zones (국토계획법 용도지역) with Seoul-ordinance FAR (용적률) / BCR (건폐율) limits.
+# Colours follow the standard urban-planning map palette: 주거 yellow → orange, 상업 pink → red, 공업 violet.
 const ZONE_INFO := {
-	Zone.RES_LOW:  {"name": "저밀도 주거", "btype": "res_low",  "color": Color(0.36, 0.86, 0.36), "fw": [2], "fd": [2]},
-	Zone.RES_HIGH: {"name": "고밀도 주거", "btype": "res_high", "color": Color(0.10, 0.62, 0.22), "fw": [2, 3], "fd": [3, 3]},
-	Zone.COM_LOW:  {"name": "저밀도 상업", "btype": "com_low",  "color": Color(0.36, 0.62, 1.00), "fw": [2], "fd": [2]},
-	Zone.COM_HIGH: {"name": "고밀도 상업", "btype": "com_high", "color": Color(0.12, 0.34, 0.86), "fw": [3, 2], "fd": [3, 3]},
-	Zone.OFFICE:   {"name": "업무 지구",   "btype": "office",   "color": Color(0.32, 0.86, 0.92), "fw": [3], "fd": [3]},
-	Zone.IND:      {"name": "산업 지구",   "btype": "ind",      "color": Color(0.96, 0.74, 0.16), "fw": [3, 2], "fd": [4, 3]}
+	Zone.RES_LOW:  {"name": "제1종 일반주거", "short": "1종 주거", "btype": "res_low",  "color": Color(1.00, 0.93, 0.50), "fw": [2], "fd": [2],
+		"far": 150, "bcr": 60, "desc": "단독·다가구 주택 (4층 이하)"},
+	Zone.RES_MID:  {"name": "제2종 일반주거", "short": "2종 주거", "btype": "res_mid",  "color": Color(0.99, 0.80, 0.22), "fw": [2], "fd": [3],
+		"far": 200, "bcr": 60, "desc": "다세대·빌라 (1층 필로티 주차)"},
+	Zone.RES_HIGH: {"name": "제3종 일반주거", "short": "3종 주거", "btype": "res_high", "color": Color(0.93, 0.62, 0.08), "fw": [2, 3], "fd": [3, 3],
+		"far": 250, "bcr": 50, "desc": "중고층 아파트"},
+	Zone.MIXED:    {"name": "준주거", "short": "준주거", "btype": "mixed", "color": Color(0.93, 0.42, 0.14), "fw": [3, 2], "fd": [3, 3],
+		"far": 400, "bcr": 60, "desc": "주상복합·오피스텔 (저층 상가 + 주거)"},
+	Zone.COM_LOW:  {"name": "근린상업", "short": "근린상업", "btype": "com_low",  "color": Color(1.00, 0.62, 0.72), "fw": [2], "fd": [2],
+		"far": 600, "bcr": 60, "desc": "동네 상가·근린생활시설"},
+	Zone.COM_HIGH: {"name": "일반상업", "short": "일반상업", "btype": "com_high", "color": Color(0.93, 0.33, 0.50), "fw": [3, 2], "fd": [3, 3],
+		"far": 800, "bcr": 60, "desc": "대형 상업·판매시설"},
+	Zone.OFFICE:   {"name": "중심상업 (업무)", "short": "중심상업", "btype": "office",   "color": Color(0.80, 0.10, 0.22), "fw": [3], "fd": [3],
+		"far": 1000, "bcr": 60, "desc": "업무 빌딩·본사 (도심 업무지구)"},
+	Zone.IND:      {"name": "준공업", "short": "준공업", "btype": "ind",      "color": Color(0.66, 0.52, 0.95), "fw": [3, 2], "fd": [4, 3],
+		"far": 400, "bcr": 70, "desc": "공장·물류창고"}
 }
+const ZONE_ORDER := [Zone.RES_LOW, Zone.RES_MID, Zone.RES_HIGH, Zone.MIXED, Zone.COM_LOW, Zone.COM_HIGH, Zone.OFFICE, Zone.IND]
+
+static func zone_of_btype(btype: String) -> int:
+	for z in ZONE_INFO.keys():
+		if ZONE_INFO[z]["btype"] == btype:
+			return z
+	return Zone.NONE
 
 var cells: Dictionary = {}       # id -> cell dict
 var seg_cells: Dictionary = {}   # seg_id -> Array[int]
@@ -108,7 +127,9 @@ func remove_segment_cells(seg_ids: Array) -> Array:
 
 func _road_clear(net: RoadNetwork, pos: Vector3, own_seg: int) -> bool:
 	var p2 := Vector2(pos.x, pos.z)
-	for seg in net.segments.values():
+	for seg in net.segments_near(Rect2(p2 - Vector2(40, 40), Vector2(80, 80))):
+		if int(seg.get("elev", 0)) < 0:
+			continue   # tunnels run underground
 		var hw: float = RoadNetwork.half_total_width(seg["type"]) + CELL * 0.5 - 0.6
 		var bb: Rect2 = seg["aabb"]
 		if not bb.grow(hw).has_point(p2):
@@ -131,7 +152,7 @@ func _spot_free(pos: Vector3, min_d: float) -> bool:
 
 func generate_for_segment(net: RoadNetwork, seg: Dictionary) -> void:
 	var spec: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
-	if not spec["zoning"] or seg["is_bridge"]:
+	if not spec["zoning"] or seg["is_bridge"] or int(seg.get("elev", 0)) != 0:
 		return
 	var length: float = seg["length"]
 	var usable: float = length - END_CLEAR * 2.0

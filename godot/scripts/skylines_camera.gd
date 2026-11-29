@@ -24,12 +24,12 @@ var _prev_pinch_dist: float = 0.0
 var _prev_two_center := Vector2.ZERO
 
 const MIN_DIST: float = 30.0
-const MAX_DIST: float = 1800.0
+const MAX_DIST: float = 11000.0
 
 func _ready() -> void:
 	fov = 40.0
 	near = 1.0
-	far = 9500.0
+	far = 60000.0
 	snap_immediately()
 
 func focus_on(world_pos: Vector3, zoom_dist: float = 155.0) -> void:
@@ -41,10 +41,10 @@ func focus_on(world_pos: Vector3, zoom_dist: float = 155.0) -> void:
 	distance = clampf(minf(distance, zoom_dist), MIN_DIST, MAX_DIST)
 
 func set_satellite_overview() -> void:
-	target = Vector3(TerrainField.WORLD_CENTER, 26.0, TerrainField.WORLD_CENTER - 160.0)
+	target = Vector3(TerrainField.WORLD_CENTER - 400.0, 26.0, TerrainField.WORLD_CENTER + 600.0)
 	yaw_deg = 18.0
-	pitch_deg = 30.0
-	distance = 1380.0
+	pitch_deg = 42.0
+	distance = 5200.0
 
 func set_downtown_view() -> void:
 	target = Vector3(TerrainField.WORLD_CENTER - 30.0, 24.0, TerrainField.WORLD_CENTER - 10.0)
@@ -60,7 +60,7 @@ func snap_immediately() -> void:
 	_apply_transform()
 
 static func min_pitch_for(dist: float) -> float:
-	return lerpf(10.0, 34.0, clampf((dist - 60.0) / 1500.0, 0.0, 1.0))
+	return lerpf(10.0, 34.0, clampf((dist - 60.0) / 1500.0, 0.0, 1.0)) + clampf((dist - 3000.0) / 8000.0, 0.0, 1.0) * 30.0
 
 func _zoom_at(screen_pos: Vector2, factor: float) -> void:
 	var new_dist := clampf(distance * factor, MIN_DIST, MAX_DIST)
@@ -196,6 +196,8 @@ func _process(delta: float) -> void:
 	var eff_pitch := maxf(pitch_deg, min_pitch_for(distance))
 	_cur_pitch = lerpf(_cur_pitch, eff_pitch, k)
 	_cur_dist = lerpf(_cur_dist, distance, k)
+	# Keep depth precision usable over a 16 km region (matters most for 24-bit depth on GL Compatibility)
+	near = clampf(_cur_dist * 0.012, 0.8, 60.0)
 	_apply_transform()
 
 func _apply_transform() -> void:

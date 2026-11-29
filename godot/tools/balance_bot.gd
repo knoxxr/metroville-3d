@@ -9,6 +9,7 @@ var plan: Array = []
 var plan_i := 0
 var water_spots: Array = []
 var wind_spots: Array = []
+var env_spots: Array = []
 var services_built := {}
 var log_rows: Array = []
 
@@ -71,12 +72,24 @@ func _init() -> void:
 				var b1: int = sim.state["treasury"]
 				if _place_any("water", water_spots):
 					spent_util += b1 - sim.state["treasury"]
+			# Garbage & sewage (기피시설 kept away from housing)
+			if int(sim.state["population"]) > 1300 and float(sim.state["garbage_cap"]) < float(sim.state["garbage_prod"]) * 1.1:
+				var gt := "incinerator" if sim.is_building_unlocked("incinerator") and sim.state["treasury"] > 90000 else "landfill"
+				var b3: int = sim.state["treasury"]
+				if _place_any(gt, env_spots):
+					spent_util += b3 - sim.state["treasury"]
+			if int(sim.state["population"]) > 3600 and sim.is_building_unlocked("sewage") and float(sim.state["sewage_cap"]) < float(sim.state["water_use"]) * 1.05:
+				var b4: int = sim.state["treasury"]
+				if _place_any("sewage", env_spots):
+					spent_util += b4 - sim.state["treasury"]
 		if scenario == "full":
 			var pop: int = sim.state["population"]
-			for bt in ["park", "fire", "hospital", "school", "police", "park", "university", "fire", "police", "school", "hospital", "landmark"]:
+			for bt in ["park", "fire", "hospital", "school", "police", "park", "university", "fire", "police", "school", "hospital", "welfare", "drain_pump", "landmark"]:
 				var want := 1 + pop / 4000
 				if bt == "park": want = 1 + pop / 1500
 				if bt == "landmark" or bt == "university": want = 1
+				if bt == "welfare": want = pop / 6000
+				if bt == "drain_pump": want = pop / 5000
 				if services_built.get(bt, 0) >= want:
 					continue
 				if not sim.is_building_unlocked(bt):
@@ -103,7 +116,9 @@ func _init() -> void:
 			s["day"], unusable, s["population"], s["treasury"], s["daily_net"], s["daily_income"], s["daily_upkeep"],
 			s["demand_r"], s["demand_c"], s["demand_i"], s["demand_o"], s["happiness"], s["unemployment"],
 			sim.buildings.size(), aband, probs, s["milestone"], s["power_use"], s["power_prod"], s["water_use"], s["water_prod"],
-			s["goods_ratio"], s["avg_land_value"], s["traffic_flow"]])
+			s["goods_ratio"], s["avg_land_value"], s["traffic_flow"]]
+			+ " pm=%.0f gar=%.2f sew=%.2f old=%.2f price=%d pir=%.1f" % [s["pm25"], s["garbage_ratio"], s["sewage_untreated"],
+			float(s["n_old"]) / maxf(1.0, float(s["n_child"]) + float(s["n_work"]) + float(s["n_old"])), int(s["house_price"]), s["pir"]])
 	var by_type := {}
 	for b in sim.buildings:
 		by_type[b["type"]] = by_type.get(b["type"], 0) + 1
@@ -181,6 +196,8 @@ func _find_spots() -> void:
 				break
 	for k in range(60):
 		wind_spots.append(_h(cx - 700.0 - float(k % 6) * 24.0, cz + 190.0 - float(k / 6) * 30.0))
+	for k in range(80):
+		env_spots.append(_h(cx - 950.0 - float(k % 8) * 70.0, cz - 150.0 - float(k / 8) * 70.0))
 
 func _place_any(bt: String, spots: Array) -> bool:
 	for p in spots:
