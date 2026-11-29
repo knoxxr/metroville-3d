@@ -204,6 +204,9 @@ static func _glyph_polys(kind: String) -> Array:
 				PackedVector2Array([Vector2(-0.48, -0.45), Vector2(0.48, -0.45), Vector2(0.48, -0.3), Vector2(-0.48, -0.3)])]
 		"pollution":
 			return [PackedVector2Array([Vector2(-0.5, 0.3), Vector2(-0.45, 0.0), Vector2(-0.2, -0.15), Vector2(-0.05, -0.4), Vector2(0.25, -0.35), Vector2(0.38, -0.08), Vector2(0.52, 0.05), Vector2(0.52, 0.3)])]
+		"fire":
+			return [PackedVector2Array([Vector2(0.0, -0.62), Vector2(0.30, -0.12), Vector2(0.38, 0.22), Vector2(0.20, 0.52), Vector2(-0.20, 0.52),
+				Vector2(-0.38, 0.22), Vector2(-0.28, -0.08), Vector2(-0.12, 0.12)])]
 		"abandoned":
 			return [PackedVector2Array([Vector2(-0.48, -0.36), Vector2(-0.36, -0.48), Vector2(0.48, 0.36), Vector2(0.36, 0.48)]),
 				PackedVector2Array([Vector2(0.36, -0.48), Vector2(0.48, -0.36), Vector2(-0.36, 0.48), Vector2(-0.48, 0.36)])]
@@ -216,6 +219,7 @@ static func make_problem_icon(kind: String, sz: int) -> Image:
 		"goods": bg = Color(0.92, 0.52, 0.10)
 		"pollution": bg = Color(0.50, 0.36, 0.16)
 		"abandoned": bg = Color(0.24, 0.24, 0.27)
+		"fire": bg = Color(0.95, 0.40, 0.08)
 	var polys := _glyph_polys(kind)
 	var ss := 3
 	for y in range(sz):

@@ -792,7 +792,7 @@ func _build_econ_panel() -> void:
 	for k in [["income_res", "주거세"], ["income_com", "상업세"], ["income_ind", "산업세"], ["income_off", "업무세"]]:
 		_econ_labels[k[0]] = _econ_row(left, k[1])
 	right.add_child(_label("지출 (일)", 13, Color(1.0, 0.5, 0.48)))
-	for k in [["upkeep_roads", "도로 유지비"], ["upkeep_services", "공공시설 유지비"]]:
+	for k in [["upkeep_roads", "도로 유지비"], ["upkeep_services", "공공시설·발전소 유지비"], ["upkeep_import", "상품 수입 비용"]]:
 		_econ_labels[k[0]] = _econ_row(right, k[1])
 	_econ_labels["daily_net"] = _econ_row(right, "순이익")
 
@@ -843,7 +843,7 @@ func _econ_row(parent: VBoxContainer, name_s: String) -> Label:
 func _refresh_econ(s: Dictionary) -> void:
 	for k in ["income_res", "income_com", "income_ind", "income_off"]:
 		(_econ_labels[k] as Label).text = "+₩" + _fmt_num(s[k])
-	for k in ["upkeep_roads", "upkeep_services"]:
+	for k in ["upkeep_roads", "upkeep_services", "upkeep_import"]:
 		(_econ_labels[k] as Label).text = "-₩" + _fmt_num(s[k])
 	var net: int = s["daily_net"]
 	var nl: Label = _econ_labels["daily_net"]
@@ -967,7 +967,7 @@ func _build_menu_panel() -> void:
 		qb.pressed.connect(func(): quality_changed.emit(lv))
 		qh.add_child(qb)
 		_quality_buttons.append(qb)
-	var help := _label("조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도\n· B 철거 · I 정보뷰 · R 건물 회전\n· Esc: 도구 취소", 12, TEXT_DIM)
+	var help := _label("팁: 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도\n· B 철거 · I 정보뷰 · R 건물 회전\n· Esc: 도구 취소", 12, TEXT_DIM)
 	vb.add_child(help)
 
 func set_quality_label(_name: String, q: int) -> void:
@@ -1090,6 +1090,7 @@ func _refresh_inspector(b: Dictionary) -> void:
 		_insp_bar.visible = false
 	var status := "운영 중"
 	if b["status"] == "building": status = "건설 중..."
+	elif b["status"] == "burning": status = "화재 발생! (소방서 커버리지 필요)"
 	elif b["status"] == "abandoned": status = "버려짐"
 	var lines: Array[String] = []
 	lines.append("상태: %s" % status)

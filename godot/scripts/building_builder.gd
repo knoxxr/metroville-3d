@@ -121,12 +121,17 @@ func build_building(b: Dictionary) -> Node3D:
 				_build_skyscraper_detail(root, fw * 0.92, fw * 0.92, h, pick_facade_mat(b), btype, lvl, style)
 				if btype != "landmark":
 					_build_plaza_props(root, w, d, rng)
+	if b["status"] == "burning" and particles_enabled:
+		_add_smoke(root, Vector3(0, h + 1.0, 0), 1.8, true)
+		_add_smoke(root, Vector3(w * 0.25, h * 0.6, d * 0.3), 1.0, true)
+		_add_flames(root, Vector3(0, h + 0.5, 0), w)
+		_add_flames(root, Vector3(w * 0.25, h * 0.6, d * 0.3), w * 0.6)
 	batch(root)
 	var mi: MeshInstance3D = (root.get_meta("merged") if root.has_meta("merged") else null)
 	if mi != null:
 		var tints: Array = HOUSE_TINTS if btype == "res_low" or btype == "com_low" else TOWER_TINTS
 		var tint: Color = tints[rng.randi_range(0, tints.size() - 1)]
-		var abandoned: bool = b["status"] == "abandoned"
+		var abandoned: bool = b["status"] == "abandoned" or b["status"] == "burning"
 		if abandoned:
 			tint = tint * Color(0.78, 0.74, 0.70)
 		var shop: bool = btype == "com_low" or btype == "com_high"
@@ -642,8 +647,9 @@ func _init_materials() -> void:
 var _smoke_mesh: QuadMesh
 var _smoke_ramp: Gradient
 var _smoke_curve: Curve
+var _smoke_ramp_dark: Gradient
 
-func _add_smoke(root: Node3D, pos: Vector3, strength: float) -> void:
+func _add_smoke(root: Node3D, pos: Vector3, strength: float, dark: bool = false) -> void:
 	if _smoke_mesh == null:
 		_smoke_mesh = QuadMesh.new()
 		_smoke_mesh.size = Vector2(1, 1)
@@ -661,6 +667,11 @@ func _add_smoke(root: Node3D, pos: Vector3, strength: float) -> void:
 		_smoke_ramp.set_color(1, Color(0.88, 0.89, 0.90, 0.0))
 		_smoke_ramp.add_point(0.10, Color(0.66, 0.66, 0.68, 0.75))
 		_smoke_ramp.add_point(0.55, Color(0.80, 0.81, 0.83, 0.40))
+		_smoke_ramp_dark = Gradient.new()
+		_smoke_ramp_dark.set_color(0, Color(1.0, 0.55, 0.15, 0.9))
+		_smoke_ramp_dark.set_color(1, Color(0.25, 0.24, 0.24, 0.0))
+		_smoke_ramp_dark.add_point(0.08, Color(0.12, 0.10, 0.09, 0.95))
+		_smoke_ramp_dark.add_point(0.5, Color(0.10, 0.10, 0.11, 0.75))
 		_smoke_curve = Curve.new()
 		_smoke_curve.max_value = 3.0
 		_smoke_curve.add_point(Vector2(0.0, 0.4))
@@ -682,7 +693,7 @@ func _add_smoke(root: Node3D, pos: Vector3, strength: float) -> void:
 	p.scale_amount_min = 2.4
 	p.scale_amount_max = 3.8
 	p.scale_amount_curve = _smoke_curve
-	p.color_ramp = _smoke_ramp
+	p.color_ramp = _smoke_ramp_dark if dark else _smoke_ramp
 	p.angle_min = -180.0
 	p.angle_max = 180.0
 	p.local_coords = false
@@ -691,6 +702,60 @@ func _add_smoke(root: Node3D, pos: Vector3, strength: float) -> void:
 	p.position = pos
 	p.set_meta("dyn", true)
 	root.add_child(p)
+
+# Glowing flame tongues for burning buildings (emissive additive billboards)
+var _flame_mesh: QuadMesh
+var _flame_ramp: Gradient
+
+func _add_flames(root: Node3D, pos: Vector3, spread_w: float) -> void:
+	if _flame_mesh == null:
+		_flame_mesh = QuadMesh.new()
+		_flame_mesh.size = Vector2(1, 1.4)
+		var fm := StandardMaterial3D.new()
+		fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		fm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		fm.billboard_keep_scale = true
+		fm.vertex_color_use_as_albedo = true
+		fm.albedo_texture = TextureKit.soft_puff()
+		fm.emission_enabled = true
+		fm.emission = Color(1.0, 0.45, 0.1)
+		fm.emission_energy_multiplier = 3.0
+		_flame_mesh.material = fm
+		_flame_ramp = Gradient.new()
+		_flame_ramp.set_color(0, Color(1.0, 0.9, 0.4, 1.0))
+		_flame_ramp.set_color(1, Color(0.8, 0.15, 0.02, 0.0))
+		_flame_ramp.add_point(0.4, Color(1.0, 0.45, 0.08, 0.8))
+	var f := CPUParticles3D.new()
+	f.name = "Flames"
+	f.amount = 30
+	f.lifetime = 1.1
+	f.preprocess = 1.0
+	f.mesh = _flame_mesh
+	f.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	f.emission_box_extents = Vector3(spread_w * 0.35, 0.5, spread_w * 0.35)
+	f.direction = Vector3(0, 1, 0)
+	f.spread = 15.0
+	f.initial_velocity_min = 2.5
+	f.initial_velocity_max = 5.0
+	f.gravity = Vector3(0, 2.0, 0)
+	f.scale_amount_min = 1.5
+	f.scale_amount_max = 3.2
+	f.color_ramp = _flame_ramp
+	f.local_coords = false
+	f.custom_aabb = AABB(Vector3(-40, -10, -40), Vector3(80, 60, 80))
+	f.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	f.position = pos
+	f.set_meta("dyn", true)
+	root.add_child(f)
+	var glow := OmniLight3D.new()
+	glow.light_color = Color(1.0, 0.5, 0.15)
+	glow.light_energy = 3.0
+	glow.omni_range = spread_w * 1.6 + 10.0
+	glow.position = pos + Vector3(0, 2, 0)
+	glow.set_meta("dyn", true)
+	root.add_child(glow)
 
 func _emissive(col: Color, energy: float) -> StandardMaterial3D:
 	var m := std_mat(col, 0.2, 0.0)

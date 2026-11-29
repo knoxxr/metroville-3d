@@ -780,6 +780,16 @@ func _parse_cli_screenshot_args() -> void:
 				if not west.is_empty():
 					cam.target = west["pos"] + Vector3(0, 28, 0)
 				cam.yaw_deg = 270.0; cam.pitch_deg = 14.0; cam.distance = 130.0
+			"--preset=fire":
+				for b in sim.buildings:
+					if b["type"] == "res_high" and b["status"] == "active":
+						b["status"] = "burning"
+						b["burn_t"] = 0.0
+						renderer.update_building(b)
+						cam.target = b["pos"] + Vector3(0, b["h"] * 0.8, 0)
+						break
+				cam.yaw_deg = 40.0; cam.pitch_deg = 55.0; cam.distance = 190.0
+				_speed_mult = 0.0
 			"--preset=nightstreet":
 				_light_mode = LightPreset.NIGHT
 				_apply_lighting()

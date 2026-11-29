@@ -294,7 +294,9 @@ func get_building_mesh(bid: int) -> MeshInstance3D:
 func _update_icon(b: Dictionary) -> void:
 	var bid: int = b["id"]
 	var kind := ""
-	if b["status"] == "abandoned":
+	if b["status"] == "burning":
+		kind = "fire"
+	elif b["status"] == "abandoned":
 		kind = "abandoned"
 	else:
 		var probs: Array = b.get("problems", [])
