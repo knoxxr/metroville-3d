@@ -38,6 +38,13 @@ void vertex() {
 	v_wn_road = (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz;
 }
 
+// White straight-ahead arrow (노면 방향 표시): a = metres from tail toward the tip, l = lateral offset from lane centre
+float lane_arrow(float a, float l) {
+	float shaft = step(0.0, a) * step(a, 3.6) * step(abs(l), 0.17);
+	float head = step(3.6, a) * step(a, 5.4) * step(abs(l), (5.4 - a) * 0.5);
+	return max(shaft, head);
+}
+
 void fragment() {
 	vec2 uv = UV;
 	// World-space aggregate asphalt grain matching junction_asphalt.gdshader seamlessly!
@@ -132,6 +139,13 @@ void fragment() {
 					+ (1.0 - step(0.008, abs(uv.x - 0.8333)));
 				col = mix(col, lane_color, clamp(l6, 0.0, 1.0) * dash * 0.84);
 			}
+			// Direction arrows in each approach lane ahead of the stop line
+			float lane_w = road_w / float(lane_count);
+			float lane_mid = (floor(across_m / lane_w) + 0.5) * lane_w;
+			float arr = 0.0;
+			if (has_end_xwalk > 0.5 && uv.x > 0.5) arr = lane_arrow(13.5 - dist_end, across_m - lane_mid);
+			if (has_start_xwalk > 0.5 && uv.x < 0.5) arr = max(arr, lane_arrow(13.5 - dist_start, across_m - lane_mid));
+			col = mix(col, lane_color, arr * 0.85 * detail);
 		} else {
 			// Continuous edge lines & solid center divider between stop-bar and crosswalk
 			float edge = (1.0 - step(0.020, uv.x)) + step(0.980, uv.x);

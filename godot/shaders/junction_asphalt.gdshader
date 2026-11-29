@@ -1,7 +1,7 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_disabled, diffuse_burley, specular_schlick_ggx;
 
-uniform vec3 asphalt_base : source_color = vec3(0.125, 0.128, 0.136);
+uniform vec3 asphalt_base : source_color = vec3(0.075, 0.078, 0.084);
 uniform float congestion_tint = 0.0;
 global uniform float city_night;
 

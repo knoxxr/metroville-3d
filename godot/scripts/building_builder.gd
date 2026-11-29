@@ -975,6 +975,9 @@ func _init_materials() -> void:
 	mat_road_x = ShaderMaterial.new(); mat_road_x.shader = road_sh; mat_road_x.set_shader_parameter("lane_count", 4)
 	mat_road_x.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[3]["asphalt_w"])
 	mat_junction = ShaderMaterial.new(); mat_junction.shader = load("res://shaders/junction_asphalt.gdshader")
+	# Forward+ darkens the recessed road ribbons with SSAO; GL Compatibility has none, so match the plain road tone there
+	if RenderingServer.get_rendering_device() == null:
+		mat_junction.set_shader_parameter("asphalt_base", Color(0.15, 0.155, 0.165))
 	var an := TextureKit.asphalt_normal()
 	for rm in [mat_road_2, mat_road_4, mat_road_6, mat_road_x, mat_junction]:
 		rm.set_shader_parameter("asphalt_normal", an)
