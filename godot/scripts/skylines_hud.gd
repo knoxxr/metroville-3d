@@ -3,426 +3,1115 @@ extends CanvasLayer
 
 signal speed_changed(mult: float)
 signal lighting_cycled
-signal reset_requested
+signal tool_selected(tool_mode: String, sub_id: String)
+signal road_curve_changed(curved: bool)
+signal zone_brush_changed(brush: String)
 signal infoview_changed(mode: String)
-signal tool_selected(tool_mode: String, sub_id: String, curved: bool)
 signal bulldoze_building_requested(bid: int)
-signal event_clicked
+signal event_clicked(pos: Vector3, bid: int)
 signal view_preset_requested(preset: String)
+signal new_city_requested
+signal demo_requested
 
-var _btn_chirper: Button
-var _lbl_clock: Label
+const ACCENT := Color(0.18, 0.66, 0.92)
+const PANEL_BG := Color(0.07, 0.10, 0.15, 0.93)
+const BTN_BG := Color(0.14, 0.19, 0.27)
+const TEXT_DIM := Color(0.66, 0.74, 0.84)
+
+const CATEGORIES := [
+	["roads", "도로", "road"], ["zoning", "구역", "zone"], ["power", "전력", "power"], ["water", "수도", "water"],
+	["health", "의료", "health"], ["fire", "소방", "fire"], ["police", "치안", "police"], ["edu", "교육", "edu"],
+	["park", "공원", "park"], ["landmark", "랜드마크", "landmark"]
+]
+const INFOVIEWS := [
+	["none", "기본", "eye"], ["power", "전력", "power"], ["water", "수도", "water"], ["traffic", "교통", "traffic"],
+	["landvalue", "지가", "landvalue"], ["happiness", "행복도", "happy"], ["pollution", "오염", "pollution"], ["level", "건물 레벨", "level"],
+	["fire", "소방", "fire"], ["police", "치안", "police"], ["health", "의료", "health"], ["edu", "교육", "edu"],
+	["park", "여가", "park"], ["zoning", "구역", "zone"]
+]
+const INFO_LEGEND := {
+	"none": "", "power": "초록: 전력 공급 · 빨강: 정전 · 노랑: 발전소", "water": "파랑: 급수 · 빨강: 단수 · 하늘색: 취수장",
+	"traffic": "도로 색: 초록 원활 → 빨강 정체", "landvalue": "빨강 낮음 → 초록 높음 (서비스·공원↑ 오염↓)",
+	"happiness": "빨강 불만 → 초록 행복", "pollution": "갈색: 산업 오염 범위 (주거지 근처 금지)",
+	"level": "연보라 Lv.1 → 진보라 최고 레벨", "fire": "주황: 소방서 커버리지", "police": "파랑: 경찰서 커버리지",
+	"health": "분홍: 병원 커버리지", "edu": "보라: 학교·대학 커버리지", "park": "초록: 공원·랜드마크 여가 범위",
+	"zoning": "구역 격자 표시 (초록 주거 · 파랑 상업 · 노랑 산업 · 청록 업무)"
+}
+
+var _sim: CitySimulation
+var _root: Control
+var _ui_panels: Array[Control] = []
+
 var _lbl_city: Label
-var _lbl_treasury: Label
+var _lbl_date: Label
 var _lbl_pop: Label
-var _lbl_kpi: Label
+var _lbl_money: Label
+var _lbl_income: Label
+var _lbl_happy: Label
+var _rci_fills: Dictionary = {}
+var _spd_buttons: Array[Button] = []
+var _cat_buttons: Dictionary = {}
+var _btn_bulldoze: Button
 var _btn_light: Button
-var _rci_r: ColorRect
-var _rci_c: ColorRect
-var _rci_i: ColorRect
 
-var _iv_drawer: PanelContainer
-var _econ_modal: PanelContainer
-var _insp_card: PanelContainer
-var _sub_tray: PanelContainer
-var _sub_items: HBoxContainer
-var _sub_hint: Label
-var _road_mode_box: HBoxContainer
+var _news_btn: Button
+var _news_icon: Panel
+var _news_pos := Vector3.ZERO
+var _news_bid := -1
 
-var _lbl_econ_inc: Label
-var _lbl_econ_upk: Label
-var _lbl_econ_net: Label
-var _lbl_supply: Label
-var _lbl_edu: Label
-var _supply_fill: ColorRect
+var _tray: PanelContainer
+var _tray_items: HBoxContainer
+var _tray_opts: HBoxContainer
+var _tray_title: Label
+var _active_cat: String = ""
+var _active_item: String = ""
+var _item_buttons: Dictionary = {}
+var _opt_buttons: Dictionary = {}
+var _curved: bool = false
+var _brush: String = "fill"
 
-var _lbl_insp_title: Label
-var _lbl_insp_lvl: Label
-var _lbl_insp_stats: Label
-var _btn_hist: Button
+var _iv_panel: PanelContainer
+var _iv_buttons: Dictionary = {}
+var _iv_legend: Label
+var _active_iv: String = "none"
+
+var _econ_panel: PanelContainer
+var _econ_labels: Dictionary = {}
+var _econ_graph: Control
+var _ms_panel: PanelContainer
+var _ms_box: VBoxContainer
+var _ms_progress: ProgressBar
+var _ms_label: Label
+var _menu_panel: PanelContainer
+
+var _insp: PanelContainer
+var _insp_title: Label
+var _insp_icon: UiIcons
+var _insp_lvl: Label
+var _insp_stats: Label
+var _insp_bar: ProgressBar
+var _insp_hist: Button
 var _inspected_id: int = -1
 
-var _cat_buttons: Dictionary = {}
-var _spd_buttons: Dictionary = {}
-var _curved_road: bool = true
-var _active_road_sub: String = "four_lane"
-var _sim_ref: CitySimulation
+var _tooltip: PanelContainer
+var _tooltip_lbl: Label
+var _toast_box: VBoxContainer
 
 func setup(sim: CitySimulation) -> void:
-	_sim_ref = sim
+	_sim = sim
 	_build_ui()
+	sim.notify.connect(_on_notify)
 
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
 func is_pointer_over_ui(pos: Vector2) -> bool:
-	var vp := get_viewport().get_visible_rect().size
-	if pos.y > vp.y - 165.0 or pos.y < 64.0:
-		return true
-	if _econ_modal.visible and _econ_modal.get_global_rect().has_point(pos):
-		return true
-	if _insp_card.visible and _insp_card.get_global_rect().has_point(pos):
-		return true
-	if _iv_drawer.visible and _iv_drawer.get_global_rect().has_point(pos):
-		return true
+	for p in _ui_panels:
+		if p.is_visible_in_tree() and p.get_global_rect().has_point(pos):
+			return true
 	return false
 
 func set_lighting_label(text: String) -> void:
 	if _btn_light != null:
-		_btn_light.text = text
+		_btn_light.tooltip_text = "조명: %s" % text
+
+func set_speed_highlight(mult: float) -> void:
+	var vals := [0.0, 1.0, 2.5, 5.0]
+	for i in range(_spd_buttons.size()):
+		_style_btn(_spd_buttons[i], ACCENT if is_equal_approx(vals[i], mult) else BTN_BG)
+
+func show_tooltip(text: String, at: Vector2) -> void:
+	if text.is_empty():
+		_tooltip.visible = false
+		return
+	_tooltip_lbl.text = text
+	_tooltip.visible = true
+	_tooltip.reset_size()
+	var vp := get_viewport().get_visible_rect().size
+	var p := at + Vector2(18, 18)
+	p.x = minf(p.x, vp.x - _tooltip.size.x - 8)
+	p.y = minf(p.y, vp.y - _tooltip.size.y - 8)
+	_tooltip.position = p
+
+func hide_tooltip() -> void:
+	_tooltip.visible = false
 
 func show_inspector(b: Dictionary) -> void:
 	if b.is_empty():
 		_inspected_id = -1
-		_insp_card.visible = false
+		_insp.visible = false
 		return
 	_inspected_id = b["id"]
-	_insp_card.visible = true
+	_insp.visible = true
 	_refresh_inspector(b)
+
+func select_tool_external(cat: String) -> void:
+	_select_category(cat)
+
+func reset_tools() -> void:
+	_select_category("")
 
 func refresh_telemetry(sim: CitySimulation) -> void:
 	var s: Dictionary = sim.state
 	var hh: int = int(floor(s["time_hours"])) % 24
 	var mm: int = int(floor((s["time_hours"] - floor(s["time_hours"])) * 60.0))
-	_lbl_clock.text = "Day %d · %02d:%02d" % [s["day"], hh, mm]
 	_lbl_city.text = s["city_name"]
-	var sign_s := "+" if s["daily_net"] >= 0 else ""
-	_lbl_treasury.text = "₩%s (%s₩%s/일)" % [_fmt_num(s["treasury"]), sign_s, _fmt_num(s["daily_net"])]
-	_lbl_pop.text = "인구 %s명" % _fmt_num(s["population"])
-	_lbl_kpi.text = "행복 %d%% · 교통 %d%%" % [int(s["happiness"] * 100.0), int(s["traffic_flow"] * 100.0)]
+	_lbl_date.text = "%d일차 · %02d:%02d" % [s["day"], hh, mm]
+	_lbl_pop.text = _fmt_num(s["population"])
+	_lbl_money.text = "₩" + _fmt_num(s["treasury"])
+	var net: int = s["daily_net"]
+	_lbl_income.text = "%s₩%s/일" % ["+" if net >= 0 else "", _fmt_num(net)]
+	_lbl_income.add_theme_color_override("font_color", Color(0.45, 0.92, 0.55) if net >= 0 else Color(1.0, 0.45, 0.42))
+	_lbl_happy.text = "%d%%" % int(s["happiness"] * 100.0)
+	for k in ["r", "c", "i", "o"]:
+		var f: ColorRect = _rci_fills[k]
+		var v: float = s["demand_" + k]
+		f.custom_minimum_size.y = clampf(v * 40.0, 2.0, 40.0)
+		f.size.y = f.custom_minimum_size.y
+		f.position.y = 40.0 - f.size.y
 
-	var status_msg: String = s.get("event_text", "")
-	if status_msg.is_empty():
-		status_msg = "#%s | 인구 %s명 · 실업률 %d%% · 물류 충족 %d%% [클릭하여 이동]" % [
-			s["city_name"], _fmt_num(s["population"]), int(s["unemployment"] * 100.0), int(s["goods_ratio"] * 100.0)
-		]
-	_btn_chirper.text = status_msg
+	if not sim.news.is_empty():
+		var n: Dictionary = sim.news[0]
+		_news_btn.text = "  " + n["text"]
+		_news_pos = n["pos"]
+		_news_bid = n["bid"]
 
-	_rci_r.custom_minimum_size.y = clampf(s["demand_r"] * 38.0, 4.0, 38.0)
-	_rci_c.custom_minimum_size.y = clampf(s["demand_c"] * 38.0, 4.0, 38.0)
-	_rci_i.custom_minimum_size.y = clampf(s["demand_i"] * 38.0, 4.0, 38.0)
-
-	if _econ_modal.visible:
-		_lbl_econ_inc.text = "일일 세수 수입: +₩%s" % _fmt_num(s["daily_income"])
-		_lbl_econ_upk.text = "일일 유지 비용: -₩%s" % _fmt_num(s["daily_upkeep"])
-		_lbl_econ_net.text = "순수익: %s₩%s / 일" % [sign_s, _fmt_num(s["daily_net"])]
-		_lbl_supply.text = "산업 생산 %.0f / 상업 수요 %.0f · 충족 %d%% (수입 %.0f · 수출 %.0f)" % [
-			s["goods_prod"], s["goods_demand"], int(s["goods_ratio"] * 100.0), s["goods_import"], s["goods_export"]
-		]
-		_supply_fill.custom_minimum_size.x = clampf(s["goods_ratio"] * 280.0, 8.0, 280.0)
-		_lbl_edu.text = "미교육 %d%% · 초등 %d%% · 고등 %d%% · 대졸 %d%%  |  고용 %s / 일자리 %s" % [
-			int(s["edu_unedu"] * 100.0), int(s["edu_basic"] * 100.0), int(s["edu_well"] * 100.0), int(s["edu_high"] * 100.0),
-			_fmt_num(s["employed"]), _fmt_num(s["total_jobs"])
-		]
-
+	if _econ_panel.visible:
+		_refresh_econ(s)
+	if _ms_panel.visible:
+		_refresh_milestones()
+	if _active_cat != "":
+		_refresh_item_locks()
 	if _inspected_id > 0:
-		for b in sim.buildings:
-			if b["id"] == _inspected_id:
-				_refresh_inspector(b)
-				break
+		var b := sim.get_building(_inspected_id)
+		if b.is_empty():
+			show_inspector({})
+		else:
+			_refresh_inspector(b)
 
-func _refresh_inspector(b: Dictionary) -> void:
-	var sp: Dictionary = CitySimulation.BUILDING_SPECS[b["type"]]
-	_lbl_insp_title.text = "%s  #%d" % [sp["name"], b["id"]]
-	var stars := "★".repeat(b["level"]) + "☆".repeat(5 - b["level"])
-	_lbl_insp_lvl.text = "%s   Lv.%d / 5" % [stars, b["level"]]
-	_lbl_insp_stats.text = "거주민 %d명 · 일자리 %d명 · 높이 %.0fm\n전력 %s · 수도 %s · 물류 %s" % [
-		b["residents"], b["jobs"], b["h"],
-		"정상" if b["has_power"] else "부족",
-		"정상" if b["has_water"] else "부족",
-		"정상" if b["has_goods"] else "부족"
-	]
-	_btn_hist.text = "역사 건물 잠금: ON" if b["historical"] else "역사 건물 잠금: OFF"
+# ---------------------------------------------------------------------------
+# UI construction helpers
+# ---------------------------------------------------------------------------
+func _panel(bg: Color = PANEL_BG, radius: int = 12, margin: int = 10) -> PanelContainer:
+	var p := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = Color(0.45, 0.75, 0.95, 0.22)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(radius)
+	sb.set_content_margin_all(margin)
+	sb.shadow_color = Color(0, 0, 0, 0.35)
+	sb.shadow_size = 6
+	p.add_theme_stylebox_override("panel", sb)
+	p.mouse_filter = Control.MOUSE_FILTER_STOP
+	return p
 
+func _style_btn(b: Button, bg: Color, radius: int = 8) -> void:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = Color(0.6, 0.85, 1.0, 0.22)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(radius)
+	sb.set_content_margin_all(4)
+	var hsb: StyleBoxFlat = sb.duplicate()
+	hsb.bg_color = bg.lightened(0.16)
+	hsb.border_color = Color(0.6, 0.9, 1.0, 0.6)
+	var dsb: StyleBoxFlat = sb.duplicate()
+	dsb.bg_color = bg.darkened(0.3)
+	b.add_theme_stylebox_override("normal", sb)
+	b.add_theme_stylebox_override("hover", hsb)
+	b.add_theme_stylebox_override("pressed", hsb)
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	b.add_theme_stylebox_override("disabled", dsb)
+	b.add_theme_color_override("font_color", Color.WHITE)
+	b.add_theme_color_override("font_hover_color", Color.WHITE)
+
+func _icon_btn(icon: String, sz: Vector2, tip: String, bg: Color = BTN_BG, icon_col: Color = Color(0.92, 0.96, 1.0)) -> Button:
+	var b := Button.new()
+	b.custom_minimum_size = sz
+	b.tooltip_text = tip
+	b.focus_mode = Control.FOCUS_NONE
+	_style_btn(b, bg)
+	var ic := UiIcons.new()
+	ic.set_icon(icon, icon_col)
+	ic.set_anchors_preset(Control.PRESET_FULL_RECT)
+	ic.offset_left = sz.x * 0.2; ic.offset_right = -sz.x * 0.2
+	ic.offset_top = sz.y * 0.2; ic.offset_bottom = -sz.y * 0.2
+	b.add_child(ic)
+	return b
+
+func _label(text: String, size_px: int = 13, col: Color = Color.WHITE) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", size_px)
+	l.add_theme_color_override("font_color", col)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
+
+func _reg(p: Control) -> Control:
+	_ui_panels.append(p)
+	return p
+
+# ---------------------------------------------------------------------------
+# Build
+# ---------------------------------------------------------------------------
 func _build_ui() -> void:
-	var root := Control.new()
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# Crisp Korean SystemFont fallback across Windows / Android / Linux / macOS
+	_root = Control.new()
+	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var theme := Theme.new()
 	var font := SystemFont.new()
 	font.font_names = PackedStringArray(["Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", "SamsungOne", "NanumGothic", "Apple SD Gothic Neo", "Segoe UI", "Roboto", "sans-serif", "DejaVu Sans"])
 	theme.default_font = font
 	theme.default_font_size = 13
-	root.theme = theme
-	add_child(root)
+	var tip_sb := StyleBoxFlat.new()
+	tip_sb.bg_color = Color(0.05, 0.08, 0.12, 0.96)
+	tip_sb.set_corner_radius_all(6)
+	tip_sb.set_content_margin_all(6)
+	theme.set_stylebox("panel", "TooltipPanel", tip_sb)
+	_root.theme = theme
+	add_child(_root)
 
-	# 1. TOP BAR
-	var top_bar := HBoxContainer.new()
-	top_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	top_bar.offset_left = 16; top_bar.offset_right = -16; top_bar.offset_top = 12; top_bar.offset_bottom = 54
-	top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(top_bar)
+	_build_top_left()
+	_build_news()
+	_build_top_right()
+	_build_dock()
+	_build_tray()
+	_build_infoview_panel()
+	_build_econ_panel()
+	_build_milestone_panel()
+	_build_menu_panel()
+	_build_inspector()
 
-	var btn_iv := _make_btn("i", Vector2(40, 40), Color(0.01, 0.52, 0.78))
-	btn_iv.pressed.connect(func(): _iv_drawer.visible = not _iv_drawer.visible)
-	top_bar.add_child(btn_iv)
+	_tooltip = _panel(Color(0.04, 0.07, 0.11, 0.95), 6, 7)
+	_tooltip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tooltip_lbl = _label("", 13)
+	_tooltip.add_child(_tooltip_lbl)
+	_tooltip.visible = false
+	_root.add_child(_tooltip)
 
-	var sp1 := Control.new(); sp1.size_flags_horizontal = Control.SIZE_EXPAND_FILL; sp1.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_bar.add_child(sp1)
+	_toast_box = VBoxContainer.new()
+	_toast_box.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_toast_box.offset_left = -380; _toast_box.offset_right = -14; _toast_box.offset_top = 64
+	_toast_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toast_box.alignment = BoxContainer.ALIGNMENT_BEGIN
+	_root.add_child(_toast_box)
 
-	_btn_chirper = _make_btn("#Neo Metropolia [클릭하여 위치 이동]", Vector2(420, 38), Color(0.06, 0.11, 0.19))
-	_btn_chirper.pressed.connect(func(): event_clicked.emit())
-	top_bar.add_child(_btn_chirper)
+func _build_top_left() -> void:
+	var hb := HBoxContainer.new()
+	hb.position = Vector2(14, 12)
+	hb.add_theme_constant_override("separation", 8)
+	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(hb)
+	var b_iv := _icon_btn("eye", Vector2(44, 44), "정보 뷰 (I)", Color(0.06, 0.40, 0.62))
+	b_iv.pressed.connect(func(): _toggle_panel(_iv_panel))
+	hb.add_child(_reg(b_iv))
+	var b_econ := _icon_btn("money", Vector2(44, 44), "예산 · 세금 (F1)")
+	b_econ.pressed.connect(func(): _toggle_panel(_econ_panel))
+	hb.add_child(_reg(b_econ))
+	var b_ms := _icon_btn("milestone", Vector2(44, 44), "마일스톤 (F2)")
+	b_ms.pressed.connect(func(): _toggle_panel(_ms_panel))
+	hb.add_child(_reg(b_ms))
 
-	var sp2 := Control.new(); sp2.size_flags_horizontal = Control.SIZE_EXPAND_FILL; sp2.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_bar.add_child(sp2)
+func _build_news() -> void:
+	var cc := CenterContainer.new()
+	cc.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	cc.offset_top = 12; cc.offset_bottom = 56
+	cc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(cc)
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 0)
+	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cc.add_child(hb)
+	var bird := _icon_btn("info", Vector2(44, 44), "시민 소식 피드", Color(0.10, 0.52, 0.80))
+	bird.pressed.connect(func(): event_clicked.emit(_news_pos, _news_bid))
+	hb.add_child(_reg(bird))
+	_news_btn = Button.new()
+	_news_btn.custom_minimum_size = Vector2(500, 44)
+	_news_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_news_btn.clip_text = true
+	_news_btn.focus_mode = Control.FOCUS_NONE
+	_news_btn.tooltip_text = "클릭하면 해당 위치로 카메라 이동"
+	_style_btn(_news_btn, Color(0.97, 0.98, 1.0, 0.94), 10)
+	_news_btn.add_theme_color_override("font_color", Color(0.10, 0.14, 0.22))
+	_news_btn.add_theme_color_override("font_hover_color", Color(0.05, 0.30, 0.55))
+	_news_btn.pressed.connect(func(): event_clicked.emit(_news_pos, _news_bid))
+	hb.add_child(_reg(_news_btn))
 
-	var btn_econ := _make_btn("재정 · 공급망", Vector2(108, 36), Color(0.10, 0.16, 0.26))
-	btn_econ.pressed.connect(func(): _econ_modal.visible = not _econ_modal.visible)
-	top_bar.add_child(btn_econ)
-
-	_btn_light = _make_btn("주간", Vector2(68, 36), Color(0.10, 0.16, 0.26))
+func _build_top_right() -> void:
+	var hb := HBoxContainer.new()
+	hb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	hb.offset_left = -170; hb.offset_right = -14; hb.offset_top = 12
+	hb.alignment = BoxContainer.ALIGNMENT_END
+	hb.add_theme_constant_override("separation", 8)
+	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(hb)
+	_btn_light = _icon_btn("sun", Vector2(44, 44), "조명: 주간 (L)")
 	_btn_light.pressed.connect(func(): lighting_cycled.emit())
-	top_bar.add_child(_btn_light)
-
-	var btn_view := _make_btn("광역 뷰", Vector2(78, 36), Color(0.08, 0.34, 0.54))
-	btn_view.pressed.connect(func():
-		var is_sat := btn_view.text == "광역 뷰"
-		btn_view.text = "도심 뷰" if is_sat else "광역 뷰"
-		view_preset_requested.emit("satellite" if is_sat else "downtown")
+	hb.add_child(_reg(_btn_light))
+	var b_view := _icon_btn("view", Vector2(44, 44), "광역 뷰 / 도심 뷰 (V)")
+	b_view.pressed.connect(func():
+		var sat: bool = not b_view.get_meta("sat", false)
+		b_view.set_meta("sat", sat)
+		view_preset_requested.emit("satellite" if sat else "downtown")
 	)
-	top_bar.add_child(btn_view)
+	hb.add_child(_reg(b_view))
+	var b_menu := _icon_btn("menu", Vector2(44, 44), "메뉴")
+	b_menu.pressed.connect(func(): _toggle_panel(_menu_panel))
+	hb.add_child(_reg(b_menu))
 
-	var btn_reset := _make_btn("데모 리셋", Vector2(82, 36), Color(0.10, 0.16, 0.26))
-	btn_reset.pressed.connect(func(): reset_requested.emit())
-	top_bar.add_child(btn_reset)
+func _build_dock() -> void:
+	var dock := _panel(Color(0.06, 0.09, 0.14, 0.95), 14, 8)
+	dock.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	dock.offset_left = 10; dock.offset_right = -10; dock.offset_top = -92; dock.offset_bottom = -10
+	_root.add_child(_reg(dock))
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 14)
+	dock.add_child(hb)
 
-	# 2. INFOVIEWS DRAWER (Top-Left)
-	_iv_drawer = _make_glass_panel()
-	_iv_drawer.position = Vector2(16, 62)
-	_iv_drawer.visible = false
-	var iv_vb := VBoxContainer.new(); _iv_drawer.add_child(iv_vb)
-	var iv_title := Label.new(); iv_title.text = "도시 정보 오버레이 (InfoViews)"
-	iv_title.add_theme_color_override("font_color", Color(0.65, 0.88, 1.0))
-	iv_vb.add_child(iv_title)
-	var iv_grid := GridContainer.new(); iv_grid.columns = 2; iv_vb.add_child(iv_grid)
-	for pair in [["기본 뷰", "none"], ["교통 흐름", "traffic"], ["전력망", "power"], ["상수도", "water"]]:
-		var b := _make_btn(pair[0], Vector2(104, 30), Color(0.13, 0.19, 0.30))
-		var key: String = pair[1]
-		b.pressed.connect(func(): infoview_changed.emit(key))
-		iv_grid.add_child(b)
-	root.add_child(_iv_drawer)
+	# City info block
+	var info := VBoxContainer.new()
+	info.add_theme_constant_override("separation", 2)
+	info.custom_minimum_size.x = 170
+	hb.add_child(info)
+	_lbl_city = _label("Neo Metropolia", 15)
+	info.add_child(_lbl_city)
+	_lbl_date = _label("1일차 · 09:00", 12, TEXT_DIM)
+	info.add_child(_lbl_date)
+	var spd := HBoxContainer.new()
+	spd.add_theme_constant_override("separation", 4)
+	info.add_child(spd)
+	var spd_items := [["pause", 0.0, "일시정지 (Space)"], ["play", 1.0, "보통 (1)"], ["fast", 2.5, "빠르게 (2)"], ["faster", 5.0, "매우 빠르게 (3)"]]
+	for it in spd_items:
+		var b := _icon_btn(it[0], Vector2(34, 26), it[2], ACCENT if it[1] == 1.0 else BTN_BG)
+		var mult: float = it[1]
+		b.pressed.connect(func(): speed_changed.emit(mult))
+		_spd_buttons.append(b)
+		spd.add_child(b)
 
-	# 3. ECONOMY / SUPPLY-CHAIN / EDUCATION MODAL (Center)
-	_econ_modal = _make_glass_panel()
-	_econ_modal.set_anchors_preset(Control.PRESET_CENTER)
-	_econ_modal.offset_left = -290; _econ_modal.offset_right = 290; _econ_modal.offset_top = -175; _econ_modal.offset_bottom = 175
-	_econ_modal.visible = false
-	var ev := VBoxContainer.new(); _econ_modal.add_child(ev)
-	var eh := HBoxContainer.new(); ev.add_child(eh)
-	var et := Label.new(); et.text = "도시 재정 · 산업 공급망 · 4단계 시민 교육"
-	et.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	eh.add_child(et)
-	var ec := _make_btn("X", Vector2(28, 28), Color(0.65, 0.18, 0.22))
-	ec.pressed.connect(func(): _econ_modal.visible = false)
-	eh.add_child(ec)
+	hb.add_child(_vsep())
 
-	_lbl_econ_inc = Label.new(); _lbl_econ_inc.add_theme_color_override("font_color", Color(0.32, 0.90, 0.54)); ev.add_child(_lbl_econ_inc)
-	_lbl_econ_upk = Label.new(); _lbl_econ_upk.add_theme_color_override("font_color", Color(0.98, 0.48, 0.52)); ev.add_child(_lbl_econ_upk)
-	_lbl_econ_net = Label.new(); ev.add_child(_lbl_econ_net)
+	# KPIs
+	var kpi := GridContainer.new()
+	kpi.columns = 2
+	kpi.add_theme_constant_override("h_separation", 6)
+	kpi.add_theme_constant_override("v_separation", 1)
+	kpi.custom_minimum_size.x = 170
+	hb.add_child(kpi)
+	_lbl_pop = _kpi_row(kpi, "res", Color(0.45, 0.85, 1.0), "인구")
+	_lbl_money = _kpi_row(kpi, "money", Color(1.0, 0.84, 0.30), "자금")
+	_lbl_income = _label("+₩0/일", 12, Color(0.45, 0.92, 0.55))
+	kpi.add_child(Control.new())
+	kpi.add_child(_lbl_income)
+	_lbl_happy = _kpi_row(kpi, "happy", Color(0.55, 0.95, 0.55), "행복도")
 
-	# Tax sliders (5%..15%)
-	for tax_row in [["주거 세율", "tax_res"], ["상업 세율", "tax_com"], ["산업 세율", "tax_ind"]]:
-		var th := HBoxContainer.new(); ev.add_child(th)
-		var tl := Label.new(); tl.text = "%s 9%%" % tax_row[0]; tl.custom_minimum_size.x = 110; th.add_child(tl)
-		var sl := HSlider.new(); sl.min_value = 5; sl.max_value = 15; sl.value = 9; sl.step = 1; sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var key: String = tax_row[1]
-		var name_s: String = tax_row[0]
+	# RCI demand
+	var rci := HBoxContainer.new()
+	rci.add_theme_constant_override("separation", 4)
+	rci.tooltip_text = "구역 수요 (R 주거 · C 상업 · I 산업 · O 업무)"
+	rci.mouse_filter = Control.MOUSE_FILTER_PASS
+	hb.add_child(rci)
+	for it in [["r", "R", Color(0.30, 0.86, 0.36)], ["c", "C", Color(0.30, 0.56, 1.0)], ["i", "I", Color(0.98, 0.74, 0.16)], ["o", "O", Color(0.30, 0.86, 0.92)]]:
+		var col := VBoxContainer.new()
+		col.add_theme_constant_override("separation", 2)
+		col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var bg := ColorRect.new()
+		bg.color = Color(0.03, 0.05, 0.08)
+		bg.custom_minimum_size = Vector2(14, 40)
+		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var fill := ColorRect.new()
+		fill.color = it[2]
+		fill.size = Vector2(14, 20)
+		fill.position = Vector2(0, 20)
+		fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bg.add_child(fill)
+		_rci_fills[it[0]] = fill
+		col.add_child(bg)
+		var l := _label(it[1], 11, it[2])
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		col.add_child(l)
+		rci.add_child(col)
+
+	hb.add_child(_vsep())
+
+	# Category toolbar
+	var spacer := Control.new(); spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL; spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hb.add_child(spacer)
+	var cats := HBoxContainer.new()
+	cats.add_theme_constant_override("separation", 5)
+	hb.add_child(cats)
+	for c in CATEGORIES:
+		var b := _cat_button(c[2], c[1])
+		var key: String = c[0]
+		b.pressed.connect(func(): _select_category("" if _active_cat == key else key))
+		_cat_buttons[key] = b
+		cats.add_child(b)
+	var spacer2 := Control.new(); spacer2.size_flags_horizontal = Control.SIZE_EXPAND_FILL; spacer2.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hb.add_child(spacer2)
+
+	_btn_bulldoze = _cat_button("bulldoze", "철거")
+	_style_btn(_btn_bulldoze, Color(0.42, 0.12, 0.14))
+	_btn_bulldoze.tooltip_text = "철거 도구 (B) — 건물·도로 클릭/드래그"
+	_btn_bulldoze.pressed.connect(func(): _select_category("" if _active_cat == "bulldoze" else "bulldoze"))
+	hb.add_child(_btn_bulldoze)
+
+func _vsep() -> Control:
+	var s := ColorRect.new()
+	s.color = Color(0.5, 0.7, 0.9, 0.18)
+	s.custom_minimum_size = Vector2(1, 60)
+	s.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return s
+
+func _kpi_row(grid: GridContainer, icon: String, col: Color, tip: String) -> Label:
+	var ic := UiIcons.new()
+	ic.custom_minimum_size = Vector2(16, 16)
+	ic.set_icon(icon, col)
+	ic.tooltip_text = tip
+	grid.add_child(ic)
+	var l := _label("0", 14, col)
+	grid.add_child(l)
+	return l
+
+func _cat_button(icon: String, text: String) -> Button:
+	var b := Button.new()
+	b.custom_minimum_size = Vector2(62, 72)
+	b.focus_mode = Control.FOCUS_NONE
+	b.tooltip_text = text
+	_style_btn(b, BTN_BG, 10)
+	var vb := VBoxContainer.new()
+	vb.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vb.add_theme_constant_override("separation", 2)
+	b.add_child(vb)
+	var ic := UiIcons.new()
+	ic.custom_minimum_size = Vector2(30, 30)
+	ic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	ic.set_icon(icon)
+	vb.add_child(ic)
+	var l := _label(text, 11, Color(0.86, 0.92, 1.0))
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(l)
+	return b
+
+func _build_tray() -> void:
+	var cc := CenterContainer.new()
+	cc.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	cc.offset_top = -232; cc.offset_bottom = -98
+	cc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(cc)
+	_tray = _panel(PANEL_BG, 12, 8)
+	_tray.visible = false
+	cc.add_child(_reg(_tray))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	_tray.add_child(vb)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 6)
+	vb.add_child(head)
+	_tray_title = _label("", 14, Color(0.70, 0.88, 1.0))
+	_tray_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(_tray_title)
+	_tray_opts = HBoxContainer.new()
+	_tray_opts.add_theme_constant_override("separation", 4)
+	head.add_child(_tray_opts)
+	_tray_items = HBoxContainer.new()
+	_tray_items.add_theme_constant_override("separation", 6)
+	vb.add_child(_tray_items)
+
+func _item_card(key: String, icon: String, name_s: String, cost_s: String, tip: String, icon_col: Color = Color(0.92, 0.96, 1.0)) -> Button:
+	var b := Button.new()
+	b.custom_minimum_size = Vector2(104, 92)
+	b.focus_mode = Control.FOCUS_NONE
+	b.tooltip_text = tip
+	_style_btn(b, Color(0.12, 0.17, 0.25), 10)
+	var vb := VBoxContainer.new()
+	vb.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vb.alignment = BoxContainer.ALIGNMENT_CENTER
+	vb.add_theme_constant_override("separation", 1)
+	vb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(vb)
+	var ic := UiIcons.new()
+	ic.custom_minimum_size = Vector2(34, 34)
+	ic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	ic.set_icon(icon, icon_col)
+	vb.add_child(ic)
+	var l := _label(name_s, 12)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vb.add_child(l)
+	var c := _label(cost_s, 11, Color(1.0, 0.84, 0.35))
+	c.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	c.name = "Cost"
+	vb.add_child(c)
+	b.set_meta("cost_lbl", c)
+	b.set_meta("cost_text", cost_s)
+	_item_buttons[key] = b
+	return b
+
+func _opt_button(key: String, icon: String, tip: String, active: bool) -> Button:
+	var b := _icon_btn(icon, Vector2(34, 30), tip, ACCENT if active else BTN_BG)
+	_opt_buttons[key] = b
+	_tray_opts.add_child(b)
+	return b
+
+func _select_category(cat: String) -> void:
+	_active_cat = cat
+	for k in _cat_buttons.keys():
+		_style_btn(_cat_buttons[k], ACCENT if k == cat else BTN_BG, 10)
+	_style_btn(_btn_bulldoze, Color(0.85, 0.22, 0.20) if cat == "bulldoze" else Color(0.42, 0.12, 0.14), 10)
+	for c in _tray_items.get_children():
+		c.queue_free()
+	for c in _tray_opts.get_children():
+		c.queue_free()
+	_item_buttons.clear()
+	_opt_buttons.clear()
+	if cat == "" or cat == "bulldoze":
+		_tray.visible = false
+		tool_selected.emit("bulldoze" if cat == "bulldoze" else "inspect", "")
+		return
+	_tray.visible = true
+	match cat:
+		"roads":
+			_tray_title.text = "도로 — 클릭으로 시작점·끝점 지정 (교차 시 자동 교차로, 강 위는 자동 교량)"
+			_add_road_card("two_lane", RoadNetwork.RoadType.TWO_LANE, "2차선 도로")
+			_add_road_card("four_lane", RoadNetwork.RoadType.FOUR_LANE, "4차선 대로")
+			_add_road_card("highway", RoadNetwork.RoadType.SIX_LANE_HIGHWAY, "고속도로")
+			var up := _item_card("upgrade", "upgrade", "도로 업그레이드", "차액의 60%", "기존 도로를 클릭해 선택한 도로 등급으로 교체")
+			up.pressed.connect(func(): _pick_item("upgrade"); tool_selected.emit("upgrade", _last_road))
+			_tray_items.add_child(up)
+			var bs := _opt_button("straight", "straight", "직선 도로", not _curved)
+			bs.pressed.connect(func(): _curved = false; _refresh_opts(); road_curve_changed.emit(false))
+			var bc := _opt_button("curve", "curve", "곡선 도로 (시작 → 곡률점 → 끝)", _curved)
+			bc.pressed.connect(func(): _curved = true; _refresh_opts(); road_curve_changed.emit(true))
+			_pick_item(_last_road)
+			tool_selected.emit("road", _last_road)
+		"zoning":
+			_tray_title.text = "구역 지정 — 도로변 격자를 칠하세요 (우클릭 드래그: 구역 해제)"
+			for z in [ZoneGrid.Zone.RES_LOW, ZoneGrid.Zone.RES_HIGH, ZoneGrid.Zone.COM_LOW, ZoneGrid.Zone.COM_HIGH, ZoneGrid.Zone.OFFICE, ZoneGrid.Zone.IND]:
+				var info: Dictionary = ZoneGrid.ZONE_INFO[z]
+				var icon := "res"
+				match z:
+					ZoneGrid.Zone.RES_HIGH: icon = "res_high"
+					ZoneGrid.Zone.COM_LOW: icon = "com"
+					ZoneGrid.Zone.COM_HIGH: icon = "com_high"
+					ZoneGrid.Zone.OFFICE: icon = "office"
+					ZoneGrid.Zone.IND: icon = "ind"
+				var key := "zone_%d" % z
+				var card := _item_card(key, icon, info["name"], "무료", "%s 구역 지정" % info["name"], info["color"])
+				card.set_meta("zone", z)
+				var zz: int = z
+				card.pressed.connect(func(): _pick_item(key); tool_selected.emit("zone", str(zz)))
+				_tray_items.add_child(card)
+			var dz := _item_card("zone_0", "dezone", "구역 해제", "무료", "구역 지정 해제")
+			dz.pressed.connect(func(): _pick_item("zone_0"); tool_selected.emit("zone", "0"))
+			_tray_items.add_child(dz)
+			var bf := _opt_button("fill", "fill", "블록 채우기 (도로 한쪽 전체)", _brush == "fill")
+			bf.pressed.connect(func(): _brush = "fill"; _refresh_opts(); zone_brush_changed.emit("fill"))
+			var b1 := _opt_button("small", "brush", "작은 브러시", _brush == "small")
+			b1.pressed.connect(func(): _brush = "small"; _refresh_opts(); zone_brush_changed.emit("small"))
+			var b2 := _opt_button("large", "brush_big", "큰 브러시", _brush == "large")
+			b2.pressed.connect(func(): _brush = "large"; _refresh_opts(); zone_brush_changed.emit("large"))
+			_pick_item("zone_1")
+			tool_selected.emit("zone", "1")
+		"power":
+			_tray_title.text = "전력 — 발전소는 도시 전체 전력망에 공급합니다"
+			_add_build_card("wind", "power")
+			_add_build_card("solar", "power")
+		"water":
+			_tray_title.text = "수도 — 취수장은 강·호숫가에 지어야 합니다"
+			_add_build_card("water", "water")
+		"health":
+			_tray_title.text = "의료 — 커버리지 안의 건물 행복도·지가 상승"
+			_add_build_card("hospital", "health")
+		"fire":
+			_tray_title.text = "소방 — 커버리지 안의 지가 상승"
+			_add_build_card("fire", "fire")
+		"police":
+			_tray_title.text = "치안 — 커버리지 안의 행복도·지가 상승"
+			_add_build_card("police", "police")
+		"edu":
+			_tray_title.text = "교육 — 교육받은 시민이 고급 주거·업무·첨단 산업을 키웁니다"
+			_add_build_card("school", "edu")
+			_add_build_card("university", "edu")
+		"park":
+			_tray_title.text = "공원 — 주변 지가와 행복도를 크게 높입니다"
+			_add_build_card("park", "park")
+		"landmark":
+			_tray_title.text = "랜드마크 — 넓은 범위의 여가·지가 보너스"
+			_add_build_card("landmark", "landmark")
+	_refresh_item_locks()
+
+var _last_road: String = "two_lane"
+
+func _add_road_card(key: String, rtype: int, name_s: String) -> void:
+	var sp: Dictionary = RoadNetwork.ROAD_SPECS[rtype]
+	var card := _item_card(key, "road", name_s, "₩%d / 10m" % sp["cost_10m"], "%s · 차로 %d · 제한속도 %d · 유지비 ₩%d/10m%s" % [sp["name"], sp["lanes"], int(sp["speed"] * 3.6), sp["upkeep_10m"], "" if sp["zoning"] else " · 구역 지정 불가"])
+	card.set_meta("road", rtype)
+	card.pressed.connect(func():
+		_last_road = key
+		_pick_item(key)
+		tool_selected.emit("road", key)
+	)
+	_tray_items.add_child(card)
+
+func _add_build_card(btype: String, icon: String) -> void:
+	var sp: Dictionary = CitySimulation.BUILDING_SPECS[btype]
+	var tip := "%s\n건설비 ₩%s · 유지비 ₩%d/일" % [sp["name"], _fmt_num(sp["cost"]), sp["upkeep"]]
+	if sp["pow"] > 0.0: tip += "\n발전량 %d MW" % int(sp["pow"])
+	if sp["wat"] > 0.0: tip += "\n취수량 %d ㎥" % int(sp["wat"])
+	if sp.has("radius"): tip += "\n커버리지 반경 %dm" % int(sp["radius"])
+	tip += "\nR: 회전 · 도로 근처에서 자동 정렬"
+	var card := _item_card(btype, icon, sp["name"], "₩" + _fmt_num(sp["cost"]), tip)
+	card.set_meta("btype", btype)
+	card.pressed.connect(func(): _pick_item(btype); tool_selected.emit("build", btype))
+	_tray_items.add_child(card)
+	if _item_buttons.size() == 1:
+		_pick_item(btype)
+		tool_selected.emit("build", btype)
+
+func _pick_item(key: String) -> void:
+	_active_item = key
+	for k in _item_buttons.keys():
+		var b: Button = _item_buttons[k]
+		_style_btn(b, Color(0.08, 0.38, 0.58) if k == key else Color(0.12, 0.17, 0.25), 10)
+
+func _refresh_opts() -> void:
+	for k in _opt_buttons.keys():
+		var on: bool = (k == "curve" and _curved) or (k == "straight" and not _curved) or k == _brush
+		_style_btn(_opt_buttons[k], ACCENT if on else BTN_BG)
+
+func _refresh_item_locks() -> void:
+	if _sim == null:
+		return
+	for k in _item_buttons.keys():
+		var b: Button = _item_buttons[k]
+		var locked := false
+		var ms := 0
+		if b.has_meta("btype"):
+			var bt: String = b.get_meta("btype")
+			locked = not _sim.is_building_unlocked(bt)
+			ms = CitySimulation.BUILDING_SPECS[bt].get("ms", 0)
+		elif b.has_meta("road"):
+			var rt: int = b.get_meta("road")
+			locked = not _sim.is_road_unlocked(rt)
+			ms = CitySimulation.ROAD_MS[rt]
+		elif b.has_meta("zone"):
+			var z: int = b.get_meta("zone")
+			locked = not _sim.is_zone_unlocked(z)
+			ms = CitySimulation.ZONE_MS.get(z, 0)
+		b.disabled = locked
+		var cl: Label = b.get_meta("cost_lbl")
+		if locked:
+			cl.text = "잠김 · 인구 %s" % _fmt_num(CitySimulation.MILESTONES[ms]["pop"])
+			cl.add_theme_color_override("font_color", Color(1.0, 0.5, 0.45))
+		else:
+			cl.text = b.get_meta("cost_text")
+			cl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.35))
+
+# ---------------------------------------------------------------------------
+# Info views
+# ---------------------------------------------------------------------------
+func _build_infoview_panel() -> void:
+	_iv_panel = _panel()
+	_iv_panel.position = Vector2(14, 64)
+	_iv_panel.visible = false
+	_root.add_child(_reg(_iv_panel))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	_iv_panel.add_child(vb)
+	vb.add_child(_label("정보 뷰", 14, Color(0.70, 0.88, 1.0)))
+	var grid := GridContainer.new()
+	grid.columns = 4
+	grid.add_theme_constant_override("h_separation", 5)
+	grid.add_theme_constant_override("v_separation", 5)
+	vb.add_child(grid)
+	for it in INFOVIEWS:
+		var b := Button.new()
+		b.custom_minimum_size = Vector2(66, 58)
+		b.focus_mode = Control.FOCUS_NONE
+		b.tooltip_text = it[1]
+		_style_btn(b, ACCENT if it[0] == "none" else BTN_BG)
+		var ivb := VBoxContainer.new()
+		ivb.set_anchors_preset(Control.PRESET_FULL_RECT)
+		ivb.alignment = BoxContainer.ALIGNMENT_CENTER
+		ivb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(ivb)
+		var ic := UiIcons.new()
+		ic.custom_minimum_size = Vector2(24, 24)
+		ic.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		ic.set_icon(it[2])
+		ivb.add_child(ic)
+		var l := _label(it[1], 11)
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		ivb.add_child(l)
+		var key: String = it[0]
+		b.pressed.connect(func(): set_active_infoview(key); infoview_changed.emit(key))
+		_iv_buttons[key] = b
+		grid.add_child(b)
+	_iv_legend = _label("", 12, TEXT_DIM)
+	_iv_legend.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_iv_legend.custom_minimum_size = Vector2(280, 0)
+	vb.add_child(_iv_legend)
+
+func set_active_infoview(key: String) -> void:
+	_active_iv = key
+	for k in _iv_buttons.keys():
+		_style_btn(_iv_buttons[k], ACCENT if k == key else BTN_BG)
+	_iv_legend.text = INFO_LEGEND.get(key, "")
+
+# ---------------------------------------------------------------------------
+# Economy
+# ---------------------------------------------------------------------------
+func _build_econ_panel() -> void:
+	_econ_panel = _panel()
+	_econ_panel.set_anchors_preset(Control.PRESET_CENTER)
+	_econ_panel.offset_left = -330; _econ_panel.offset_right = 330; _econ_panel.offset_top = -250; _econ_panel.offset_bottom = 170
+	_econ_panel.visible = false
+	_root.add_child(_reg(_econ_panel))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	_econ_panel.add_child(vb)
+	var head := HBoxContainer.new()
+	vb.add_child(head)
+	var t := _label("예산 · 세금 · 경제", 16, Color(0.70, 0.88, 1.0))
+	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(t)
+	var x := _icon_btn("bulldoze", Vector2(28, 28), "닫기", Color(0.5, 0.16, 0.18))
+	x.pressed.connect(func(): _econ_panel.visible = false)
+	head.add_child(x)
+
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override("separation", 20)
+	vb.add_child(cols)
+	var left := VBoxContainer.new(); left.size_flags_horizontal = Control.SIZE_EXPAND_FILL; cols.add_child(left)
+	var right := VBoxContainer.new(); right.size_flags_horizontal = Control.SIZE_EXPAND_FILL; cols.add_child(right)
+
+	left.add_child(_label("수입 (일)", 13, Color(0.45, 0.92, 0.55)))
+	for k in [["income_res", "주거세"], ["income_com", "상업세"], ["income_ind", "산업세"], ["income_off", "업무세"]]:
+		_econ_labels[k[0]] = _econ_row(left, k[1])
+	right.add_child(_label("지출 (일)", 13, Color(1.0, 0.5, 0.48)))
+	for k in [["upkeep_roads", "도로 유지비"], ["upkeep_services", "공공시설 유지비"]]:
+		_econ_labels[k[0]] = _econ_row(right, k[1])
+	_econ_labels["daily_net"] = _econ_row(right, "순이익")
+
+	vb.add_child(_label("세율 (높을수록 수입↑ · 수요·행복도↓)", 13, Color(0.70, 0.88, 1.0)))
+	for tr in [["tax_res", "주거", Color(0.30, 0.86, 0.36)], ["tax_com", "상업", Color(0.30, 0.56, 1.0)], ["tax_ind", "산업", Color(0.98, 0.74, 0.16)], ["tax_off", "업무", Color(0.30, 0.86, 0.92)]]:
+		var th := HBoxContainer.new()
+		vb.add_child(th)
+		var tl := _label("%s 9%%" % tr[1], 13, tr[2])
+		tl.custom_minimum_size.x = 80
+		th.add_child(tl)
+		var sl := HSlider.new()
+		sl.min_value = 1; sl.max_value = 29; sl.step = 1; sl.value = 9
+		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sl.focus_mode = Control.FOCUS_NONE
+		var key: String = tr[0]
+		var nm: String = tr[1]
 		sl.value_changed.connect(func(v):
-			tl.text = "%s %d%%" % [name_s, int(v)]
-			if _sim_ref != null:
-				_sim_ref.state[key] = v / 100.0
-				_sim_ref.run_tick()
+			tl.text = "%s %d%%" % [nm, int(v)]
+			if _sim != null:
+				_sim.state[key] = v / 100.0
+				_sim.run_tick(0.0)
 		)
 		th.add_child(sl)
+		_econ_labels["slider_" + key] = sl
 
-	_lbl_supply = Label.new(); ev.add_child(_lbl_supply)
-	var s_bg := ColorRect.new(); s_bg.color = Color(0.08, 0.11, 0.18); s_bg.custom_minimum_size = Vector2(280, 12); ev.add_child(s_bg)
-	_supply_fill = ColorRect.new(); _supply_fill.color = Color(0.22, 0.74, 0.97); _supply_fill.custom_minimum_size = Vector2(240, 12); s_bg.add_child(_supply_fill)
-	_lbl_edu = Label.new(); ev.add_child(_lbl_edu)
-	root.add_child(_econ_modal)
+	_econ_labels["supply"] = _label("", 12, TEXT_DIM)
+	vb.add_child(_econ_labels["supply"])
+	_econ_labels["edu"] = _label("", 12, TEXT_DIM)
+	vb.add_child(_econ_labels["edu"])
+	_econ_labels["util"] = _label("", 12, TEXT_DIM)
+	vb.add_child(_econ_labels["util"])
+	vb.add_child(_label("자금 추이 (최근 40일)", 12, Color(0.70, 0.88, 1.0)))
+	_econ_graph = Control.new()
+	_econ_graph.custom_minimum_size = Vector2(620, 70)
+	_econ_graph.draw.connect(_draw_econ_graph)
+	vb.add_child(_econ_graph)
 
-	# 4. BUILDING INSPECTOR CARD (Right)
-	_insp_card = _make_glass_panel()
-	_insp_card.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
-	_insp_card.offset_left = -316; _insp_card.offset_right = -16; _insp_card.offset_top = -110; _insp_card.offset_bottom = 110
-	_insp_card.visible = false
-	var ivb := VBoxContainer.new(); _insp_card.add_child(ivb)
-	var ih := HBoxContainer.new(); ivb.add_child(ih)
-	_lbl_insp_title = Label.new(); _lbl_insp_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL; ih.add_child(_lbl_insp_title)
-	var ic := _make_btn("X", Vector2(26, 26), Color(0.55, 0.18, 0.22))
-	ic.pressed.connect(func(): show_inspector({}))
-	ih.add_child(ic)
-	_lbl_insp_lvl = Label.new(); _lbl_insp_lvl.add_theme_color_override("font_color", Color(0.98, 0.80, 0.18)); ivb.add_child(_lbl_insp_lvl)
-	_lbl_insp_stats = Label.new(); ivb.add_child(_lbl_insp_stats)
-	var act_h := HBoxContainer.new(); ivb.add_child(act_h)
-	_btn_hist = _make_btn("역사 건물 잠금: OFF", Vector2(142, 32), Color(0.14, 0.22, 0.34))
-	_btn_hist.pressed.connect(func():
-		if _sim_ref != null:
-			for b in _sim_ref.buildings:
-				if b["id"] == _inspected_id:
-					b["historical"] = not b["historical"]
-					_refresh_inspector(b)
-					break
+func _econ_row(parent: VBoxContainer, name_s: String) -> Label:
+	var h := HBoxContainer.new()
+	parent.add_child(h)
+	var a := _label(name_s, 13, TEXT_DIM)
+	a.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(a)
+	var v := _label("₩0", 13)
+	h.add_child(v)
+	return v
+
+func _refresh_econ(s: Dictionary) -> void:
+	for k in ["income_res", "income_com", "income_ind", "income_off"]:
+		(_econ_labels[k] as Label).text = "+₩" + _fmt_num(s[k])
+	for k in ["upkeep_roads", "upkeep_services"]:
+		(_econ_labels[k] as Label).text = "-₩" + _fmt_num(s[k])
+	var net: int = s["daily_net"]
+	var nl: Label = _econ_labels["daily_net"]
+	nl.text = ("+₩" if net >= 0 else "-₩") + _fmt_num(absi(net))
+	nl.add_theme_color_override("font_color", Color(0.45, 0.92, 0.55) if net >= 0 else Color(1.0, 0.45, 0.42))
+	(_econ_labels["supply"] as Label).text = "물류: 산업 생산 %.0f / 상업 수요 %.0f · 충족 %d%% (수입 %.0f · 수출 %.0f)" % [s["goods_prod"], s["goods_demand"], int(s["goods_ratio"] * 100.0), s["goods_import"], s["goods_export"]]
+	(_econ_labels["edu"] as Label).text = "교육: 미교육 %d%% · 초등 %d%% · 고등 %d%% · 대졸 %d%%  |  고용 %s / 노동력 %s / 일자리 %s · 실업률 %d%%" % [
+		int(s["edu_unedu"] * 100.0), int(s["edu_basic"] * 100.0), int(s["edu_well"] * 100.0), int(s["edu_high"] * 100.0),
+		_fmt_num(s["employed"]), _fmt_num(s["workforce"]), _fmt_num(s["total_jobs"]), int(s["unemployment"] * 100.0)]
+	(_econ_labels["util"] as Label).text = "전력 %d / %d MW · 수도 %d / %d ㎥ · 평균 지가 %d · 교통 흐름 %d%%" % [
+		int(s["power_use"]), int(s["power_prod"]), int(s["water_use"]), int(s["water_prod"]), int(s["avg_land_value"]), int(s["traffic_flow"] * 100.0)]
+	_econ_graph.queue_redraw()
+
+func _draw_econ_graph() -> void:
+	var g := _econ_graph
+	var sz := g.size
+	g.draw_rect(Rect2(Vector2.ZERO, sz), Color(0.03, 0.05, 0.08, 0.8))
+	if _sim == null:
+		return
+	var hist: Array = _sim.state["money_history"]
+	if hist.size() < 2:
+		g.draw_string(ThemeDB.fallback_font, Vector2(10, sz.y * 0.55), "데이터 수집 중...", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT_DIM)
+		return
+	var mn: float = hist.min()
+	var mx: float = hist.max()
+	if mx - mn < 1.0: mx = mn + 1.0
+	var pts := PackedVector2Array()
+	for i in range(hist.size()):
+		var x := float(i) / float(hist.size() - 1) * (sz.x - 8.0) + 4.0
+		var y := sz.y - 6.0 - (float(hist[i]) - mn) / (mx - mn) * (sz.y - 12.0)
+		pts.append(Vector2(x, y))
+	g.draw_polyline(pts, Color(1.0, 0.84, 0.30), 2.0, true)
+
+# ---------------------------------------------------------------------------
+# Milestones
+# ---------------------------------------------------------------------------
+func _build_milestone_panel() -> void:
+	_ms_panel = _panel()
+	_ms_panel.position = Vector2(14, 64)
+	_ms_panel.custom_minimum_size = Vector2(360, 0)
+	_ms_panel.visible = false
+	_root.add_child(_reg(_ms_panel))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	_ms_panel.add_child(vb)
+	vb.add_child(_label("마일스톤", 15, Color(0.70, 0.88, 1.0)))
+	_ms_label = _label("", 12, TEXT_DIM)
+	vb.add_child(_ms_label)
+	_ms_progress = ProgressBar.new()
+	_ms_progress.custom_minimum_size = Vector2(330, 14)
+	_ms_progress.show_percentage = false
+	vb.add_child(_ms_progress)
+	_ms_box = VBoxContainer.new()
+	vb.add_child(_ms_box)
+
+func _refresh_milestones() -> void:
+	for c in _ms_box.get_children():
+		c.queue_free()
+	var cur: int = _sim.state["milestone"]
+	var pop: int = _sim.state["population"]
+	if cur < CitySimulation.MILESTONES.size() - 1:
+		var nxt: Dictionary = CitySimulation.MILESTONES[cur + 1]
+		var prev_pop: int = CitySimulation.MILESTONES[cur]["pop"]
+		_ms_progress.value = clampf(float(pop - prev_pop) / float(maxi(1, nxt["pop"] - prev_pop)) * 100.0, 0.0, 100.0)
+		_ms_label.text = "다음 단계 '%s'까지 인구 %s / %s · 보상 ₩%s" % [nxt["name"], _fmt_num(pop), _fmt_num(nxt["pop"]), _fmt_num(nxt["reward"])]
+	else:
+		_ms_progress.value = 100
+		_ms_label.text = "모든 마일스톤 달성!"
+	if _sim.state["unlock_all"]:
+		_ms_label.text += "\n(데모 도시: 모든 건물 해금됨)"
+	for i in range(CitySimulation.MILESTONES.size()):
+		var m: Dictionary = CitySimulation.MILESTONES[i]
+		var unlocks: Array[String] = []
+		for bt in CitySimulation.BUILDING_SPECS.keys():
+			if CitySimulation.BUILDING_SPECS[bt].get("ms", -1) == i:
+				unlocks.append(CitySimulation.BUILDING_SPECS[bt]["name"])
+		for rt in CitySimulation.ROAD_MS.keys():
+			if CitySimulation.ROAD_MS[rt] == i:
+				unlocks.append(RoadNetwork.ROAD_SPECS[rt]["name"])
+		for z in CitySimulation.ZONE_MS.keys():
+			if CitySimulation.ZONE_MS[z] == i:
+				unlocks.append(ZoneGrid.ZONE_INFO[z]["name"])
+		var done := i <= cur
+		var l := _label("%s  %s (인구 %s)%s" % ["✔" if done else "○", m["name"], _fmt_num(m["pop"]), ("\n     해금: " + ", ".join(unlocks)) if not unlocks.is_empty() else ""], 12, Color(0.55, 0.95, 0.6) if done else TEXT_DIM)
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size.x = 330
+		_ms_box.add_child(l)
+
+# ---------------------------------------------------------------------------
+# Menu
+# ---------------------------------------------------------------------------
+func _build_menu_panel() -> void:
+	_menu_panel = _panel()
+	_menu_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_menu_panel.offset_left = -250; _menu_panel.offset_right = -14; _menu_panel.offset_top = 64
+	_menu_panel.visible = false
+	_root.add_child(_reg(_menu_panel))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	_menu_panel.add_child(vb)
+	vb.add_child(_label("메뉴", 14, Color(0.70, 0.88, 1.0)))
+	var b_new := Button.new(); b_new.text = "새 도시 시작 (빈 땅 · ₩70,000)"; b_new.custom_minimum_size = Vector2(220, 36)
+	_style_btn(b_new, Color(0.08, 0.40, 0.30))
+	b_new.pressed.connect(func(): _menu_panel.visible = false; new_city_requested.emit())
+	vb.add_child(b_new)
+	var b_demo := Button.new(); b_demo.text = "데모 도시 불러오기"; b_demo.custom_minimum_size = Vector2(220, 36)
+	_style_btn(b_demo, BTN_BG)
+	b_demo.pressed.connect(func(): _menu_panel.visible = false; demo_requested.emit())
+	vb.add_child(b_demo)
+	var help := _label("조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도\n· B 철거 · I 정보뷰 · R 건물 회전\n· Esc: 도구 취소", 12, TEXT_DIM)
+	vb.add_child(help)
+
+func _toggle_panel(p: Control) -> void:
+	var show := not p.visible
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel]:
+		other.visible = false
+	p.visible = show
+	if p == _econ_panel and show:
+		_refresh_econ(_sim.state)
+	if p == _ms_panel and show:
+		_refresh_milestones()
+
+func toggle_infoview_panel() -> void:
+	_toggle_panel(_iv_panel)
+
+func toggle_econ_panel() -> void:
+	_toggle_panel(_econ_panel)
+
+func toggle_milestone_panel() -> void:
+	_toggle_panel(_ms_panel)
+
+func close_panels() -> bool:
+	var any := false
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel]:
+		if other.visible:
+			any = true
+		other.visible = false
+	return any
+
+# ---------------------------------------------------------------------------
+# Inspector
+# ---------------------------------------------------------------------------
+func _build_inspector() -> void:
+	_insp = _panel()
+	_insp.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+	_insp.offset_left = -330; _insp.offset_right = -14; _insp.offset_top = -170; _insp.offset_bottom = 130
+	_insp.visible = false
+	_root.add_child(_reg(_insp))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	_insp.add_child(vb)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 8)
+	vb.add_child(head)
+	_insp_icon = UiIcons.new()
+	_insp_icon.custom_minimum_size = Vector2(30, 30)
+	head.add_child(_insp_icon)
+	_insp_title = _label("", 15)
+	_insp_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(_insp_title)
+	var x := _icon_btn("bulldoze", Vector2(26, 26), "닫기", Color(0.5, 0.16, 0.18))
+	x.pressed.connect(func(): show_inspector({}))
+	head.add_child(x)
+	_insp_lvl = _label("", 13, Color(1.0, 0.82, 0.25))
+	vb.add_child(_insp_lvl)
+	_insp_bar = ProgressBar.new()
+	_insp_bar.custom_minimum_size = Vector2(290, 10)
+	_insp_bar.show_percentage = false
+	vb.add_child(_insp_bar)
+	_insp_stats = _label("", 12, Color(0.86, 0.92, 1.0))
+	_insp_stats.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_insp_stats.custom_minimum_size.x = 290
+	vb.add_child(_insp_stats)
+	var act := HBoxContainer.new()
+	vb.add_child(act)
+	_insp_hist = Button.new()
+	_insp_hist.custom_minimum_size = Vector2(150, 32)
+	_style_btn(_insp_hist, BTN_BG)
+	_insp_hist.pressed.connect(func():
+		var b := _sim.get_building(_inspected_id)
+		if not b.is_empty():
+			b["historical"] = not b["historical"]
+			_refresh_inspector(b)
 	)
-	act_h.add_child(_btn_hist)
-	var btn_del := _make_btn("철거", Vector2(72, 32), Color(0.75, 0.18, 0.20))
-	btn_del.pressed.connect(func():
+	act.add_child(_insp_hist)
+	var del := Button.new()
+	del.text = "철거"
+	del.custom_minimum_size = Vector2(80, 32)
+	_style_btn(del, Color(0.70, 0.18, 0.20))
+	del.pressed.connect(func():
 		if _inspected_id > 0:
 			bulldoze_building_requested.emit(_inspected_id)
 			show_inspector({})
 	)
-	act_h.add_child(btn_del)
-	root.add_child(_insp_card)
+	act.add_child(del)
 
-	# 5. BOTTOM FLOATING DOCK (Sub-Tool Tray + Main Command Bar)
-	var dock := VBoxContainer.new()
-	dock.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	dock.offset_top = -152; dock.offset_bottom = -12
-	dock.alignment = BoxContainer.ALIGNMENT_END
-	dock.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(dock)
+func _refresh_inspector(b: Dictionary) -> void:
+	var sp: Dictionary = CitySimulation.BUILDING_SPECS[b["type"]]
+	_insp_title.text = "%s  #%d" % [sp["name"], b["id"]]
+	var icon := "res"
+	match b["type"]:
+		"res_high": icon = "res_high"
+		"com_low": icon = "com"
+		"com_high": icon = "com_high"
+		"office": icon = "office"
+		"ind": icon = "ind"
+		"wind", "solar": icon = "power"
+		"water": icon = "water"
+		"fire": icon = "fire"
+		"police": icon = "police"
+		"hospital": icon = "health"
+		"school", "university": icon = "edu"
+		"park": icon = "park"
+		"landmark": icon = "landmark"
+	_insp_icon.set_icon(icon, Color(0.5, 0.85, 1.0))
+	var mx: int = sp.get("max_lvl", 1)
+	if b["zoned"]:
+		_insp_lvl.text = "%s   레벨 %d / %d" % ["★".repeat(b["level"]) + "☆".repeat(mx - b["level"]), b["level"], mx]
+		_insp_bar.visible = true
+		_insp_bar.value = b["lvl_progress"] * 100.0 if b["level"] < mx else 100.0
+	else:
+		_insp_lvl.text = "공공 시설"
+		_insp_bar.visible = false
+	var status := "운영 중"
+	if b["status"] == "building": status = "건설 중..."
+	elif b["status"] == "abandoned": status = "버려짐"
+	var lines: Array[String] = []
+	lines.append("상태: %s" % status)
+	if sp["res"] > 0:
+		lines.append("거주민 %d / %d명" % [b["residents"], b["cap_res"]])
+	if sp["jobs"] > 0:
+		lines.append("근로자 %d / %d명" % [b["jobs"] if b["zoned"] else b["cap_jobs"], b["cap_jobs"]])
+	if b["zoned"]:
+		lines.append("지가 %d · 행복도 %d%%" % [int(b["land_value"]), int(b["happy"] * 100.0)])
+	if sp["pow"] > 0.0:
+		lines.append("발전량 %d MW" % int(sp["pow"]))
+	if sp["wat"] > 0.0:
+		lines.append("취수량 %d ㎥" % int(sp["wat"]))
+	if sp.has("radius"):
+		lines.append("커버리지 반경 %dm · 유지비 ₩%d/일" % [int(sp["radius"]), sp["upkeep"]])
+	lines.append("전력 %s · 수도 %s%s" % ["✔" if b["has_power"] else "✖ 부족", "✔" if b["has_water"] else "✖ 부족", (" · 상품 " + ("✔" if b["has_goods"] else "✖ 부족")) if b["type"].begins_with("com") else ""])
+	var probs: Array = b["problems"]
+	if probs.has("pollution"):
+		lines.append("⚠ 산업 오염 피해")
+	_insp_stats.text = "\n".join(lines)
+	_insp_hist.text = "역사 건물: %s" % ("ON" if b["historical"] else "OFF")
+	_insp_hist.tooltip_text = "역사 건물로 지정하면 레벨이 고정되고 버려지지 않습니다"
 
-	# Contextual Sub-Tool Tray
-	var sub_center := CenterContainer.new(); sub_center.mouse_filter = Control.MOUSE_FILTER_IGNORE; dock.add_child(sub_center)
-	_sub_tray = _make_glass_panel()
-	_sub_tray.visible = false
-	var st_hb := HBoxContainer.new(); _sub_tray.add_child(st_hb)
-	_road_mode_box = HBoxContainer.new(); st_hb.add_child(_road_mode_box)
-	var b_str := _make_btn("직선", Vector2(56, 40), Color(0.14, 0.20, 0.30))
-	var b_crv := _make_btn("곡선", Vector2(56, 40), Color(0.02, 0.52, 0.78))
-	b_str.pressed.connect(func(): _curved_road = false; tool_selected.emit("road", _active_road_sub, false))
-	b_crv.pressed.connect(func(): _curved_road = true; tool_selected.emit("road", _active_road_sub, true))
-	_road_mode_box.add_child(b_str); _road_mode_box.add_child(b_crv)
-	_sub_items = HBoxContainer.new(); st_hb.add_child(_sub_items)
-	_sub_hint = Label.new(); _sub_hint.add_theme_color_override("font_color", Color(0.65, 0.76, 0.88)); st_hb.add_child(_sub_hint)
-	sub_center.add_child(_sub_tray)
-
-	# Main Command Bar
-	var deck_center := CenterContainer.new(); deck_center.mouse_filter = Control.MOUSE_FILTER_IGNORE; dock.add_child(deck_center)
-	var main_deck := _make_glass_panel()
-	var dh := HBoxContainer.new(); dh.add_theme_constant_override("separation", 14); main_deck.add_child(dh)
-
-	# Speed & Clock
-	var spd_vb := VBoxContainer.new(); dh.add_child(spd_vb)
-	var spd_hb := HBoxContainer.new(); spd_vb.add_child(spd_hb)
-	for sp_item in [["||", 0.0], ["1x", 1.0], ["2x", 2.5], ["3x", 5.0]]:
-		var sb := _make_btn(sp_item[0], Vector2(34, 28), Color(0.02, 0.52, 0.78) if sp_item[1] == 1.0 else Color(0.14, 0.20, 0.30))
-		var mult: float = sp_item[1]
-		sb.pressed.connect(func(): speed_changed.emit(mult))
-		_spd_buttons[sp_item[0]] = sb
-		spd_hb.add_child(sb)
-	_lbl_clock = Label.new(); _lbl_clock.text = "Day 120 · 10:30"; spd_vb.add_child(_lbl_clock)
-
-	# City KPIs
-	var kpi1 := VBoxContainer.new(); dh.add_child(kpi1)
-	_lbl_city = Label.new(); _lbl_city.text = "Neo Metropolia"; kpi1.add_child(_lbl_city)
-	_lbl_treasury = Label.new(); _lbl_treasury.add_theme_color_override("font_color", Color(0.98, 0.82, 0.24)); kpi1.add_child(_lbl_treasury)
-
-	var kpi2 := VBoxContainer.new(); dh.add_child(kpi2)
-	_lbl_pop = Label.new(); _lbl_pop.add_theme_color_override("font_color", Color(0.32, 0.80, 1.0)); kpi2.add_child(_lbl_pop)
-	_lbl_kpi = Label.new(); kpi2.add_child(_lbl_kpi)
-
-	# RCI Vertical Demand Bars
-	var rci_hb := HBoxContainer.new(); rci_hb.alignment = BoxContainer.ALIGNMENT_END; dh.add_child(rci_hb)
-	_rci_r = _make_rci_bar(rci_hb, Color(0.16, 0.80, 0.42))
-	_rci_c = _make_rci_bar(rci_hb, Color(0.22, 0.56, 0.96))
-	_rci_i = _make_rci_bar(rci_hb, Color(0.96, 0.66, 0.16))
-
-	# 6 Category Tabs (Default: 이동 / Move + Click to Inspect)
-	var cat_hb := HBoxContainer.new(); dh.add_child(cat_hb)
-	for cat in [["이동", "inspect"], ["도로", "roads"], ["인프라", "util"], ["공공", "civic"], ["공원", "park"], ["철거", "bulldoze"]]:
-		var cb := _make_btn(cat[0], Vector2(62, 50), Color(0.02, 0.52, 0.78) if cat[1] == "inspect" else Color(0.14, 0.20, 0.30))
-		var ckey: String = cat[1]
-		cb.pressed.connect(func(): _select_category(ckey))
-		_cat_buttons[ckey] = cb
-		cat_hb.add_child(cb)
-
-	deck_center.add_child(main_deck)
-
-func _select_category(cat: String) -> void:
-	for k in _cat_buttons.keys():
-		var col := Color(0.02, 0.52, 0.78) if k == cat else (Color(0.65, 0.16, 0.18) if k == "bulldoze" and k == cat else Color(0.14, 0.20, 0.30))
-		_set_btn_color(_cat_buttons[k], col)
-
-	for c in _sub_items.get_children():
-		c.queue_free()
-
-	if cat == "inspect" or cat == "bulldoze":
-		_sub_tray.visible = false
-		tool_selected.emit(cat, "", false)
+# ---------------------------------------------------------------------------
+# Toasts
+# ---------------------------------------------------------------------------
+func _on_notify(text: String, kind: String) -> void:
+	if kind == "chirp" or kind == "info":
 		return
-
-	_sub_tray.visible = true
-	_road_mode_box.visible = (cat == "roads")
-
-	if cat == "roads":
-		_add_sub("2차선 도로\n₩70", func(): _active_road_sub = "two_lane"; tool_selected.emit("road", "two_lane", _curved_road))
-		_add_sub("4차선 대로\n₩180", func(): _active_road_sub = "four_lane"; tool_selected.emit("road", "four_lane", _curved_road))
-		_add_sub("6차선 고속\n₩320", func(): _active_road_sub = "highway"; tool_selected.emit("road", "highway", _curved_road))
-		_sub_hint.text = "  곡선: 시작 → 중간곡률 → 끝 클릭 (강 횡단 시 현수교 자동 생성)"
-		tool_selected.emit("road", _active_road_sub, _curved_road)
-	elif cat == "util":
-		_add_sub("풍력 발전\n₩3,200", func(): tool_selected.emit("build", "wind", false))
-		_add_sub("태양광\n₩14,000", func(): tool_selected.emit("build", "solar", false))
-		_add_sub("취수장\n₩4,500", func(): tool_selected.emit("build", "water", false))
-		_sub_hint.text = "  지형을 클릭해 전력·수도 인프라 배치"
-		tool_selected.emit("build", "wind", false)
-	elif cat == "civic":
-		_add_sub("소방서\n₩8,500", func(): tool_selected.emit("build", "fire", false))
-		_add_sub("경찰서\n₩9,000", func(): tool_selected.emit("build", "police", false))
-		_add_sub("종합병원\n₩18,000", func(): tool_selected.emit("build", "hospital", false))
-		_add_sub("국립대\n₩34,000", func(): tool_selected.emit("build", "university", false))
-		_sub_hint.text = "  공공시설은 시민 교육과 행복도를 높입니다"
-		tool_selected.emit("build", "fire", false)
-	elif cat == "park":
-		_add_sub("센트럴 공원\n₩4,200", func(): tool_selected.emit("build", "park", false))
-		_add_sub("랜드마크\n₩65,000", func(): tool_selected.emit("build", "landmark", false))
-		_sub_hint.text = "  도심 스카이라인과 최고급 주거지 조성"
-		tool_selected.emit("build", "park", false)
-
-func _add_sub(label_text: String, cb: Callable) -> void:
-	var b := _make_btn(label_text, Vector2(88, 44), Color(0.15, 0.22, 0.34))
-	b.pressed.connect(cb)
-	_sub_items.add_child(b)
-
-static func _make_rci_bar(parent: HBoxContainer, col: Color) -> ColorRect:
-	var bg := PanelContainer.new()
-	bg.custom_minimum_size = Vector2(12, 42)
-	var vb := VBoxContainer.new(); vb.alignment = BoxContainer.ALIGNMENT_END; bg.add_child(vb)
-	var fill := ColorRect.new(); fill.color = col; fill.custom_minimum_size = Vector2(10, 24)
-	vb.add_child(fill)
-	parent.add_child(bg)
-	return fill
-
-static func _make_glass_panel() -> PanelContainer:
-	var p := PanelContainer.new()
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.06, 0.09, 0.15, 0.90)
-	sb.border_color = Color(0.45, 0.80, 0.98, 0.28)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(12)
-	sb.set_content_margin_all(10)
-	p.add_theme_stylebox_override("panel", sb)
-	return p
-
-static func _make_btn(txt: String, min_sz: Vector2, bg_col: Color) -> Button:
-	var b := Button.new()
-	b.text = txt
-	b.custom_minimum_size = min_sz
-	_set_btn_color(b, bg_col)
-	return b
-
-static func _set_btn_color(b: Button, bg_col: Color) -> void:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg_col
-	sb.border_color = Color(0.6, 0.85, 1.0, 0.28)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(8)
-	var hsb := sb.duplicate()
-	hsb.bg_color = bg_col.lightened(0.18)
-	b.add_theme_stylebox_override("normal", sb)
-	b.add_theme_stylebox_override("hover", hsb)
-	b.add_theme_stylebox_override("pressed", hsb)
-	b.add_theme_color_override("font_color", Color.WHITE)
+	var p := _panel(Color(0.08, 0.12, 0.18, 0.95), 8, 8)
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var col := Color(1.0, 0.55, 0.45) if kind == "error" else (Color(1.0, 0.85, 0.35) if kind == "milestone" else Color(1.0, 0.75, 0.40))
+	var l := _label(text, 13, col)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.custom_minimum_size.x = 340
+	p.add_child(l)
+	_toast_box.add_child(p)
+	while _toast_box.get_child_count() > 4:
+		var old := _toast_box.get_child(0)
+		_toast_box.remove_child(old)
+		old.queue_free()
+	var tw := p.create_tween()
+	tw.tween_interval(3.2 if kind != "milestone" else 6.0)
+	tw.tween_property(p, "modulate:a", 0.0, 0.6)
+	tw.tween_callback(p.queue_free)
 
 static func _fmt_num(n: int) -> String:
 	var neg := n < 0

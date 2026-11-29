@@ -1,22 +1,29 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
 
-uniform float water_level = 14.0;
-uniform vec3 meadow_col_a : source_color = vec3(0.25, 0.38, 0.15);
-uniform vec3 meadow_col_b : source_color = vec3(0.18, 0.30, 0.11);
-uniform vec3 highland_col : source_color = vec3(0.30, 0.36, 0.20);
-uniform vec3 cliff_col_a : source_color = vec3(0.38, 0.39, 0.38);
-uniform vec3 cliff_col_b : source_color = vec3(0.24, 0.25, 0.27);
-uniform vec3 sand_col : source_color = vec3(0.68, 0.60, 0.46);
-uniform vec3 snow_col : source_color = vec3(0.86, 0.90, 0.95);
+uniform float water_level = 16.0;
+uniform vec3 meadow_col_a : source_color = vec3(0.29, 0.41, 0.14);
+uniform vec3 meadow_col_b : source_color = vec3(0.18, 0.31, 0.10);
+uniform vec3 dry_col : source_color = vec3(0.46, 0.45, 0.24);
+uniform vec3 highland_col : source_color = vec3(0.34, 0.38, 0.22);
+uniform vec3 cliff_col_a : source_color = vec3(0.46, 0.44, 0.41);
+uniform vec3 cliff_col_b : source_color = vec3(0.26, 0.26, 0.27);
+uniform vec3 sand_col : source_color = vec3(0.74, 0.66, 0.50);
+uniform vec3 snow_col : source_color = vec3(0.90, 0.93, 0.97);
+uniform vec2 city_center = vec2(2048.0, 2048.0);
+
+// Info-view heat map overlay (covers the whole 4096m world)
+uniform sampler2D overlay_tex : source_color, filter_linear, repeat_disable;
+uniform float overlay_strength = 0.0;
+uniform float world_size = 4096.0;
 
 varying vec3 v_world_pos;
 varying vec3 v_world_norm;
 
 float hash21(vec2 p) {
-	p = fract(p * vec2(127.1, 311.7));
-	p += dot(p, p + 34.5);
-	return fract(p.x * p.y);
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
 }
 
 float vnoise(vec2 p) {
@@ -50,41 +57,89 @@ void fragment() {
 	vec2 xz = v_world_pos.xz;
 	float h = v_world_pos.y;
 	float up = clamp(v_world_norm.y, 0.0, 1.0);
+	float cam_d = length(CAMERA_POSITION_WORLD - v_world_pos);
 
-	// Multi-scale natural meadow & soil variation (completely zero repeating tile grid across 4km!)
-	float macro = fbm(xz * 0.0065);
-	float mid = fbm(xz * 0.032);
-	float micro = vnoise(xz * 0.28);
+	float macro = fbm(xz * 0.0055);
+	float mid = fbm(xz * 0.028);
+	float micro = vnoise(xz * 0.31);
+	float micro2 = vnoise(xz * 1.7);
 
-	vec3 grass = mix(meadow_col_b, meadow_col_a, macro);
-	grass *= (0.86 + 0.24 * mid + 0.08 * (micro - 0.5));
+	// Lush meadow with sun-dried patches and soft clover clumps
+	vec3 grass = mix(meadow_col_b, meadow_col_a, smoothstep(0.25, 0.75, macro));
+	float dry = smoothstep(0.58, 0.78, fbm(xz * 0.011 + 31.0)) * 0.75;
+	grass = mix(grass, dry_col, dry);
+	float near_f = smoothstep(380.0, 40.0, cam_d);
+	float clover = smoothstep(0.55, 0.8, vnoise(xz * 0.09 + 13.0)) * 0.12;
+	float blades = (vnoise(xz * vec2(2.1, 1.7)) - 0.5) * 0.14 * smoothstep(160.0, 30.0, cam_d);
+	grass *= 0.84 + 0.26 * mid + 0.12 * (micro - 0.5) - clover + (0.08 * (micro2 - 0.5) + blades) * near_f;
+
+	// Countryside farmland patchwork far from downtown
+	float dc = length(xz - city_center);
+	float farm_mask = smoothstep(780.0, 980.0, dc) * smoothstep(64.0, 44.0, h) * smoothstep(0.965, 0.99, up);
+	farm_mask *= smoothstep(0.38, 0.52, fbm(xz * 0.0021 + 7.0));
+	if (farm_mask > 0.001) {
+		float ang = (hash21(floor(xz / 900.0)) - 0.5) * 0.9;
+		mat2 rot = mat2(vec2(cos(ang), sin(ang)), vec2(-sin(ang), cos(ang)));
+		vec2 fxz = rot * xz;
+		vec2 fsize = vec2(118.0, 84.0);
+		vec2 cell = floor(fxz / fsize);
+		vec2 fuv = fract(fxz / fsize);
+		float crop = hash21(cell * 1.37 + 4.1);
+		vec3 fcol;
+		if (crop < 0.28) fcol = vec3(0.62, 0.55, 0.26);       // ripe wheat
+		else if (crop < 0.52) fcol = vec3(0.30, 0.44, 0.15);  // green crop
+		else if (crop < 0.70) fcol = vec3(0.40, 0.30, 0.20);  // ploughed soil
+		else if (crop < 0.85) fcol = vec3(0.45, 0.50, 0.22);  // hay meadow
+		else fcol = vec3(0.24, 0.38, 0.14);                   // pasture
+		float rows = 0.5 + 0.5 * sin((crop > 0.5 ? fuv.x : fuv.y) * 3.14159 * 34.0);
+		fcol *= 0.90 + 0.14 * rows * step(crop, 0.85);
+		fcol *= 0.92 + 0.16 * mid;
+		float border = 1.0 - smoothstep(0.0, 0.025, min(min(fuv.x, 1.0 - fuv.x), min(fuv.y, 1.0 - fuv.y)));
+		fcol = mix(fcol, vec3(0.17, 0.27, 0.10), border * 0.85);
+		grass = mix(grass, fcol, farm_mask);
+	}
 
 	// Highland sage uplands
-	float high_t = smoothstep(32.0, 68.0, h);
-	vec3 col = mix(grass, highland_col * (0.88 + 0.22 * mid), high_t * 0.78);
+	float high_t = smoothstep(34.0, 70.0, h);
+	vec3 col = mix(grass, highland_col * (0.86 + 0.24 * mid), high_t * 0.75);
 
-	// Stratified Alpine Granite Cliffs on steep slopes & high mountain ridges
+	// Stratified rock on steep slopes and peaks
 	float strata = sin(h * 0.65 + macro * 6.0) * 0.5 + 0.5;
-	vec3 rock = mix(cliff_col_b, cliff_col_a, strata * 0.65 + mid * 0.35);
-	float slope_rock = smoothstep(0.93, 0.74, up);
-	float alt_rock = smoothstep(78.0, 125.0, h) * 0.80;
+	vec3 rock = mix(cliff_col_b, cliff_col_a, strata * 0.6 + mid * 0.4) * (0.9 + 0.2 * micro);
+	float slope_rock = smoothstep(0.92, 0.72, up);
+	float alt_rock = smoothstep(80.0, 128.0, h) * 0.80;
 	float rock_mask = clamp(max(slope_rock, alt_rock), 0.0, 1.0);
 	col = mix(col, rock, rock_mask);
 
-	// Alpine snow caps on majestic mountain peaks (>115m)
-	float snow_mask = smoothstep(112.0, 148.0, h + (macro - 0.5) * 18.0) * smoothstep(0.58, 0.82, up);
+	float snow_mask = smoothstep(112.0, 146.0, h + (macro - 0.5) * 20.0) * smoothstep(0.55, 0.80, up);
 	col = mix(col, snow_col, snow_mask);
 
-	// Sunlit coastal beach & river sand + damp waterline darkening
-	float sand_mask = 1.0 - smoothstep(water_level - 0.5, water_level + 3.4, h);
-	vec3 sand = sand_col * (0.90 + 0.18 * micro);
-	col = mix(col, sand, sand_mask * 0.92);
+	// Beaches & damp shoreline
+	float sand_mask = 1.0 - smoothstep(water_level - 0.5, water_level + 3.2 + micro * 1.2, h);
+	col = mix(col, sand_col * (0.90 + 0.18 * micro), sand_mask * 0.94);
+	float wet_mask = 1.0 - smoothstep(water_level - 0.4, water_level + 1.0, h);
+	col *= mix(1.0, 0.62, wet_mask);
 
-	float wet_mask = 1.0 - smoothstep(water_level - 0.4, water_level + 1.2, h);
-	col *= mix(1.0, 0.68, wet_mask);
+	// Procedural micro-relief normal (grass tufts / rock bumps catch the low sun)
+	float e = 0.6;
+	float bump_amp = mix(0.35, 1.2, rock_mask) * smoothstep(420.0, 60.0, cam_d);
+	float n0 = vnoise(xz * 0.9) + 0.5 * vnoise(xz * 2.6);
+	float nx = vnoise((xz + vec2(e, 0.0)) * 0.9) + 0.5 * vnoise((xz + vec2(e, 0.0)) * 2.6);
+	float nz = vnoise((xz + vec2(0.0, e)) * 0.9) + 0.5 * vnoise((xz + vec2(0.0, e)) * 2.6);
+	vec3 wn = normalize(v_world_norm + vec3(-(nx - n0), 0.0, -(nz - n0)) * bump_amp);
+
+	// Info view: desaturate & lighten the world, then paint the heat map
+	if (overlay_strength > 0.001) {
+		float lum = dot(col, vec3(0.3, 0.59, 0.11));
+		vec3 grey = vec3(0.58 + lum * 0.45);
+		col = mix(col, grey, overlay_strength * 0.85);
+		vec4 ov = texture(overlay_tex, xz / world_size);
+		col = mix(col, ov.rgb, ov.a * overlay_strength);
+	}
 
 	ALBEDO = col;
-	ROUGHNESS = mix(0.88 - 0.08 * rock_mask, 0.26, wet_mask);
-	METALLIC = 0.02;
-	SPECULAR = mix(0.32, 0.65, wet_mask);
+	ROUGHNESS = mix(0.90 - 0.10 * rock_mask, 0.28, wet_mask);
+	METALLIC = 0.0;
+	SPECULAR = mix(0.30, 0.6, wet_mask);
+	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 }

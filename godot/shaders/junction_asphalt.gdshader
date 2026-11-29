@@ -3,6 +3,7 @@ render_mode blend_mix, depth_draw_opaque, cull_disabled, diffuse_burley, specula
 
 uniform vec3 asphalt_base : source_color = vec3(0.16, 0.18, 0.22);
 uniform float congestion_tint = 0.0;
+global uniform float city_night;
 
 varying vec3 v_world_pos;
 
@@ -28,6 +29,7 @@ void fragment() {
 	}
 
 	ALBEDO = col;
+	EMISSION = vec3(1.0, 0.72, 0.42) * city_night * 0.09;
 	ROUGHNESS = 0.74 + grain * 1.2;
 	METALLIC = 0.04;
 }
