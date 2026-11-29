@@ -719,7 +719,8 @@ func _apply_quality(q: int, save: bool) -> void:
 	env.fog_density = 0.00006 if q >= 2 else 0.00011
 	env.glow_enabled = true
 	cam_attr.dof_blur_far_enabled = false
-	cam_attr.auto_exposure_enabled = q >= 2
+	# Auto exposure stays off: with the dark night sky it over-brightened the scene and clipped lit windows to white
+	cam_attr.auto_exposure_enabled = false
 	if probe != null:
 		probe.visible = q >= 2
 		_probe_dirty = true
@@ -772,11 +773,13 @@ func _parse_cli_screenshot_args() -> void:
 				cam.target = Vector3(TerrainField.WORLD_CENTER - 330.0, 30.0, TerrainField.WORLD_CENTER - 270.0)
 				cam.yaw_deg = 200.0; cam.pitch_deg = 22.0; cam.distance = 170.0
 			"--preset=factory":
+				var west: Dictionary = {}
 				for b in sim.buildings:
-					if b["type"] == "ind":
-						cam.target = b["pos"] + Vector3(0, 10, 0)
-						break
-				cam.yaw_deg = 30.0; cam.pitch_deg = 18.0; cam.distance = 75.0
+					if b["type"] == "ind" and (west.is_empty() or b["pos"].x < west["pos"].x):
+						west = b
+				if not west.is_empty():
+					cam.target = west["pos"] + Vector3(0, 28, 0)
+				cam.yaw_deg = 270.0; cam.pitch_deg = 14.0; cam.distance = 130.0
 			"--preset=nightstreet":
 				_light_mode = LightPreset.NIGHT
 				_apply_lighting()

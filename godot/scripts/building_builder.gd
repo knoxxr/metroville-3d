@@ -650,6 +650,7 @@ func _add_smoke(root: Node3D, pos: Vector3, strength: float) -> void:
 		var dm := StandardMaterial3D.new()
 		dm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		dm.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		dm.billboard_keep_scale = true
 		dm.vertex_color_use_as_albedo = true
 		dm.albedo_texture = TextureKit.soft_puff()
 		dm.roughness = 1.0
@@ -685,6 +686,7 @@ func _add_smoke(root: Node3D, pos: Vector3, strength: float) -> void:
 	p.angle_min = -180.0
 	p.angle_max = 180.0
 	p.local_coords = false
+	p.custom_aabb = AABB(Vector3(-60, -10, -60), Vector3(120, 110, 120))
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	p.position = pos
 	p.set_meta("dyn", true)
