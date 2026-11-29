@@ -326,7 +326,14 @@ func _highway_chain(points: Array) -> void:
 	for i in range(points.size() - 1):
 		var a: Vector3 = points[i]
 		var b: Vector3 = points[i + 1]
-		roads.add_segment(a, b, RoadNetwork.RoadType.SIX_LANE_HIGHWAY)
+		# Through hills and valleys the motorway keeps a steady grade on bridges and in tunnels
+		var dev := 0.0
+		for k in range(1, 32):
+			var u := float(k) / 32.0
+			var p := a.lerp(b, u)
+			dev = maxf(dev, absf(TerrainField.sample_height(p.x, p.z) - p.y))
+		var elev := RoadNetwork.Elev.GRADE if dev > 6.0 else RoadNetwork.Elev.GROUND
+		roads.add_segment(a, b, RoadNetwork.RoadType.SIX_LANE_HIGHWAY, null, 12.0, elev)
 
 func _build_regional_highway() -> Array:
 	var cx: float = TerrainField.WORLD_CENTER
@@ -1707,11 +1714,11 @@ func _respawn_buses() -> void:
 			var sid: int = segs[idx]
 			if not roads.segments.has(sid):
 				continue
-			var v := {"id": _next_v_id, "is_truck": false, "color_idx": 0, "bus_line": l["id"], "bus_color": l["color"],
+			var v := {"id": _next_v_id, "is_truck": false, "color_idx": 0, "lane": -1, "bus_line": l["id"], "bus_color": l["color"],
 				"nodes": l["nodes"], "segs": segs, "idx": idx, "seg_id": sid,
 				"forward": roads.segments[sid]["start_id"] == l["nodes"][idx], "t": 0.0, "pos": Vector3.ZERO, "dir": Vector3.FORWARD}
 			_next_v_id += 1
-			var pose := roads.sample_lane_pose(roads.segments[sid], 0.0, v["forward"])
+			var pose := roads.sample_lane_pose(roads.segments[sid], 0.0, v["forward"], -1)
 			v["pos"] = pose["pos"]
 			v["dir"] = pose["dir"]
 			buses.append(v)
@@ -2983,6 +2990,7 @@ func _spawn_vehicle() -> bool:
 	var v := {
 		"id": _next_v_id,
 		"is_truck": rng.randf() < 0.22,
+		"lane": rng.randi_range(0, 2),
 		"color_idx": rng.randi_range(0, 8),
 		"nodes": route["nodes"],
 		"segs": route["segments"],
@@ -2993,7 +3001,7 @@ func _spawn_vehicle() -> bool:
 		"pos": Vector3.ZERO,
 		"dir": Vector3.FORWARD
 	}
-	var pose := roads.sample_lane_pose(roads.segments[v["seg_id"]], v["t"], v["forward"])
+	var pose := roads.sample_lane_pose(roads.segments[v["seg_id"]], v["t"], v["forward"], v["lane"])
 	v["pos"] = pose["pos"]
 	v["dir"] = pose["dir"]
 	_next_v_id += 1
@@ -3078,6 +3086,6 @@ func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) ->
 				return
 			seg = roads.segments[v["seg_id"]]
 			v["forward"] = seg["start_id"] == v["nodes"][v["idx"]]
-	var pose := roads.sample_lane_pose(seg, v["t"], v["forward"])
+	var pose := roads.sample_lane_pose(seg, v["t"], v["forward"], int(v.get("lane", 0)))
 	v["pos"] = pose["pos"]
 	v["dir"] = pose["dir"]
