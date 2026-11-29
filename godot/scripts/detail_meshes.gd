@@ -1,0 +1,192 @@
+class_name DetailMeshes
+extends RefCounted
+
+# Procedural small-scale meshes (vehicles, pedestrians, boats, rocks).
+# Vertex COLOR.a encodes the surface part for vehicle.gdshader:
+#   1.0 = body paint (tinted per instance via INSTANCE_CUSTOM), 0.8 = glass, 0.6 = headlight,
+#   0.4 = taillight, 0.0 = plain (uses COLOR.rgb)
+
+const PAINT := Color(1, 1, 1, 1.0)
+const GLASS := Color(0.05, 0.07, 0.10, 0.8)
+const HEAD := Color(0.95, 0.95, 0.88, 0.6)
+const TAIL := Color(0.80, 0.08, 0.06, 0.4)
+const TIRE := Color(0.05, 0.05, 0.06, 0.0)
+const TRIM := Color(0.12, 0.12, 0.13, 0.0)
+const CHROME := Color(0.70, 0.72, 0.75, 0.0)
+
+static func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, col: Color) -> void:
+	var n := (b - a).cross(c - a).normalized()
+	for v in [a, c, b, a, d, c]:
+		st.set_color(col)
+		st.set_normal(n)
+		st.add_vertex(v)
+
+static func box(st: SurfaceTool, center: Vector3, size: Vector3, col: Color) -> void:
+	var h := size * 0.5
+	var p := [
+		center + Vector3(-h.x, -h.y, -h.z), center + Vector3(h.x, -h.y, -h.z), center + Vector3(h.x, h.y, -h.z), center + Vector3(-h.x, h.y, -h.z),
+		center + Vector3(-h.x, -h.y, h.z), center + Vector3(h.x, -h.y, h.z), center + Vector3(h.x, h.y, h.z), center + Vector3(-h.x, h.y, h.z)
+	]
+	_quad(st, p[4], p[5], p[6], p[7], col)  # +z
+	_quad(st, p[1], p[0], p[3], p[2], col)  # -z
+	_quad(st, p[5], p[1], p[2], p[6], col)  # +x
+	_quad(st, p[0], p[4], p[7], p[3], col)  # -x
+	_quad(st, p[7], p[6], p[2], p[3], col)  # +y
+	_quad(st, p[0], p[1], p[5], p[4], col)  # -y
+
+# Extrudes a closed side profile (z = forward, y = up) symmetrically across x in [-hw, hw]
+static func profile(st: SurfaceTool, pts: Array, hw: float, col: Color) -> void:
+	var n := pts.size()
+	var c := Vector2.ZERO
+	for p in pts:
+		c += p
+	c /= float(n)
+	for i in range(n):
+		var a: Vector2 = pts[i]
+		var b: Vector2 = pts[(i + 1) % n]
+		_quad(st, Vector3(hw, a.y, a.x), Vector3(hw, b.y, b.x), Vector3(-hw, b.y, b.x), Vector3(-hw, a.y, a.x), col)
+		# side caps (fan from centroid)
+		for side in [-1.0, 1.0]:
+			var v0 := Vector3(hw * side, c.y, c.x)
+			var v1 := Vector3(hw * side, a.y, a.x)
+			var v2 := Vector3(hw * side, b.y, b.x)
+			var nn := Vector3(side, 0, 0)
+			var tri := [v0, v2, v1] if side > 0.0 else [v0, v1, v2]
+			for v in tri:
+				st.set_color(col)
+				st.set_normal(nn)
+				st.add_vertex(v)
+
+static func wheel(st: SurfaceTool, center: Vector3, r: float, w: float) -> void:
+	var seg := 10
+	for i in range(seg):
+		var a0 := TAU * float(i) / seg
+		var a1 := TAU * float(i + 1) / seg
+		var p0 := Vector3(0, sin(a0) * r, cos(a0) * r)
+		var p1 := Vector3(0, sin(a1) * r, cos(a1) * r)
+		_quad(st, center + p0 + Vector3(-w * 0.5, 0, 0), center + p1 + Vector3(-w * 0.5, 0, 0), center + p1 + Vector3(w * 0.5, 0, 0), center + p0 + Vector3(w * 0.5, 0, 0), TIRE)
+		for side in [-1.0, 1.0]:
+			var cc := center + Vector3(w * 0.5 * side, 0, 0)
+			var tri := [cc, cc + p1, cc + p0] if side > 0.0 else [cc, cc + p0, cc + p1]
+			for v in tri:
+				st.set_color(CHROME if side != 0.0 else TIRE)
+				st.set_normal(Vector3(side, 0, 0))
+				st.add_vertex(v)
+
+static func _wheels(st: SurfaceTool, hw: float, zf: float, zr: float, r: float) -> void:
+	for z in [zf, zr]:
+		for sx in [-1.0, 1.0]:
+			wheel(st, Vector3(sx * (hw - 0.12), r, z), r, 0.24)
+
+static func vehicle(kind: String) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	match kind:
+		"sedan":
+			var hw := 0.90
+			profile(st, [Vector2(-2.25, 0.32), Vector2(2.25, 0.32), Vector2(2.30, 0.62), Vector2(2.05, 0.86), Vector2(0.95, 0.94),
+				Vector2(-1.45, 0.98), Vector2(-2.20, 0.90), Vector2(-2.30, 0.62)], hw, PAINT)
+			profile(st, [Vector2(-1.35, 0.95), Vector2(0.92, 0.93), Vector2(0.30, 1.40), Vector2(-0.95, 1.42)], hw * 0.88, GLASS)
+			box(st, Vector3(0, 1.43, -0.32), Vector3(hw * 1.68, 0.05, 1.15), PAINT)
+			box(st, Vector3(0, 0.36, 0), Vector3(hw * 2.02, 0.14, 4.5), TRIM)
+			for sx in [-0.62, 0.62]:
+				box(st, Vector3(sx, 0.72, 2.29), Vector3(0.36, 0.12, 0.04), HEAD)
+				box(st, Vector3(sx, 0.78, -2.29), Vector3(0.38, 0.12, 0.04), TAIL)
+			_wheels(st, hw, 1.38, -1.38, 0.33)
+		"suv":
+			var hw := 0.96
+			profile(st, [Vector2(-2.30, 0.40), Vector2(2.30, 0.40), Vector2(2.36, 0.78), Vector2(2.10, 1.08), Vector2(1.15, 1.14),
+				Vector2(-2.25, 1.16), Vector2(-2.36, 0.78)], hw, PAINT)
+			profile(st, [Vector2(-2.15, 1.12), Vector2(1.12, 1.12), Vector2(0.55, 1.70), Vector2(-2.05, 1.72)], hw * 0.9, GLASS)
+			box(st, Vector3(0, 1.74, -0.75), Vector3(hw * 1.78, 0.06, 2.65), PAINT)
+			box(st, Vector3(0, 0.44, 0), Vector3(hw * 2.04, 0.16, 4.6), TRIM)
+			for sx in [-0.66, 0.66]:
+				box(st, Vector3(sx, 0.90, 2.35), Vector3(0.38, 0.14, 0.04), HEAD)
+				box(st, Vector3(sx, 1.00, -2.35), Vector3(0.20, 0.30, 0.04), TAIL)
+			_wheels(st, hw, 1.45, -1.45, 0.38)
+		"truck":
+			var hw := 1.18
+			# cab
+			profile(st, [Vector2(1.70, 0.55), Vector2(3.30, 0.55), Vector2(3.32, 1.55), Vector2(3.05, 2.65), Vector2(1.70, 2.70)], hw, PAINT)
+			profile(st, [Vector2(2.70, 1.70), Vector2(3.20, 1.70), Vector2(3.00, 2.48), Vector2(2.60, 2.50)], hw * 0.92, GLASS)
+			# cargo box
+			box(st, Vector3(0, 1.85, -0.85), Vector3(hw * 2.04, 2.5, 4.9), Color(0.90, 0.91, 0.92, 0.0))
+			box(st, Vector3(0, 0.55, 0), Vector3(hw * 1.9, 0.28, 6.6), TRIM)
+			for sx in [-0.8, 0.8]:
+				box(st, Vector3(sx, 0.95, 3.33), Vector3(0.34, 0.16, 0.04), HEAD)
+				box(st, Vector3(sx, 0.85, -3.31), Vector3(0.30, 0.16, 0.04), TAIL)
+			_wheels(st, hw, 2.45, -1.9, 0.48)
+			_wheels(st, hw, -0.75, -0.75, 0.48)
+		"bus":
+			var hw := 1.25
+			box(st, Vector3(0, 1.75, 0), Vector3(hw * 2.0, 2.6, 11.6), PAINT)
+			box(st, Vector3(0, 2.15, 0.1), Vector3(hw * 2.02, 0.95, 10.6), GLASS)
+			box(st, Vector3(0, 2.0, 5.81), Vector3(hw * 1.8, 1.3, 0.04), GLASS)
+			box(st, Vector3(0, 3.1, -1.5), Vector3(hw * 1.4, 0.3, 3.0), Color(0.75, 0.77, 0.80, 0.0))
+			box(st, Vector3(0, 0.55, 0), Vector3(hw * 1.96, 0.3, 11.4), TRIM)
+			for sx in [-0.85, 0.85]:
+				box(st, Vector3(sx, 0.95, 5.82), Vector3(0.34, 0.16, 0.04), HEAD)
+				box(st, Vector3(sx, 1.0, -5.82), Vector3(0.30, 0.30, 0.04), TAIL)
+			_wheels(st, hw, 3.6, -3.4, 0.5)
+	st.index()
+	return st.commit()
+
+static func person() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var pants := Color(0.16, 0.18, 0.24, 0.0)
+	var skin := Color(0.86, 0.68, 0.54, 0.0)
+	box(st, Vector3(-0.1, 0.42, 0), Vector3(0.15, 0.84, 0.18), pants)
+	box(st, Vector3(0.1, 0.42, 0), Vector3(0.15, 0.84, 0.18), pants)
+	box(st, Vector3(0, 1.15, 0), Vector3(0.42, 0.62, 0.24), PAINT)
+	box(st, Vector3(-0.27, 1.12, 0), Vector3(0.1, 0.56, 0.12), PAINT)
+	box(st, Vector3(0.27, 1.12, 0), Vector3(0.1, 0.56, 0.12), PAINT)
+	box(st, Vector3(0, 1.62, 0), Vector3(0.22, 0.26, 0.22), skin)
+	box(st, Vector3(0, 1.77, -0.01), Vector3(0.24, 0.06, 0.24), Color(0.12, 0.09, 0.07, 0.0))
+	return st.commit()
+
+static func boat() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hull := PAINT
+	profile(st, [Vector2(-6.5, -0.4), Vector2(5.0, -0.4), Vector2(7.6, 1.9), Vector2(-6.8, 2.0)], 2.1, hull)
+	box(st, Vector3(0, 0.15, 0), Vector3(4.24, 0.22, 11.6), Color(0.08, 0.10, 0.14, 0.0))
+	box(st, Vector3(0, 2.0, -0.5), Vector3(3.7, 0.1, 12.4), Color(0.55, 0.42, 0.28, 0.0))
+	box(st, Vector3(0, 3.0, -1.6), Vector3(3.2, 2.0, 5.0), Color(0.95, 0.96, 0.97, 0.0))
+	box(st, Vector3(0, 3.3, -1.6), Vector3(3.24, 0.7, 4.6), GLASS)
+	box(st, Vector3(0, 4.15, -2.2), Vector3(2.4, 0.3, 2.6), Color(0.95, 0.96, 0.97, 0.0))
+	box(st, Vector3(0, 4.9, -2.6), Vector3(0.12, 1.6, 0.12), Color(0.2, 0.2, 0.2, 0.0))
+	return st.commit()
+
+static func wake() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var c := Color(1, 1, 1, 1)
+	for v in [Vector3(-1.6, 0, -5.0), Vector3(1.6, 0, -5.0), Vector3(9.0, 0, -42.0), Vector3(-1.6, 0, -5.0), Vector3(9.0, 0, -42.0), Vector3(-9.0, 0, -42.0)]:
+		st.set_color(c)
+		st.set_normal(Vector3.UP)
+		st.set_uv(Vector2(clampf(v.x / 18.0 + 0.5, 0.0, 1.0), clampf(-v.z / 42.0, 0.0, 1.0)))
+		st.add_vertex(v)
+	return st.commit()
+
+static func rock() -> ArrayMesh:
+	var sp := SphereMesh.new()
+	sp.radius = 1.0
+	sp.height = 1.3
+	sp.radial_segments = 7
+	sp.rings = 4
+	var arr := sp.get_mesh_arrays()
+	var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	for i in range(verts.size()):
+		var v := verts[i]
+		var n := sin(v.x * 5.1 + v.z * 3.7) * 0.18 + cos(v.y * 6.3 + v.x * 2.2) * 0.12
+		verts[i] = v * (1.0 + n)
+		if verts[i].y < -0.2:
+			verts[i].y = -0.2
+	arr[Mesh.ARRAY_VERTEX] = verts
+	var st := SurfaceTool.new()
+	var am := ArrayMesh.new()
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	st.create_from(am, 0)
+	st.generate_normals()
+	return st.commit()

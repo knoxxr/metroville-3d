@@ -10,11 +10,17 @@ var forest_root: Node3D
 var icons_root: Node3D
 var terrain_mat: ShaderMaterial
 
-var vehicles_body_mm: MultiMeshInstance3D
-var vehicles_cabin_mm: MultiMeshInstance3D
-var vehicles_wheels_mm: MultiMeshInstance3D
-var vehicles_head_mm: MultiMeshInstance3D
-var vehicles_tail_mm: MultiMeshInstance3D
+const VEH_KINDS := ["sedan", "suv", "truck", "bus"]
+const MAX_PEDS: int = 520
+const BOAT_COUNT: int = 7
+var _veh_mm: Dictionary = {}
+var _veh_mat: ShaderMaterial
+var _ped_mm: MultiMesh
+var _peds: Array = []
+var _boat_mm: MultiMesh
+var _wake_mm: MultiMesh
+var _boats: Array = []
+var _anim_t: float = 0.0
 var preview_mesh_inst: MeshInstance3D
 var preview_marker: MeshInstance3D
 
@@ -163,6 +169,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 	_road_mesh_entries.clear()
 	_hover_target = null
 	_build_all_roads(sim.roads)
+	respawn_pedestrians(sim.roads)
 	_build_valley_forest(sim)
 	for b in sim.buildings:
 		add_building(b)
@@ -175,6 +182,7 @@ func rebuild_roads(sim: CitySimulation) -> void:
 	_clear_children(roads_root)
 	_road_mesh_entries.clear()
 	_build_all_roads(sim.roads)
+	respawn_pedestrians(sim.roads)
 	for seg in sim.roads.segments.values():
 		var hw: float = RoadNetwork.half_total_width(seg["type"]) + 3.0
 		for p in seg["poly"]:
@@ -520,74 +528,220 @@ func get_info_mode() -> String:
 # ---------------------------------------------------------------------------
 # Vehicles
 # ---------------------------------------------------------------------------
-func sync_vehicles(sim: CitySimulation) -> void:
-	if vehicles_body_mm == null:
-		return
-	var count: int = mini(sim.vehicles.size(), MAX_VEHICLES)
-	vehicles_body_mm.multimesh.visible_instance_count = count
-	vehicles_cabin_mm.multimesh.visible_instance_count = count
-	vehicles_wheels_mm.multimesh.visible_instance_count = count * 4
-	vehicles_head_mm.multimesh.visible_instance_count = count * 2
-	vehicles_tail_mm.multimesh.visible_instance_count = count * 2
+func _veh_kind(v: Dictionary) -> String:
+	if v["is_truck"]:
+		return "truck"
+	var h: int = int(v["id"]) % 23
+	if h == 0:
+		return "bus"
+	return "suv" if h < 8 else "sedan"
 
-	for i in range(count):
+func sync_vehicles(sim: CitySimulation) -> void:
+	if _veh_mm.is_empty():
+		return
+	var counts := {"sedan": 0, "suv": 0, "truck": 0, "bus": 0}
+	var n: int = mini(sim.vehicles.size(), MAX_VEHICLES)
+	for i in range(n):
 		var v: Dictionary = sim.vehicles[i]
-		var pos: Vector3 = v["pos"]
 		var dir: Vector3 = v["dir"]
 		if dir.length_squared() < 1e-4:
 			dir = Vector3.FORWARD
-		dir = dir.normalized()
-		var yaw: float = atan2(dir.x, dir.z)
-		var is_truck: bool = v["is_truck"]
-		var basis := Basis(Vector3.UP, yaw)
-		var right := basis.x
+		var k := _veh_kind(v)
+		var idx: int = counts[k]
+		counts[k] = idx + 1
+		var mm: MultiMesh = _veh_mm[k]
+		var flat := Vector3(dir.x, 0.0, dir.z).normalized()
+		var pitch := asin(clampf(dir.normalized().y, -0.5, 0.5))
+		var basis := Basis(Vector3.UP, atan2(flat.x, flat.z)) * Basis(Vector3.RIGHT, -pitch)
+		var pos: Vector3 = v["pos"] - Vector3(0, 0.35, 0)
+		mm.set_instance_transform(idx, Transform3D(basis, pos))
+		var col: Color = CAR_PALETTE[int(v["color_idx"]) % CAR_PALETTE.size()]
+		if k == "bus":
+			col = Color(0.12, 0.55, 0.32) if int(v["id"]) % 2 == 0 else Color(0.20, 0.42, 0.85)
+		mm.set_instance_custom_data(idx, col)
+	for k in VEH_KINDS:
+		(_veh_mm[k] as MultiMesh).visible_instance_count = counts[k]
 
-		var b_scale := Vector3(2.25, 1.05, 6.4) if is_truck else Vector3(1.88, 0.78, 4.35)
-		var b_pos := pos + Vector3(0.0, 0.34 + b_scale.y * 0.5, 0.0)
-		vehicles_body_mm.multimesh.set_instance_transform(i, Transform3D(basis.scaled(b_scale), b_pos))
-		vehicles_body_mm.multimesh.set_instance_color(i, CAR_PALETTE[v["color_idx"] % CAR_PALETTE.size()])
+# GL Compatibility drops vertex colours on MultiMeshes without per-instance colours, so give every instance white
+static func _white_colors(mm: MultiMesh) -> void:
+	for i in range(mm.instance_count):
+		mm.set_instance_color(i, Color.WHITE)
 
-		if is_truck:
-			var c_scale := Vector3(2.30, 1.95, 4.45)
-			var c_pos := pos - dir * 0.85 + Vector3(0.0, 1.20 + c_scale.y * 0.5, 0.0)
-			vehicles_cabin_mm.multimesh.set_instance_transform(i, Transform3D(basis.scaled(c_scale), c_pos))
-			vehicles_cabin_mm.multimesh.set_instance_color(i, Color(0.92, 0.94, 0.96))
-		else:
-			var c_scale := Vector3(1.56, 0.62, 2.18)
-			var c_pos := pos - dir * 0.18 + Vector3(0.0, 1.05 + c_scale.y * 0.45, 0.0)
-			vehicles_cabin_mm.multimesh.set_instance_transform(i, Transform3D(basis.scaled(c_scale), c_pos))
-			vehicles_cabin_mm.multimesh.set_instance_color(i, Color(0.11, 0.16, 0.24))
+func _init_vehicle_multimeshes() -> void:
+	_veh_mat = ShaderMaterial.new()
+	_veh_mat.shader = load("res://shaders/vehicle.gdshader")
+	for k in VEH_KINDS:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_custom_data = true
+		mm.use_colors = true
+		mm.mesh = DetailMeshes.vehicle(k)
+		mm.instance_count = MAX_VEHICLES
+		_white_colors(mm)
+		mm.visible_instance_count = 0
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "Vehicles_%s" % k
+		mmi.multimesh = mm
+		mmi.material_override = _veh_mat
+		add_child(mmi)
+		_veh_mm[k] = mm
+	# Pedestrians
+	_ped_mm = MultiMesh.new()
+	_ped_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_ped_mm.use_custom_data = true
+	_ped_mm.use_colors = true
+	_ped_mm.mesh = DetailMeshes.person()
+	_ped_mm.instance_count = MAX_PEDS
+	_white_colors(_ped_mm)
+	_ped_mm.visible_instance_count = 0
+	var pmi := MultiMeshInstance3D.new()
+	pmi.name = "Pedestrians"
+	pmi.multimesh = _ped_mm
+	pmi.material_override = _veh_mat
+	pmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(pmi)
+	# Boats & wakes
+	_boat_mm = MultiMesh.new()
+	_boat_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_boat_mm.use_custom_data = true
+	_boat_mm.use_colors = true
+	_boat_mm.mesh = DetailMeshes.boat()
+	_boat_mm.instance_count = BOAT_COUNT
+	_white_colors(_boat_mm)
+	var bmi := MultiMeshInstance3D.new()
+	bmi.name = "Boats"
+	bmi.multimesh = _boat_mm
+	bmi.material_override = _veh_mat
+	add_child(bmi)
+	_wake_mm = MultiMesh.new()
+	_wake_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_wake_mm.mesh = DetailMeshes.wake()
+	_wake_mm.instance_count = BOAT_COUNT
+	var wmi := MultiMeshInstance3D.new()
+	wmi.name = "BoatWakes"
+	wmi.multimesh = _wake_mm
+	var wm := ShaderMaterial.new()
+	wm.shader = load("res://shaders/wake.gdshader")
+	wmi.material_override = wm
+	wmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(wmi)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 77
+	var boat_cols := [Color(0.95, 0.96, 0.97), Color(0.78, 0.16, 0.14), Color(0.12, 0.30, 0.58), Color(0.95, 0.80, 0.20)]
+	for i in range(BOAT_COUNT):
+		_boats.append({"z": rng.randf_range(1350.0, 3300.0), "dir": 1.0 if i % 2 == 0 else -1.0, "speed": rng.randf_range(5.0, 9.0), "col": boat_cols[i % boat_cols.size()]})
 
-		var w_lat: float = 1.08 if is_truck else 0.90
-		var w_fwd: float = 2.05 if is_truck else 1.32
-		var w_rad: float = 0.44 if is_truck else 0.34
-		var w_basis := (basis * Basis(Vector3.FORWARD, PI * 0.5)).scaled(Vector3(w_rad * 2.0, 0.28, w_rad * 2.0))
-		var w_idx := i * 4
-		vehicles_wheels_mm.multimesh.set_instance_transform(w_idx + 0, Transform3D(w_basis, pos + dir * w_fwd + right * w_lat + Vector3(0, w_rad, 0)))
-		vehicles_wheels_mm.multimesh.set_instance_transform(w_idx + 1, Transform3D(w_basis, pos + dir * w_fwd - right * w_lat + Vector3(0, w_rad, 0)))
-		vehicles_wheels_mm.multimesh.set_instance_transform(w_idx + 2, Transform3D(w_basis, pos - dir * w_fwd + right * w_lat + Vector3(0, w_rad, 0)))
-		vehicles_wheels_mm.multimesh.set_instance_transform(w_idx + 3, Transform3D(w_basis, pos - dir * w_fwd - right * w_lat + Vector3(0, w_rad, 0)))
+# ---------------------------------------------------------------------------
+# Ambient life: pedestrians on sidewalks & boats on the river
+# ---------------------------------------------------------------------------
+func respawn_pedestrians(net: RoadNetwork) -> void:
+	_peds.clear()
+	var segs: Array = []
+	var total := 0.0
+	for seg in net.segments.values():
+		if RoadNetwork.ROAD_SPECS[seg["type"]]["sidewalks"] and seg["length"] > 20.0:
+			segs.append(seg)
+			total += seg["length"]
+	if segs.is_empty():
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = net.segments.size() * 13 + 5
+	var n := mini(MAX_PEDS, int(total / 11.0))
+	var shirts := [Color(0.85, 0.20, 0.18), Color(0.20, 0.42, 0.80), Color(0.95, 0.95, 0.95), Color(0.15, 0.15, 0.17),
+		Color(0.95, 0.75, 0.15), Color(0.25, 0.60, 0.35), Color(0.60, 0.35, 0.65), Color(0.90, 0.55, 0.30), Color(0.55, 0.62, 0.70)]
+	for i in range(n):
+		var pick := rng.randf() * total
+		var seg: Dictionary = segs[0]
+		for sg in segs:
+			pick -= sg["length"]
+			if pick <= 0.0:
+				seg = sg
+				break
+		_peds.append({"seg": seg["id"], "t": rng.randf_range(0.08, 0.92), "side": 1.0 if rng.randf() < 0.5 else -1.0,
+			"dir": 1.0 if rng.randf() < 0.5 else -1.0, "speed": rng.randf_range(1.0, 1.7), "lat": rng.randf_range(0.25, 0.85),
+			"col": shirts[rng.randi_range(0, shirts.size() - 1)], "ph": rng.randf() * TAU})
 
-		var l_lat: float = 0.78 if is_truck else 0.64
-		var front_z: float = b_scale.z * 0.505
-		var light_y: float = 0.78 if is_truck else 0.68
-		var l_basis := basis.scaled(Vector3(0.34, 0.20, 0.14))
-		var l_idx := i * 2
-		vehicles_head_mm.multimesh.set_instance_transform(l_idx + 0, Transform3D(l_basis, pos + dir * front_z + right * l_lat + Vector3(0, light_y, 0)))
-		vehicles_head_mm.multimesh.set_instance_transform(l_idx + 1, Transform3D(l_basis, pos + dir * front_z - right * l_lat + Vector3(0, light_y, 0)))
-		vehicles_tail_mm.multimesh.set_instance_transform(l_idx + 0, Transform3D(l_basis, pos - dir * front_z + right * l_lat + Vector3(0, light_y, 0)))
-		vehicles_tail_mm.multimesh.set_instance_transform(l_idx + 1, Transform3D(l_basis, pos - dir * front_z - right * l_lat + Vector3(0, light_y, 0)))
+func update_ambient(dt: float, net: RoadNetwork) -> void:
+	_anim_t += dt
+	var cam := get_viewport().get_camera_3d()
+	var cam_h := 9999.0
+	if cam != null:
+		cam_h = cam.global_position.y - TerrainField.sample_height(cam.global_position.x, cam.global_position.z)
+	# Pedestrians only matter up close
+	if cam_h > 520.0 or _peds.is_empty():
+		_ped_mm.visible_instance_count = 0
+	else:
+		var count := 0
+		for p in _peds:
+			if not net.segments.has(p["seg"]):
+				continue
+			var seg: Dictionary = net.segments[p["seg"]]
+			var spec: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
+			var t: float = p["t"] + p["dir"] * p["speed"] * dt / maxf(10.0, seg["length"])
+			if t > 0.94 or t < 0.06:
+				p["dir"] = -p["dir"]
+				t = clampf(t, 0.06, 0.94)
+			p["t"] = t
+			var c := net.sample_pos(seg, t)
+			var tan_v := net.sample_tangent(seg, t)
+			var r := Vector3(-tan_v.z, 0.0, tan_v.x).normalized()
+			var off: float = spec["asphalt_w"] * 0.5 + spec["sidewalk_w"] * float(p["lat"])
+			var pos: Vector3 = c + r * float(p["side"]) * off
+			if not seg["is_bridge"]:
+				pos.y = maxf(c.y, TerrainField.sample_height(c.x, c.z) + 0.16)
+			pos.y += 0.32 + absf(sin(_anim_t * 7.0 + float(p["ph"]))) * 0.05
+			var fwd: Vector3 = tan_v * float(p["dir"])
+			_ped_mm.set_instance_transform(count, Transform3D(Basis(Vector3.UP, atan2(fwd.x, fwd.z)), pos))
+			_ped_mm.set_instance_custom_data(count, p["col"])
+			count += 1
+			if count >= MAX_PEDS:
+				break
+		_ped_mm.visible_instance_count = count
+	# Boats cruise the river and turn around at its ends
+	for i in range(_boats.size()):
+		var b: Dictionary = _boats[i]
+		var z: float = b["z"] + b["dir"] * b["speed"] * dt
+		if z > 3420.0 or z < 1250.0:
+			b["dir"] = -b["dir"]
+			z = clampf(z, 1250.0, 3420.0)
+		b["z"] = z
+		var lane: float = 14.0 * b["dir"]
+		var x := TerrainField.river_center_x(z) + lane
+		var x2 := TerrainField.river_center_x(z + b["dir"] * 6.0) + lane
+		var fwd := Vector3(x2 - x, 0.0, b["dir"] * 6.0).normalized()
+		var roll := sin(_anim_t * 1.3 + float(i)) * 0.03
+		var basis := Basis(Vector3.UP, atan2(fwd.x, fwd.z)) * Basis(Vector3.FORWARD, roll)
+		var bp := Vector3(x, TerrainField.WATER_LEVEL - 0.35, z)
+		_boat_mm.set_instance_transform(i, Transform3D(basis, bp))
+		_boat_mm.set_instance_custom_data(i, b["col"])
+		_wake_mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, atan2(fwd.x, fwd.z)), bp + Vector3(0, 0.42, 0)))
 
 # ---------------------------------------------------------------------------
 # Forest
 # ---------------------------------------------------------------------------
+const POPLAR_PALETTE := [Color(0.30, 0.46, 0.16), Color(0.36, 0.50, 0.18), Color(0.26, 0.42, 0.14), Color(0.42, 0.50, 0.20)]
+const BUSH_PALETTE := [Color(0.16, 0.32, 0.11), Color(0.20, 0.36, 0.12), Color(0.24, 0.38, 0.13), Color(0.30, 0.40, 0.14)]
+const ROCK_PALETTE := [Color(0.48, 0.47, 0.45), Color(0.40, 0.40, 0.41), Color(0.55, 0.52, 0.48), Color(0.36, 0.35, 0.34)]
+
+func _forest_spot_ok(sim: CitySimulation, bbk: Dictionary, p: Vector3, clear_r: float) -> bool:
+	if not sim.zones.query_radius(p, 6.0 + clear_r).is_empty():
+		return false
+	if not sim.roads.nearest_on_segments(p, 14.0 + clear_r).is_empty():
+		return false
+	var bk := Vector2i(int(p.x / 64.0), int(p.z / 64.0))
+	for dz in [-1, 0, 1]:
+		for dx in [-1, 0, 1]:
+			for b in bbk.get(bk + Vector2i(dx, dz), []):
+				if Vector2(b["pos"].x - p.x, b["pos"].z - p.z).length() < Vector2(b["w"], b["d"]).length() * 0.5 + 2.0 + clear_r:
+					return false
+	return true
+
 func _build_valley_forest(sim: CitySimulation) -> void:
 	_tree_layers.clear()
 	_tree_groups.clear()
 	_tree_buckets.clear()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 9091
-	# Building occupancy buckets for quick rejection
 	var bbk: Dictionary = {}
 	for b in sim.buildings:
 		var k := Vector2i(int(b["pos"].x / 64.0), int(b["pos"].z / 64.0))
@@ -595,10 +749,18 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 		bbk[k].append(b)
 
 	var chunk := 1024.0
-	var groups: Dictionary = {}   # "species:cx:cz" -> {"xfs": [], "cols": []}
+	var groups: Dictionary = {}
+	var add := func(species: String, xf: Transform3D, col: Color) -> void:
+		var key := "%s:%d:%d" % [species, int(xf.origin.x / chunk), int(xf.origin.z / chunk)]
+		if not groups.has(key):
+			groups[key] = {"species": species, "xfs": [] as Array[Transform3D], "cols": [] as Array[Color]}
+		groups[key]["xfs"].append(xf)
+		groups[key]["cols"].append(col)
+
+	# Trees: groves of conifers, broadleaf oaks and columnar poplars
 	var placed := 0
 	var attempts := 0
-	while placed < 7200 and attempts < 30000:
+	while placed < 7600 and attempts < 32000:
 		attempts += 1
 		var x := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
 		var z := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 420.0)
@@ -609,40 +771,77 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 		if grove_n < -0.15 and y < 40.0:
 			continue
 		var dcen := Vector2(x - TerrainField.WORLD_CENTER, z - TerrainField.WORLD_CENTER).length()
-		if dcen < 560.0 and grove_n < 0.35:
+		if dcen < 560.0 and grove_n < -0.05:
 			continue
 		var p := Vector3(x, y, z)
-		if not sim.zones.query_radius(p, 9.0).is_empty():
-			continue
-		if not sim.roads.nearest_on_segments(p, 17.0).is_empty():
-			continue
-		var blocked := false
-		var bk := Vector2i(int(x / 64.0), int(z / 64.0))
-		for dz in [-1, 0, 1]:
-			for dx in [-1, 0, 1]:
-				for b in bbk.get(bk + Vector2i(dx, dz), []):
-					if Vector2(b["pos"].x - x, b["pos"].z - z).length() < Vector2(b["w"], b["d"]).length() * 0.5 + 3.0:
-						blocked = true
-		if blocked:
+		if not _forest_spot_ok(sim, bbk, p, 2.0):
 			continue
 		var sc := rng.randf_range(0.85, 1.75)
 		var b_xf := Basis(Vector3.UP, rng.randf_range(0.0, TAU)) * Basis(Vector3.RIGHT, rng.randf_range(-0.04, 0.04))
 		var xf := Transform3D(b_xf.scaled(Vector3(sc, sc * rng.randf_range(0.9, 1.18), sc)), Vector3(x, y - 0.35, z))
-		var is_pine := y > 34.0 or rng.randf() < 0.55
-		var key := "%s:%d:%d" % ["p" if is_pine else "o", int(x / chunk), int(z / chunk)]
-		if not groups.has(key):
-			groups[key] = {"pine": is_pine, "xfs": [] as Array[Transform3D], "cols": [] as Array[Color]}
-		groups[key]["xfs"].append(xf)
-		groups[key]["cols"].append(PINE_PALETTE[rng.randi() % PINE_PALETTE.size()] if is_pine else OAK_PALETTE[rng.randi() % OAK_PALETTE.size()])
+		var r := rng.randf()
+		if y > 34.0 or r < 0.5:
+			add.call("pine", xf, PINE_PALETTE[rng.randi() % PINE_PALETTE.size()])
+		elif r < 0.84:
+			add.call("oak", xf, OAK_PALETTE[rng.randi() % OAK_PALETTE.size()])
+		else:
+			add.call("poplar", xf, POPLAR_PALETTE[rng.randi() % POPLAR_PALETTE.size()])
 		placed += 1
+		# understory shrubs around grove trees
+		if rng.randf() < 0.55:
+			for _k in range(rng.randi_range(1, 3)):
+				var bp := p + Vector3(rng.randf_range(-6.0, 6.0), 0.0, rng.randf_range(-6.0, 6.0))
+				bp.y = TerrainField.sample_height(bp.x, bp.z)
+				if bp.y > TerrainField.WATER_LEVEL + 1.0 and _forest_spot_ok(sim, bbk, bp, 0.5):
+					var bs := rng.randf_range(0.6, 1.4)
+					add.call("bush", Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(bs, bs * rng.randf_range(0.7, 1.0), bs)), bp), BUSH_PALETTE[rng.randi() % BUSH_PALETTE.size()])
+
+	# Scattered meadow shrubs and hedgerow clumps
+	for _i in range(5200):
+		var x := rng.randf_range(200.0, TerrainField.WORLD_SIZE - 200.0)
+		var z := rng.randf_range(200.0, TerrainField.WORLD_SIZE - 460.0)
+		var y := TerrainField.sample_height(x, z)
+		if y < TerrainField.WATER_LEVEL + 1.0 or y > 95.0:
+			continue
+		var p := Vector3(x, y, z)
+		if not _forest_spot_ok(sim, bbk, p, 0.5):
+			continue
+		var bs := rng.randf_range(0.6, 1.6)
+		add.call("bush", Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(bs, bs * rng.randf_range(0.65, 1.0), bs)), p), BUSH_PALETTE[rng.randi() % BUSH_PALETTE.size()])
+
+	# Boulders on slopes, mountainsides and river banks
+	var rocks := 0
+	var ra := 0
+	while rocks < 1700 and ra < 20000:
+		ra += 1
+		var x := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
+		var z := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 400.0)
+		var y := TerrainField.sample_height(x, z)
+		var nrm := TerrainField.sample_normal(x, z)
+		var shore := y > TerrainField.WATER_LEVEL - 0.5 and y < TerrainField.WATER_LEVEL + 2.5
+		if not (nrm.y < 0.93 or y > 60.0 or shore):
+			continue
+		var p := Vector3(x, y, z)
+		if not _forest_spot_ok(sim, bbk, p, 1.0):
+			continue
+		var rs := rng.randf_range(0.5, 2.6) * (1.6 if y > 70.0 else 1.0)
+		var rb := Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3.RIGHT, rng.randf_range(-0.3, 0.3))
+		add.call("rock", Transform3D(rb.scaled(Vector3(rs * rng.randf_range(0.8, 1.4), rs * rng.randf_range(0.5, 0.9), rs)), p - Vector3(0, rs * 0.15, 0)), ROCK_PALETTE[rng.randi() % ROCK_PALETTE.size()])
+		rocks += 1
 
 	var trunk_p := B.make_cyl(0.30, 0.55, 4.6)
 	var trunk_o := B.make_cyl(0.36, 0.62, 5.0)
+	var trunk_pop := B.make_cyl(0.22, 0.38, 4.0)
 	var cone1 := B.make_cone(3.9, 5.8); cone1.radial_segments = 9
 	var cone2 := B.make_cone(3.0, 5.0); cone2.radial_segments = 9
 	var cone3 := B.make_cone(2.0, 4.4); cone3.radial_segments = 8
 	var sp_main := SphereMesh.new(); sp_main.radius = 3.5; sp_main.height = 5.6; sp_main.radial_segments = 12; sp_main.rings = 7
 	var sp_sub := SphereMesh.new(); sp_sub.radius = 2.5; sp_sub.height = 4.0; sp_sub.radial_segments = 10; sp_sub.rings = 6
+	var sp_pop := SphereMesh.new(); sp_pop.radius = 1.9; sp_pop.height = 8.5; sp_pop.radial_segments = 9; sp_pop.rings = 7
+	var sp_bush := SphereMesh.new(); sp_bush.radius = 1.3; sp_bush.height = 1.9; sp_bush.radial_segments = 8; sp_bush.rings = 5
+	var rock_mesh := DetailMeshes.rock()
+	var rock_mat := B.std_mat(Color(1, 1, 1), 0.92, 0.0)
+	rock_mat.vertex_color_use_as_albedo = true
 
 	for key in groups.keys():
 		var g: Dictionary = groups[key]
@@ -654,16 +853,24 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 			var bk := Vector2i(int(floor(o.x / TREE_BUCKET)), int(floor(o.z / TREE_BUCKET)))
 			if not _tree_buckets.has(bk): _tree_buckets[bk] = []
 			_tree_buckets[bk].append(Vector2i(gi, i))
-		if g["pine"]:
-			_add_tree_layer(gi, trunk_p, B.mat_trunk, g, Vector3(0, 2.3, 0), 0.0, false)
-			_add_tree_layer(gi, cone1, B.mat_pine, g, Vector3(0, 5.2, 0), 0.0, true)
-			_add_tree_layer(gi, cone2, B.mat_pine, g, Vector3(0.12, 8.2, -0.1), 0.7, true)
-			_add_tree_layer(gi, cone3, B.mat_pine, g, Vector3(-0.1, 10.9, 0.1), 1.4, true)
-		else:
-			_add_tree_layer(gi, trunk_o, B.mat_trunk, g, Vector3(0, 2.5, 0), 0.0, false)
-			_add_tree_layer(gi, sp_main, B.mat_oak, g, Vector3(0, 7.0, 0), 0.0, true)
-			_add_tree_layer(gi, sp_sub, B.mat_oak, g, Vector3(1.9, 6.1, 1.1), 0.0, true)
-			_add_tree_layer(gi, sp_sub, B.mat_oak, g, Vector3(-1.7, 6.4, -1.2), 0.0, true)
+		match g["species"]:
+			"pine":
+				_add_tree_layer(gi, trunk_p, B.mat_trunk, g, Vector3(0, 2.3, 0), 0.0, false)
+				_add_tree_layer(gi, cone1, B.mat_pine, g, Vector3(0, 5.2, 0), 0.0, true)
+				_add_tree_layer(gi, cone2, B.mat_pine, g, Vector3(0.12, 8.2, -0.1), 0.7, true)
+				_add_tree_layer(gi, cone3, B.mat_pine, g, Vector3(-0.1, 10.9, 0.1), 1.4, true)
+			"oak":
+				_add_tree_layer(gi, trunk_o, B.mat_trunk, g, Vector3(0, 2.5, 0), 0.0, false)
+				_add_tree_layer(gi, sp_main, B.mat_oak, g, Vector3(0, 7.0, 0), 0.0, true)
+				_add_tree_layer(gi, sp_sub, B.mat_oak, g, Vector3(1.9, 6.1, 1.1), 0.0, true)
+				_add_tree_layer(gi, sp_sub, B.mat_oak, g, Vector3(-1.7, 6.4, -1.2), 0.0, true)
+			"poplar":
+				_add_tree_layer(gi, trunk_pop, B.mat_trunk, g, Vector3(0, 2.0, 0), 0.0, false)
+				_add_tree_layer(gi, sp_pop, B.mat_oak, g, Vector3(0, 7.6, 0), 0.0, true)
+			"bush":
+				_add_tree_layer(gi, sp_bush, B.mat_oak, g, Vector3(0, 0.55, 0), 0.0, true)
+			"rock":
+				_add_tree_layer(gi, rock_mesh, rock_mat, g, Vector3.ZERO, 0.0, true)
 
 func _add_tree_layer(gi: int, mesh: Mesh, mat: Material, g: Dictionary, local_off: Vector3, twist_y: float, colored: bool) -> void:
 	var xfs: Array = g["xfs"]
@@ -770,8 +977,8 @@ func _build_all_roads(net: RoadNetwork) -> void:
 		if spec["sidewalks"]:
 			var hw: float = spec["asphalt_w"] * 0.5
 			var outer: float = hw + spec["sidewalk_w"]
-			B.add_mesh_node(roads_root, "WalkR_%d" % seg["id"], _extrude_ribbon(net, seg, slices, hw, outer, 0.32, 0.70, t_start, t_end), B.mat_sidewalk)
-			B.add_mesh_node(roads_root, "WalkL_%d" % seg["id"], _extrude_ribbon(net, seg, slices, -outer, -hw, 0.32, 0.70, t_start, t_end), B.mat_sidewalk)
+			B.add_mesh_node(roads_root, "WalkR_%d" % seg["id"], _extrude_ribbon(net, seg, slices, hw, outer, 0.32, 0.70, t_start, t_end), B.mat_sidewalk_paver[seg["type"]])
+			B.add_mesh_node(roads_root, "WalkL_%d" % seg["id"], _extrude_ribbon(net, seg, slices, -outer, -hw, 0.32, 0.70, t_start, t_end), B.mat_sidewalk_paver[seg["type"]])
 
 		if seg["is_bridge"]:
 			_build_suspension_bridge(net, seg, spec)
@@ -926,26 +1133,83 @@ func _build_cable_span(a: Vector3, b: Vector3, sag: float, net: RoadNetwork, seg
 func _build_streetlamps(net: RoadNetwork, seg: Dictionary, spec: Dictionary, t_start: float, t_end: float) -> void:
 	var usable_len: float = seg["length"] * (t_end - t_start)
 	var count := maxi(1, int(floor(usable_len / 28.0)))
-	var side_off: float = spec["asphalt_w"] * 0.5 + spec["sidewalk_w"] * 0.58
+	var sw: float = spec["sidewalk_w"]
+	var hw: float = spec["asphalt_w"] * 0.5
+	var side_off: float = hw + sw * 0.30
 	var is_four: bool = (seg["type"] == RoadNetwork.RoadType.FOUR_LANE)
+	var sid: int = seg["id"]
 
 	for i in range(1, count):
 		var t := lerpf(t_start, t_end, float(i) / float(count))
 		var c := net.sample_pos(seg, t)
-		c.y = maxf(c.y, TerrainField.sample_height(c.x, c.z) + 0.30)
+		c.y = maxf(c.y, TerrainField.sample_height(c.x, c.z) + 0.16) + 0.32
 		var r := net.sample_right(seg, t)
 		var tan_v := net.sample_tangent(seg, t)
 		var yaw := atan2(tan_v.x, tan_v.z)
 
-		_spawn_arched_lamp(c + r * side_off, -r, yaw)
-		if is_four:
-			_spawn_arched_lamp(c - r * side_off, r, yaw)
+		_spawn_arched_lamp(c + r * side_off - Vector3(0, 0.30, 0), -r, yaw)
+		if is_four or i % 2 == 0:
+			_spawn_arched_lamp(c - r * side_off - Vector3(0, 0.30, 0), r, yaw)
 
-		# Neat Boulevard Street Trees tucked neatly between lamps on 4-lane avenues!
-		if is_four and i % 2 == 1:
-			var tp := c + r * (side_off + 0.75)
-			_spawn_street_tree(tp)
-			_spawn_street_tree(c - r * (side_off + 0.75))
+		# Street trees in sidewalk tree pits (both sides on avenues, alternating on local streets)
+		var mid_t := lerpf(t_start, t_end, (float(i) + 0.5) / float(count))
+		var mc := net.sample_pos(seg, mid_t)
+		mc.y = maxf(mc.y, TerrainField.sample_height(mc.x, mc.z) + 0.16) + 0.32
+		var mr := net.sample_right(seg, mid_t)
+		var tree_off: float = hw + sw * 0.32
+		if is_four or (i + sid) % 2 == 0:
+			_spawn_street_tree(mc + mr * tree_off - Vector3(0, 0.30, 0))
+		if is_four or (i + sid) % 2 == 1:
+			_spawn_street_tree(mc - mr * tree_off - Vector3(0, 0.30, 0))
+
+		# Street furniture
+		var fwd := tan_v
+		var edge: float = hw + sw * 0.82
+		match (i + sid) % 4:
+			0:
+				_spawn_bench(c + r * edge + fwd * 4.0, yaw + PI * 0.5)
+				_spawn_bin(c - r * (hw + sw * 0.25) + fwd * 1.2)
+			1:
+				_spawn_hydrant(c + r * (hw + 0.55) - fwd * 3.0)
+			2:
+				_spawn_bin(c + r * (hw + sw * 0.25) + fwd * 1.2)
+				_spawn_bench(c - r * edge - fwd * 4.0, yaw - PI * 0.5)
+			3:
+				if sw >= 3.0 and usable_len > 90.0 and i == count / 2:
+					_spawn_bus_stop(c + r * (hw + sw * 0.62), yaw + PI * 0.5)
+				else:
+					_spawn_bollards(c - r * (hw + 0.35), fwd)
+
+func _spawn_bench(p: Vector3, yaw: float) -> void:
+	var fwd := Vector3(sin(yaw), 0, cos(yaw))
+	B.spawn_box(roads_root, p + Vector3(0, 0.45, 0), Vector3(1.8, 0.08, 0.5), yaw, B.mat_wood_bench)
+	B.spawn_box(roads_root, p + Vector3(0, 0.75, 0) - fwd * 0.24, Vector3(1.8, 0.4, 0.06), yaw, B.mat_wood_bench)
+	B.spawn_box(roads_root, p + Vector3(0, 0.22, 0), Vector3(1.6, 0.44, 0.08), yaw, B.mat_granite_dark)
+
+func _spawn_bin(p: Vector3) -> void:
+	var b := B.add_mesh_node(roads_root, "Bin", B.make_cyl(0.26, 0.22, 0.9), B.mat_granite_dark)
+	b.position = p + Vector3(0, 0.45, 0)
+
+func _spawn_hydrant(p: Vector3) -> void:
+	var h := B.add_mesh_node(roads_root, "Hydrant", B.make_cyl(0.13, 0.16, 0.7), B.mat_red_accent)
+	h.position = p + Vector3(0, 0.35, 0)
+	B.spawn_box(roads_root, p + Vector3(0, 0.45, 0), Vector3(0.42, 0.1, 0.1), 0.0, B.mat_red_accent)
+
+func _spawn_bollards(p: Vector3, fwd: Vector3) -> void:
+	for k in range(3):
+		var bo := B.add_mesh_node(roads_root, "Bollard", B.make_cyl(0.09, 0.11, 0.8), B.mat_granite_dark)
+		bo.position = p + fwd * (float(k) - 1.0) * 1.4 + Vector3(0, 0.4, 0)
+
+func _spawn_bus_stop(p: Vector3, yaw: float) -> void:
+	var fwd := Vector3(sin(yaw), 0, cos(yaw))
+	var side := Vector3(cos(yaw), 0, -sin(yaw))
+	B.spawn_box(roads_root, p + Vector3(0, 2.5, 0), Vector3(3.6, 0.12, 1.6), yaw, B.mat_aluminum)
+	B.spawn_box(roads_root, p + Vector3(0, 1.25, 0) - fwd * 0.75, Vector3(3.4, 2.4, 0.06), yaw, B.mat_car_glass)
+	for sx in [-1.7, 1.7]:
+		B.spawn_box(roads_root, p + side * sx + Vector3(0, 1.25, 0) - fwd * 0.7, Vector3(0.08, 2.5, 0.08), yaw, B.mat_aluminum)
+	B.spawn_box(roads_root, p + Vector3(0, 0.45, 0) - fwd * 0.45, Vector3(2.4, 0.08, 0.45), yaw, B.mat_wood_bench)
+	B.spawn_box(roads_root, p + side * 1.95 + Vector3(0, 1.4, 0), Vector3(0.12, 2.8, 0.12), yaw, B.mat_aluminum)
+	B.spawn_box(roads_root, p + side * 1.95 + Vector3(0, 2.6, 0), Vector3(0.5, 0.5, 0.06), yaw, B.mat_blue_accent)
 
 func _spawn_arched_lamp(base_pos: Vector3, inward: Vector3, yaw: float) -> void:
 	var pole := B.make_cyl(0.09, 0.16, 7.4)
@@ -956,86 +1220,18 @@ func _spawn_arched_lamp(base_pos: Vector3, inward: Vector3, yaw: float) -> void:
 	B.spawn_box(roads_root, base_pos + Vector3(0, 7.55, 0) + inward * 1.95, Vector3(0.55, 0.18, 0.90), yaw, B.mat_lamp_glow)
 
 func _spawn_street_tree(pos: Vector3) -> void:
-	B.spawn_box(roads_root, pos + Vector3(0, 0.18, 0), Vector3(1.5, 0.32, 1.5), 0.0, B.mat_granite_dark)
-	var tr := B.add_mesh_node(roads_root, "StTreeTrk", B.make_cyl(0.14, 0.22, 2.4), B.mat_trunk)
-	tr.position = pos + Vector3(0, 1.2, 0)
-	var sp := SphereMesh.new(); sp.radius = 1.65; sp.height = 2.9; sp.radial_segments = 10; sp.rings = 6
+	var h := fposmod(pos.x * 0.37 + pos.z * 0.23, 1.0)
+	var sc := 0.85 + h * 0.35
+	B.spawn_box(roads_root, pos + Vector3(0, 0.33, 0), Vector3(1.4, 0.04, 1.4), 0.0, B.mat_granite_dark)
+	B.spawn_box(roads_root, pos + Vector3(0, 0.345, 0), Vector3(1.1, 0.04, 1.1), 0.0, B.mat_dirt)
+	var tr := B.add_mesh_node(roads_root, "StTreeTrk", B.make_cyl(0.12 * sc, 0.18 * sc, 3.0 * sc), B.mat_trunk)
+	tr.position = pos + Vector3(0, 0.3 + 1.5 * sc, 0)
+	var sp := SphereMesh.new(); sp.radius = 1.75 * sc; sp.height = 3.1 * sc; sp.radial_segments = 10; sp.rings = 6
 	var cn := B.add_mesh_node(roads_root, "StTreeCan", sp, B.mat_street_tree_fol)
-	cn.position = pos + Vector3(0, 3.3, 0)
-
-func _init_vehicle_multimeshes() -> void:
-	# 1. Painted Metallic Vehicle Chassis
-	var body_mm := MultiMesh.new()
-	body_mm.transform_format = MultiMesh.TRANSFORM_3D
-	body_mm.use_colors = true
-	body_mm.mesh = BoxMesh.new()
-	body_mm.instance_count = 240
-	body_mm.visible_instance_count = 0
-	vehicles_body_mm = MultiMeshInstance3D.new()
-	vehicles_body_mm.multimesh = body_mm
-	var car_mat := StandardMaterial3D.new()
-	car_mat.vertex_color_use_as_albedo = true
-	car_mat.metallic = 0.58
-	car_mat.roughness = 0.20
-	vehicles_body_mm.material_override = car_mat
-	add_child(vehicles_body_mm)
-
-	# 2. Reflective Tinted Glass Cabins / White Cargo Containers
-	var cab_mm := MultiMesh.new()
-	cab_mm.transform_format = MultiMesh.TRANSFORM_3D
-	cab_mm.use_colors = true
-	cab_mm.mesh = BoxMesh.new()
-	cab_mm.instance_count = 240
-	cab_mm.visible_instance_count = 0
-	vehicles_cabin_mm = MultiMeshInstance3D.new()
-	vehicles_cabin_mm.multimesh = cab_mm
-	var glass_mat := StandardMaterial3D.new()
-	glass_mat.vertex_color_use_as_albedo = true
-	glass_mat.metallic = 0.52
-	glass_mat.roughness = 0.16
-	vehicles_cabin_mm.material_override = glass_mat
-	add_child(vehicles_cabin_mm)
-
-	# 3. Four Rubber Tires per Vehicle (640 instances!)
-	var wheel_mm := MultiMesh.new()
-	wheel_mm.transform_format = MultiMesh.TRANSFORM_3D
-	var w_cyl := CylinderMesh.new(); w_cyl.top_radius = 0.5; w_cyl.bottom_radius = 0.5; w_cyl.height = 1.0; w_cyl.radial_segments = 10
-	wheel_mm.mesh = w_cyl
-	wheel_mm.instance_count = 960
-	wheel_mm.visible_instance_count = 0
-	vehicles_wheels_mm = MultiMeshInstance3D.new()
-	vehicles_wheels_mm.multimesh = wheel_mm
-	vehicles_wheels_mm.material_override = B.std_mat(Color(0.08, 0.09, 0.10), 0.88, 0.08)
-	add_child(vehicles_wheels_mm)
-
-	# 4. Warm-White Glowing Headlights
-	var head_mm := MultiMesh.new()
-	head_mm.transform_format = MultiMesh.TRANSFORM_3D
-	head_mm.mesh = BoxMesh.new()
-	head_mm.instance_count = 480
-	head_mm.visible_instance_count = 0
-	vehicles_head_mm = MultiMeshInstance3D.new()
-	vehicles_head_mm.multimesh = head_mm
-	var h_mat := B.std_mat(Color(1.0, 0.96, 0.82), 0.15, 0.0)
-	h_mat.emission_enabled = true; h_mat.emission = Color(1.0, 0.95, 0.78); h_mat.emission_energy_multiplier = 2.4
-	vehicles_head_mm.material_override = h_mat
-	vehicles_head_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(vehicles_head_mm)
-
-	# 5. Ruby-Red Glowing Taillights
-	var tail_mm := MultiMesh.new()
-	tail_mm.transform_format = MultiMesh.TRANSFORM_3D
-	tail_mm.mesh = BoxMesh.new()
-	tail_mm.instance_count = 480
-	tail_mm.visible_instance_count = 0
-	vehicles_tail_mm = MultiMeshInstance3D.new()
-	vehicles_tail_mm.multimesh = tail_mm
-	var t_mat := B.std_mat(Color(0.95, 0.12, 0.12), 0.18, 0.0)
-	t_mat.emission_enabled = true; t_mat.emission = Color(1.0, 0.12, 0.10); t_mat.emission_energy_multiplier = 2.2
-	vehicles_tail_mm.material_override = t_mat
-	vehicles_tail_mm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(vehicles_tail_mm)
-
+	cn.position = pos + Vector3(0, 0.3 + 3.9 * sc, 0)
+	var sp2 := SphereMesh.new(); sp2.radius = 1.2 * sc; sp2.height = 2.1 * sc; sp2.radial_segments = 8; sp2.rings = 5
+	var cn2 := B.add_mesh_node(roads_root, "StTreeCan2", sp2, B.mat_street_tree_fol)
+	cn2.position = pos + Vector3(0.7 * sc, 0.3 + 4.9 * sc, -0.4 * sc)
 
 static func _clear_children(node: Node) -> void:
 	for c in node.get_children():

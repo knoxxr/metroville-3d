@@ -143,6 +143,7 @@ func _cancel_draw() -> void:
 func _process(delta: float) -> void:
 	sim.step_frame(delta, _speed_mult)
 	renderer.sync_vehicles(sim)
+	renderer.update_ambient(delta * maxf(_speed_mult, 0.0), sim.roads)
 	_vis_hours = fmod(_vis_hours + delta * _speed_mult * 24.0 / 480.0, 24.0)
 	_cloud_t += delta * 0.004 * (0.5 + _speed_mult)
 	if sky_mat != null:
@@ -640,6 +641,12 @@ func _parse_cli_screenshot_args() -> void:
 			"--preset=street":
 				cam.target = Vector3(TerrainField.WORLD_CENTER + 330.0, 28.0, TerrainField.WORLD_CENTER + 50.0)
 				cam.yaw_deg = 140.0; cam.pitch_deg = 22.0; cam.distance = 120.0
+			"--preset=river":
+				cam.target = Vector3(TerrainField.river_center_x(2400.0), 18.0, 2400.0)
+				cam.yaw_deg = 60.0; cam.pitch_deg = 28.0; cam.distance = 110.0
+			"--preset=macro":
+				cam.target = Vector3(TerrainField.WORLD_CENTER + 236.0, 26.0, TerrainField.WORLD_CENTER - 20.0)
+				cam.yaw_deg = 120.0; cam.pitch_deg = 24.0; cam.distance = 46.0
 			"--preset=suburb":
 				cam.target = Vector3(TerrainField.WORLD_CENTER - 420.0, 28.0, TerrainField.WORLD_CENTER - 20.0)
 				cam.yaw_deg = 20.0; cam.pitch_deg = 32.0; cam.distance = 170.0

@@ -20,6 +20,7 @@ var mat_shop_wall: ShaderMaterial
 var facade_mats: Array[ShaderMaterial] = []
 
 var mat_sidewalk: StandardMaterial3D
+var mat_sidewalk_paver: Dictionary = {}
 var mat_bridge_steel: StandardMaterial3D
 var mat_concrete: StandardMaterial3D
 var mat_granite_dark: StandardMaterial3D
@@ -333,8 +334,7 @@ func _build_shop(root: Node3D, w: float, d: float, h: float, style: int, rng: Ra
 	# Rooftop sign & AC
 	if style % 3 == 0:
 		spawn_box(root, Vector3(0, 0.3 + h + 1.8, bz + bd * 0.42), Vector3(bw * 0.5, 1.8, 0.25), 0.0, aw_mat)
-	spawn_box(root, Vector3(bw * 0.24, 0.3 + h + 1.3, bz - bd * 0.18), Vector3(2.2, 1.2, 1.8), 0.0, mat_aluminum)
-	spawn_box(root, Vector3(-bw * 0.20, 0.3 + h + 1.1, bz - bd * 0.10), Vector3(1.6, 0.9, 1.4), 0.0, mat_aluminum)
+	_roof_clutter(root, Vector3(0, 0.3 + h + 0.8, bz), bw * 0.8, bd * 0.8, rng, false)
 	# Rear parking with a couple of cars
 	var pz := -d * 0.5 + (d - bd - 1.2) * 0.5
 	spawn_box(root, Vector3(0, 0.34, pz), Vector3(w * 0.9, 0.05, d - bd - 2.0), 0.0, mat_asphalt_lot)
@@ -381,9 +381,41 @@ func _build_apartment(root: Node3D, w: float, d: float, h: float, fmat: Material
 		spawn_box(root, Vector3(-tw * 0.18, h + 1.9, tz - td * 0.12), Vector3(tw * 0.30, 2.8, td * 0.30), 0.0, mat_roof_dark)
 		var tank := add_mesh_node(root, "RoofTank", make_cyl(1.1, 1.1, 2.4), mat_aluminum)
 		tank.position = Vector3(tw * 0.22, h + 2.1, tz + td * 0.14)
+		_roof_clutter(root, Vector3(0, h + 0.9, tz), tw * 0.85, td * 0.85, rng, true)
 	# Entrance canopy
 	spawn_box(root, Vector3(0, 3.6, tz + td * 0.5 + 1.4), Vector3(tw * 0.34, 0.25, 2.8), 0.0, mat_aluminum)
 	_build_plaza_props(root, w, d, rng)
+
+# Rooftop mechanical equipment: AC condensers, vents, solar arrays, dishes, access hatches
+func _roof_clutter(root: Node3D, c: Vector3, w: float, d: float, rng: RandomNumberGenerator, tall: bool) -> void:
+	var n := rng.randi_range(2, 5)
+	for _i in range(n):
+		var p := c + Vector3(rng.randf_range(-0.4, 0.4) * w, 0.0, rng.randf_range(-0.4, 0.4) * d)
+		var k := rng.randi_range(0, 3)
+		match k:
+			0, 1:
+				spawn_box(root, p + Vector3(0, 0.5, 0), Vector3(1.5, 1.0, 1.1), 0.0, mat_aluminum)
+				var fan := add_mesh_node(root, "Fan", make_cyl(0.42, 0.42, 0.06), mat_granite_dark)
+				fan.position = p + Vector3(0, 1.03, 0)
+			2:
+				for v in range(rng.randi_range(2, 4)):
+					var vent := add_mesh_node(root, "Vent", make_cyl(0.14, 0.14, 0.9), mat_aluminum)
+					vent.position = p + Vector3(float(v) * 0.5, 0.45, 0)
+			3:
+				spawn_box(root, p + Vector3(0, 0.15, 0), Vector3(1.2, 0.3, 1.2), 0.0, mat_roof_dark)
+	if rng.randf() < 0.45 and w > 8.0:
+		# solar array
+		var rows := 2 if d > 10.0 else 1
+		for r in range(rows):
+			var sp := spawn_box(root, c + Vector3(-w * 0.15, 0.55, -d * 0.25 + float(r) * 2.4), Vector3(w * 0.45, 0.08, 1.7), 0.0, mat_solar)
+			sp.rotation.x = -0.4
+	if tall and rng.randf() < 0.5:
+		var dish := add_mesh_node(root, "Dish", make_cyl(0.7, 0.15, 0.25), mat_white_mark)
+		dish.position = c + Vector3(w * 0.3, 1.0, d * 0.3)
+		dish.rotation.x = 0.8
+	if rng.randf() < 0.6:
+		var ant := add_mesh_node(root, "Antenna", make_cyl(0.03, 0.05, 3.0), mat_aluminum)
+		ant.position = c + Vector3(-w * 0.35, 1.5, d * 0.35)
 
 func _build_plaza_props(root: Node3D, w: float, d: float, rng: RandomNumberGenerator) -> void:
 	# Corner planters with trees at the street edge
@@ -512,6 +544,9 @@ func _init_materials() -> void:
 	mat_road_2 = ShaderMaterial.new(); mat_road_2.shader = road_sh; mat_road_2.set_shader_parameter("lane_count", 2)
 	mat_road_4 = ShaderMaterial.new(); mat_road_4.shader = road_sh; mat_road_4.set_shader_parameter("lane_count", 4)
 	mat_road_6 = ShaderMaterial.new(); mat_road_6.shader = road_sh; mat_road_6.set_shader_parameter("lane_count", 6)
+	mat_road_2.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[0]["asphalt_w"])
+	mat_road_4.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[1]["asphalt_w"])
+	mat_road_6.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[2]["asphalt_w"])
 	mat_junction = ShaderMaterial.new(); mat_junction.shader = load("res://shaders/junction_asphalt.gdshader")
 
 	var sh: Shader = load("res://shaders/skyscraper_interior.gdshader")
@@ -525,6 +560,12 @@ func _init_materials() -> void:
 	mat_house_wall = _facade(sh, Color(0.93, 0.91, 0.86), Color(0.34, 0.44, 0.52), 0.25, 1.0, 0.42, 0.30)
 	mat_shop_wall = _facade(sh, Color(0.86, 0.80, 0.70), Color(0.34, 0.44, 0.52), 0.25, 1.0, 0.40, 0.28)
 
+	var sw_sh: Shader = load("res://shaders/sidewalk.gdshader")
+	for rt in RoadNetwork.ROAD_SPECS.keys():
+		var sm := ShaderMaterial.new()
+		sm.shader = sw_sh
+		sm.set_shader_parameter("width_m", RoadNetwork.ROAD_SPECS[rt]["sidewalk_w"])
+		mat_sidewalk_paver[rt] = sm
 	mat_sidewalk = std_mat(Color(0.66, 0.67, 0.68), 0.86, 0.0)
 	mat_sidewalk.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mat_bridge_steel = std_mat(Color(0.86, 0.89, 0.93), 0.34, 0.40)

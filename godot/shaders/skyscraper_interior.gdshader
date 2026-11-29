@@ -23,6 +23,13 @@ float hash21(vec2 p) {
 	return fract((p3.x + p3.y) * p3.z);
 }
 
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_world_norm = normalize(MODEL_NORMAL_MATRIX * NORMAL);
@@ -47,7 +54,7 @@ void fragment() {
 		// Roof membrane with seams and gravel
 		vec2 r_uv = v_world_pos.xz * 0.25;
 		float seam = step(0.95, fract(r_uv.x)) + step(0.95, fract(r_uv.y));
-		float gravel = hash21(floor(v_world_pos.xz * 3.5)) * 0.08;
+		float gravel = vnoise(v_world_pos.xz * 2.0) * 0.06 + vnoise(v_world_pos.xz * 0.3) * 0.05;
 		vec3 roof_base = fcol * vec3(0.50, 0.52, 0.56) + vec3(gravel);
 		ALBEDO = mix(roof_base, roof_base * 0.72, clamp(seam, 0.0, 1.0)) * grime;
 		ROUGHNESS = 0.9;
@@ -92,7 +99,9 @@ void fragment() {
 		vec3 glass_col = mix(room_col * glass_tint * 1.35, sky_refl, clamp(fres * 0.70, 0.0, 0.80));
 		glass_col *= mix(0.78, 1.0, inner_bevel);
 
-		float stone_grain = (hash21(floor(vec2(horiz * 2.5, v_world_pos.y * 2.5))) - 0.5) * 0.06;
+		float stone_grain = (vnoise(vec2(horiz * 1.3, v_world_pos.y * 1.3)) - 0.5) * 0.05 + (vnoise(vec2(horiz * 0.15, v_world_pos.y * 0.4)) - 0.5) * 0.05;
+		// rain streaks below window sills
+		stone_grain -= smoothstep(0.6, 1.0, vnoise(vec2(horiz * 3.0, v_world_pos.y * 0.25))) * 0.04;
 		vec3 frame_col = fcol * mix(1.0, 0.86, clamp(is_spandrel, 0.0, 1.0)) + vec3(stone_grain);
 		if (punched > 0.5) {
 			// window sill shadow line
