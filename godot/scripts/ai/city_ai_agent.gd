@@ -99,7 +99,10 @@ func send(text: String) -> void:
 			if not (args is Dictionary):
 				args = {}
 			log_added.emit("action", CityAITools.describe(name, args))
+			var t_tool := Time.get_ticks_usec()
 			var out := tools.execute(name, args)
+			if OS.has_environment("MV_PROFILE"):
+				print("TOOLTIME %s %.0f ms" % [name, (Time.get_ticks_usec() - t_tool) / 1000.0])
 			log_added.emit("result" if out.get("ok", false) else "error", CityAITools.summarize(out))
 			history.append({"role": "tool", "tool_call_id": c["id"], "name": name, "content": JSON.stringify(out)})
 			# let the frame render between actions so the player sees the city change
@@ -145,7 +148,8 @@ static func system_prompt() -> String:
 ## 좌표
 - 모든 좌표는 지도 중심 기준 미터 단위입니다. x는 동쪽(+)/서쪽(-), y는 북쪽(+)/남쪽(-).
 - 소유한 토지(owned_land_rects_xy, [x0,y0,x1,y1]) 안에서만 건설할 수 있습니다. 더 필요하면 buy_land.
-- 강이 남북으로 흐릅니다(river의 center_x ± half_width). 강 위는 도로(교량)만 가능하고 건물은 못 짓습니다.
+- 강이 남북으로 흐릅니다. river 목록의 west_bank_x ~ east_bank_x 사이가 물입니다. 강 위는 도로(교량)만 가능하고 건물은 못 짓습니다.
+- 강을 건널 때는 build_road 한 번으로 양쪽 강변의 육지 지점(west_bank_x보다 20m 서쪽 ~ east_bank_x보다 20m 동쪽)을 이어 다리 하나를 놓으세요. 도로를 강 위에서 끝내거나 바둑판 도로망을 강에 걸치지 마세요.
 
 ## 게임 규칙 요약
 - 도로가 먼저입니다. 2·4·6차선 도로 양옆에 용도지역 격자(약 32m 깊이)가 생기고, 용도지역을 지정하면 수요에 따라 시민이 건물을 짓습니다. 도시고속도로(expressway)에는 격자가 없습니다.

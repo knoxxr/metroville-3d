@@ -146,6 +146,7 @@ static func describe(name: String, args: Dictionary) -> String:
 func execute(name: String, args: Dictionary) -> Dictionary:
 	_last_error = ""
 	var out: Dictionary
+	sim.begin_batch()   # many edits in one tool call → one stats refresh at the end
 	match name:
 		"get_city_status": out = get_city_status()
 		"inspect_area": out = inspect_area(args)
@@ -164,6 +165,7 @@ func execute(name: String, args: Dictionary) -> Dictionary:
 		"set_game_speed": out = set_game_speed(args)
 		"move_camera": out = move_camera(args)
 		_: out = {"ok": false, "error": "알 수 없는 도구: " + name}
+	sim.end_batch()
 	if not out.has("money"):
 		out["money"] = _money()
 	return out
@@ -199,7 +201,16 @@ func get_city_status() -> Dictionary:
 		var y := bmin.y
 		while y <= bmax.y + 1.0:
 			var wz := TerrainField.WORLD_CENTER - y
-			river.append({"y": int(y), "center_x": int(round(TerrainField.river_center_x(wz) - TerrainField.WORLD_CENTER)), "half_width": int(TerrainField.river_half_width(wz))})
+			var cxw := TerrainField.river_center_x(wz)
+			# actual water edges at this latitude (the floodplain can be much wider than the channel)
+			var wb := cxw
+			while wb > cxw - 3000.0 and RoadNetwork.is_water(Vector3(wb, 0, wz)):
+				wb -= 4.0
+			var eb := cxw
+			while eb < cxw + 3000.0 and RoadNetwork.is_water(Vector3(eb, 0, wz)):
+				eb += 4.0
+			river.append({"y": int(y), "center_x": int(round(cxw - TerrainField.WORLD_CENTER)),
+				"west_bank_x": int(round(wb - TerrainField.WORLD_CENTER)), "east_bank_x": int(round(eb - TerrainField.WORLD_CENTER))})
 			y += 256.0
 	# Road ends to connect new roads to (dead ends and regional highway interchanges inside owned land)
 	var conn: Array = []
@@ -323,12 +334,55 @@ static func _sum(d: Dictionary) -> int:
 # ---------------------------------------------------------------------------
 # Roads
 # ---------------------------------------------------------------------------
+# Dry-land pieces (>= 30 m) of the straight line a-b, in local coordinates
+func _land_runs(a: Vector2, b: Vector2) -> Array:
+	var L := a.distance_to(b)
+	var n := maxi(2, int(L / 6.0))
+	var runs: Array = []
+	var start = null
+	var last := a
+	for i in range(n + 1):
+		var p := a.lerp(b, float(i) / float(n))
+		var dry := not RoadNetwork.is_water(to_world(p.x, p.y))
+		if dry and start == null:
+			start = p
+		elif not dry and start != null:
+			if (start as Vector2).distance_to(last) >= 30.0:
+				runs.append([start, last])
+			start = null
+		if dry:
+			last = p
+	if start != null and (start as Vector2).distance_to(last) >= 30.0:
+		runs.append([start, last])
+	return runs
+
 func _road_type(args: Dictionary, key: String, def: String) -> int:
 	return int(ROAD_KEYS.get(str(args.get(key, def)), ROAD_KEYS[def]))
+
+# A road end the model placed on the river is carried on along the road's direction to the bank
+# (AI coordinates are approximate); gives up after 600 m
+static func _to_bank(p: Vector3, away: Vector3) -> Vector3:
+	if not RoadNetwork.is_water(p):
+		return p
+	var d := Vector3(away.x, 0.0, away.z).normalized()
+	if d.length_squared() < 0.5:
+		return p
+	var q := p
+	for i in range(150):
+		q += d * 4.0
+		if not RoadNetwork.is_water(q):
+			q += d * 12.0
+			q.y = TerrainField.sample_height(q.x, q.z) + 0.22
+			return q
+	return p
 
 func _build_piece(a: Vector3, b: Vector3, rt: int, elev: int) -> Dictionary:
 	if not sim.is_road_unlocked(rt):
 		return {"ok": false, "error": "이 도로 종류는 아직 잠겨 있습니다"}
+	var a2 := _to_bank(a, a - b)
+	var b2 := _to_bank(b, b - a)
+	a = a2
+	b = b2
 	for p in [a, b, (a + b) * 0.5]:
 		if not sim.is_owned(p):
 			var l := to_local(p)
@@ -402,6 +456,28 @@ func build_road_grid(args: Dictionary) -> Dictionary:
 	for i in range(nx + 1):
 		var u := -w * 0.5 + float(i) * stepx
 		lines.append([xf.call(u, -h * 0.5), xf.call(u, h * 0.5), at if (i == 0 or i == nx) else rt])
+	# Grid streets stop at the river bank: each line is clipped to its dry-land runs (no dead-end bridges)
+	var wet := 0
+	var probes := 0
+	for gx in range(-4, 5):
+		for gy in range(-4, 5):
+			var q: Vector2 = xf.call(w * 0.5 * float(gx) / 4.0, h * 0.5 * float(gy) / 4.0)
+			probes += 1
+			if RoadNetwork.is_water(to_world(q.x, q.y)):
+				wet += 1
+	if float(wet) / float(probes) > 0.35:
+		return {"ok": false, "error": "구역의 %d%%가 강입니다. 바둑판 도로망은 육지에 두세요 (강을 건너려면 build_road로 양쪽 강변을 잇는 다리 하나를 놓으세요)" % int(100.0 * wet / probes)}
+	var clipped: Array = []
+	var dropped_water := 0
+	for ln in lines:
+		var runs := _land_runs(ln[0], ln[1])
+		if runs.size() != 1 or (runs[0][0] as Vector2).distance_to(ln[0]) > 1.0 or (runs[0][1] as Vector2).distance_to(ln[1]) > 1.0:
+			dropped_water += 1
+		for run in runs:
+			clipped.append([run[0], run[1], ln[2]])
+	lines = clipped
+	if lines.is_empty():
+		return {"ok": false, "error": "구역 전체가 물 위입니다"}
 	# Land & budget check before building anything
 	var est := 0
 	for ln in lines:
@@ -463,6 +539,8 @@ func build_road_grid(args: Dictionary) -> Dictionary:
 		elif best_d <= 6.0:
 			connected = true
 	_focus(to_world(cx, cy), clampf(maxf(w, h) * 1.3, 300.0, 2400.0))
+	if dropped_water > 0:
+		errors.append("도로 %d줄은 강에 걸려 강변에서 끊었습니다" % dropped_water)
 	var out := {"ok": built > 0, "lines_built": built, "lines_planned": lines.size(), "cost": cost, "connected_to_existing_roads": connected,
 		"connector_length_m": int(link_len), "errors": errors}
 	if built == 0:

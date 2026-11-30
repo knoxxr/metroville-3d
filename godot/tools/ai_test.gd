@@ -36,7 +36,7 @@ func _init() -> void:
 	for r in st["river"]:
 		if absf(float(r["y"]) - gy) < absf(float(rv["y"]) - gy):
 			rv = r
-	var wx: float = float(rv["center_x"]) + (float(rv["half_width"]) + 40.0) * (1.0 if gx > float(rv["center_x"]) else -1.0)
+	var wx: float = (float(rv["east_bank_x"]) + 25.0) if gx > float(rv["center_x"]) else (float(rv["west_bank_x"]) - 25.0)
 	call_tool("place_building", {"type": "water", "x": wx, "y": gy})
 	call_tool("place_building", {"type": "park", "x": gx - 40.0, "y": gy + 20.0})
 	call_tool("place_building", {"type": "res_low", "x": gx, "y": gy})          # must refuse (zoned type)
