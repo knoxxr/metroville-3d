@@ -53,6 +53,7 @@ const BUILDING_SPECS := {
 	"metro_station": {"name": "지하철역", "cost": 14000, "upkeep": 420, "w": 16.0, "d": 11.0, "base_h": 5.5, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -6.0, "wat": -1.0, "ms": 4, "transit": "metro"},
 	"wind":      {"name": "풍력 발전기", "cost": 3200, "upkeep": 80, "w": 9.0, "d": 9.0, "base_h": 40.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": 90.0, "wat": 0.0, "ms": 0},
 	"solar":     {"name": "태양광 발전소", "cost": 16000, "upkeep": 360, "w": 26.0, "d": 22.0, "base_h": 7.0, "step_h": 0.0, "res": 0, "jobs": 14, "pow": 420.0, "wat": 0.0, "ms": 2},
+	"cargo_terminal": {"name": "화물 터미널 (물류센터)", "cost": 18000, "upkeep": 260, "w": 46.0, "d": 34.0, "base_h": 11.0, "step_h": 0.0, "res": 0, "jobs": 60, "pow": -8.0, "wat": -2.0, "cargo": true, "ms": 2},
 	"reservoir": {"name": "배수지 (가압·저류)", "cost": 5000, "upkeep": 90, "w": 26.0, "d": 26.0, "base_h": 6.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": -3.0, "wat": 0.0, "reservoir": true, "ms": 1},
 	"water":     {"name": "취수 펌프장", "cost": 4000, "upkeep": 120, "w": 14.0, "d": 14.0, "base_h": 10.0, "step_h": 0.0, "res": 0, "jobs": 8, "pow": -8.0, "wat": 520.0, "ms": 0},
 	"fire":      {"name": "소방서", "cost": 7500, "upkeep": 200, "w": 17.0, "d": 15.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 20, "pow": -4.0, "wat": -4.0, "svc": "fire", "radius": 280.0, "ms": 1},
@@ -186,6 +187,7 @@ var buildings: Array[Dictionary] = []
 var vehicles: Array[Dictionary] = []
 var districts := Districts.new()
 var util := UtilityNet.new()
+var fleet := ServiceFleet.new()
 signal utility_changed
 var district_stats: Dictionary = {}   # district id -> {pop, jobs, buildings, happy, lv}
 # Vehicle poses (lane position + heading) are exact every frame near pose_focus (the camera); farther away
@@ -325,6 +327,7 @@ func _clear_all() -> void:
 	zones.clear()
 	districts.clear()
 	util.clear()
+	fleet.clear()
 	buildings.clear()
 	_b_index.clear()
 	vehicles.clear()
@@ -1254,6 +1257,30 @@ func remove_utility_line(id: int) -> bool:
 	_instant_tick()
 	utility_changed.emit()
 	return true
+
+# ---------------------------------------------------------------------------
+# Fires (dispatch & extinguish are done by the fire engines of the service fleet)
+# ---------------------------------------------------------------------------
+func ignite(b: Dictionary) -> void:
+	b["status"] = "burning"
+	b["burn_t"] = 0.0
+	b.erase("fire_lost")
+	b.erase("fire_unit")
+	state["fires"] += 1
+	var sent := fleet.dispatch_fire(self, b)
+	if not sent:
+		b["fire_lost"] = true
+	push_news("[화재] %s에 불이 났습니다!%s" % [BUILDING_SPECS[b["type"]]["name"], " 소방차 출동!" if sent else " 출동할 수 있는 소방차가 없습니다."], b["pos"], b["id"], "warn")
+	building_updated.emit(b)
+
+# resp: seconds from the alarm to the engine's arrival. Faster engines save more of the building.
+func extinguish_fire(b: Dictionary, resp: float) -> void:
+	b["status"] = "active"
+	b["fill"] = float(b["fill"]) * clampf(1.0 - resp / 70.0, 0.25, 0.9)
+	b.erase("fire_unit")
+	b.erase("fire_lost")
+	push_news("소방차가 %d초 만에 도착해 화재를 진압했습니다." % int(resp), b["pos"], b["id"], "info")
+	building_updated.emit(b)
 
 func bulldoze_by_id(bid: int) -> bool:
 	if not _b_index.has(bid):
@@ -2646,6 +2673,7 @@ func step_frame(delta: float, speed_mult: float) -> void:
 		if mh.size() > 40: mh.pop_front()
 		_on_new_day()
 	_update_vehicles(dt)
+	fleet.update(self, dt)
 	_tick_acc += dt
 	var ticked := false
 	while _tick_acc >= TICK:
@@ -2883,7 +2911,9 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			b["has_goods"] = state["goods_ratio"] > 0.55 or hsh < state["goods_ratio"]
 			if not b["has_goods"]: probs.append("goods")
 		if is_res and poll > 0.62: probs.append("pollution")
-		if g_ratio < 0.999 and fposmod(hsh * 3.71, 1.0) > g_ratio: probs.append("garbage")
+		var uncollected: bool = int(state["population"]) >= 1500 and not grace and float(b.get("gd", 0.0)) > UtilityNet.GARBAGE_REACH
+		if (g_ratio < 0.999 and fposmod(hsh * 3.71, 1.0) > g_ratio) or uncollected:
+			probs.append("garbage")
 		# 학원가: neighbourhood shops in strong school districts turn into cram-school clusters
 		if b["type"] == "com_low":
 			var hg: bool = sample_map("edu", b["pos"]) >= 0.75 and lv >= 40.0 and int(b["level"]) >= 2
@@ -2930,6 +2960,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		if not b["has_power"]: happy -= 0.25
 		if not b["has_water"]: happy -= 0.25
 		if not b["has_goods"]: happy -= 0.12
+		if is_res and day_now - int(b.get("ems_bad", -999)) < 10: happy -= 0.06   # the ambulance came too late
 		if did > 0:
 			happy += _district_happy(did, b["type"], is_res)
 		if probs.has("garbage"): happy -= 0.12
@@ -2959,22 +2990,15 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			b["burn_t"] += udt
 			b["residents"] = 0
 			b["jobs"] = 0
-			if fire_cov > 0.3 and b["burn_t"] > 6.0:
-				b["status"] = "active"
-				b["fill"] *= 0.6
-				push_news("소방대가 화재를 진압했습니다.", b["pos"], b["id"], "info")
-				building_updated.emit(b)
-			elif b["burn_t"] > 22.0:
+			# with an engine on the way the fire is held back longer; the engine itself puts it out
+			var limit := 22.0 if (b.get("fire_lost", false) or not b.has("fire_unit")) else 70.0
+			if b["burn_t"] > limit:
 				to_remove.append(b["id"])
 			continue
 		if udt > 0.0 and state["population"] > 600 and not b["historical"]:
 			var chance := FIRE_CHANCE * (1.0 + 0.3 * float(b["level"])) * (0.08 if fire_cov > 0.3 else 1.0) * udt
 			if rng.randf() < chance:
-				b["status"] = "burning"
-				b["burn_t"] = 0.0
-				state["fires"] += 1
-				push_news("[화재] %s에 불이 났습니다!%s" % [sp["name"], "" if fire_cov > 0.3 else " 소방서 커버리지가 없습니다."], b["pos"], b["id"], "warn")
-				building_updated.emit(b)
+				ignite(b)
 				continue
 
 		var severe: bool = probs.has("power") or probs.has("water") or probs.has("goods") or b["happy"] < 0.28
@@ -3058,9 +3082,15 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var net_g: float = ind_goods - com_demand
 	state["goods_export"] = net_g if net_g > 0.0 else 0.0
 	state["goods_import"] = minf(-net_g, com_demand * IMPORT_CAP) if net_g < 0.0 else 0.0
-	var delivery := clampf((float(state["traffic_flow"]) - 0.45) / 0.35, 0.6, 1.0)
+	var terminals := 0
+	for tb in buildings:
+		if tb["type"] == "cargo_terminal" and tb["status"] == "active":
+			terminals += 1
+	state["cargo_terminals"] = terminals
+	# a freight terminal consolidates loads: deliveries suffer less from congestion and imports cost less
+	var delivery := clampf((float(state["traffic_flow"]) - 0.45) / 0.35, 0.8 if terminals > 0 else 0.6, 1.0)
 	state["goods_ratio"] = 1.0 if com_demand <= 0.1 else minf(1.0, (ind_goods + state["goods_import"]) * delivery / com_demand * (1.1 if policy("local_currency") else 1.0))
-	var import_cost := int(state["goods_import"] * IMPORT_COST)
+	var import_cost := int(state["goods_import"] * IMPORT_COST * (0.7 if terminals > 0 else 1.0))
 
 	var edu_cov := 0.0
 	var edu_n := 0
@@ -3457,7 +3487,7 @@ func _spawn_vehicle() -> bool:
 		return false
 	var v := {
 		"id": _next_v_id,
-		"is_truck": rng.randf() < 0.22,
+		"is_truck": rng.randf() < 0.08,   # freight is carried by the cargo fleet
 		"lane": rng.randi_range(0, 2),
 		"color_idx": rng.randi_range(0, 8),
 		"nodes": route["nodes"],

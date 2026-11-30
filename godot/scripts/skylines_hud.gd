@@ -749,6 +749,7 @@ func _select_category(cat: String) -> void:
 			var dc := _item_card("district_paint", "map", "지구(동) 지정", "무료", "땅을 칠해 '○○동' 지구를 만듭니다. 빈 곳에서 시작하면 새 지구, 기존 지구 안에서 시작하면 넓히기\n지구마다 정책·산업 특화를 따로 정할 수 있습니다 (인구 350명부터)", Color(0.85, 0.65, 1.0))
 			dc.pressed.connect(func(): _pick_item("district_paint"); tool_selected.emit("district", "paint"))
 			_tray_items.add_child(dc)
+			_add_build_card("cargo_terminal", "city")
 			var de := _item_card("district_erase", "bulldoze", "지구 해제", "", "칠한 곳을 지구에서 뺍니다", Color(0.9, 0.45, 0.45))
 			de.pressed.connect(func(): _pick_item("district_erase"); tool_selected.emit("district", "erase"))
 			_tray_items.add_child(de)
@@ -1751,6 +1752,18 @@ func _refresh_inspector(b: Dictionary) -> void:
 		lines.append("취수량 %d ㎥" % int(sp["wat"]))
 	if sp.has("radius"):
 		lines.append("커버리지 반경 %dm · 유지비 ₩%d/일" % [int(sp["radius"]), sp["upkeep"]])
+	if ServiceFleet.UNITS.has(b["type"]) and _sim != null:
+		var vname: String = {"fire": "소방차", "hospital": "구급차", "police": "순찰차", "landfill": "청소차", "incinerator": "청소차"}[b["type"]]
+		var line := "%s %d/%d대 운행 중" % [vname, _sim.fleet.busy_units(int(b["id"])), int(ServiceFleet.UNITS[b["type"]])]
+		if b["type"] == "fire" and int(_sim.fleet.stats["fire_resp_n"]) > 0:
+			line += " · 도시 평균 출동 %d초" % int(_sim.fleet.avg("fire"))
+		if b["type"] == "hospital" and int(_sim.fleet.stats["ems_resp_n"]) > 0:
+			line += " · 평균 도착 %d초" % int(_sim.fleet.avg("ems"))
+		lines.append(line)
+	if b["type"] == "cargo_terminal":
+		lines.append("화물차 %d대 운행 · 수입 물류비 -30%% · 정체 시 배송 안정" % _sim.fleet.count("cargo") if _sim != null else "")
+	if b["status"] == "burning" and _sim != null:
+		lines.append("🔥 화재 진행 %d초 · %s" % [int(b["burn_t"]), "소방차 출동 중" if b.has("fire_unit") and not b.get("fire_lost", false) else "출동 가능한 소방차 없음"])
 	lines.append("전력 %s · 수도 %s%s" % ["✔" if b["has_power"] else "✖ 부족", "✔" if b["has_water"] else "✖ 부족", (" · 상품 " + ("✔" if b["has_goods"] else "✖ 부족")) if CitySimulation.is_com_type(b["type"]) else ""])
 	match str(b.get("util_why", "")):
 		"nogrid": lines.append("⚠ 전력망 미연결 — 도로가 끊겼거나 발전소와 이어지지 않았습니다 (송전선으로 연결)")

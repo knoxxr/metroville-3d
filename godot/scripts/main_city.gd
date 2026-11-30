@@ -1653,11 +1653,33 @@ func _parse_cli_screenshot_args() -> void:
 				if not west.is_empty():
 					cam.target = west["pos"] + Vector3(0, 28, 0)
 				cam.yaw_deg = 270.0; cam.pitch_deg = 14.0; cam.distance = 130.0
+			"--preset=services":
+				# a fire ~500 m from the station: follow the engine on its way, ambulances/patrols/cargo around
+				var fs: Dictionary = {}
+				for b in sim.buildings:
+					if b["type"] == "fire":
+						fs = b
+						break
+				var tgt: Dictionary = {}
+				for b in sim.buildings:
+					if b["zoned"] and b["status"] == "active" and not fs.is_empty():
+						var dd := Vector2(b["pos"].x - fs["pos"].x, b["pos"].z - fs["pos"].z).length()
+						if dd > 380.0 and dd < 600.0:
+							tgt = b
+							break
+				if not tgt.is_empty():
+					sim.ignite(tgt)
+					for i in range(int(OS.get_environment("MV_SVC_STEPS")) if OS.has_environment("MV_SVC_STEPS") else 50):
+						sim.step_frame(0.1, 1.0)
+					for u in sim.fleet.units:
+						if u["svc"] == "fire":
+							cam.target = u["pos"] + Vector3(0, 3, 0)
+				cam.yaw_deg = 30.0; cam.pitch_deg = 30.0; cam.distance = 75.0
+				_speed_mult = 0.0
 			"--preset=fire":
 				for b in sim.buildings:
 					if b["type"] == "res_high" and b["status"] == "active":
-						b["status"] = "burning"
-						b["burn_t"] = 0.0
+						sim.ignite(b)
 						renderer.update_building(b)
 						cam.target = b["pos"] + Vector3(0, b["h"] * 0.8, 0)
 						break

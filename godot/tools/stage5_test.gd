@@ -38,7 +38,86 @@ func _init() -> void:
 	print("BANK broke credit=", b.credit_grade(), " missed=", b.state["missed"], " offer mid why=", b.loan_offer("mid")["why"])
 	test_districts()
 	test_utility()
+	test_services()
 	quit()
+
+func fleet_line(s: CitySimulation) -> String:
+	var by := {}
+	for u in s.fleet.units:
+		by[u["svc"]] = int(by.get(u["svc"], 0)) + 1
+	return "units=%s fire_calls=%d resp=%.1f unreached=%d ems=%d/%.1fs failed=%d cargo_trips=%d" % [by, s.fleet.stats["fire_calls"], s.fleet.avg("fire"),
+		s.fleet.stats["fire_unreached"], s.fleet.stats["ems_calls"], s.fleet.avg("ems"), s.fleet.stats["ems_failed"], s.fleet.stats["cargo_trips"]]
+
+func test_services() -> void:
+	sim = CitySimulation.new()
+	sim.reset_and_build_demo()
+	var t0 := Time.get_ticks_usec()
+	run_days(2)
+	print("SVC 2 days wall_ms=%d %s" % [(Time.get_ticks_usec() - t0) / 1000, fleet_line(sim)])
+	# set fires: one next to a fire station, one far away
+	var fs: Dictionary = {}
+	for b in sim.buildings:
+		if b["type"] == "fire":
+			fs = b
+			break
+	var near: Dictionary = {}
+	var far: Dictionary = {}
+	for b in sim.buildings:
+		if not b["zoned"] or b["status"] != "active":
+			continue
+		var d := Vector2(b["pos"].x - fs["pos"].x, b["pos"].z - fs["pos"].z).length()
+		if d < 150.0 and near.is_empty():
+			near = b
+		if far.is_empty() or d > Vector2(far["pos"].x - fs["pos"].x, far["pos"].z - fs["pos"].z).length():
+			far = b
+	var fill_n: float = near["fill"]
+	var fill_f: float = far["fill"]
+	sim.ignite(near)
+	sim.ignite(far)
+	print("  near unit=%s far unit=%s far_node=%d" % [near.get("fire_unit", -1), far.get("fire_unit", -1), ServiceFleet.node_of(sim, far)])
+	for i in range(80):
+		for k in range(10):
+			sim.step_frame(0.1, 1.0)
+		if near["status"] != "burning" and (far["status"] != "burning" or not sim.buildings.has(far)):
+			break
+	print("  near: status=%s fill %.2f→%.2f   far: status=%s in_city=%s fill %.2f→%.2f" % [near["status"], fill_n, near["fill"], far["status"], sim.buildings.has(far), fill_f, far["fill"]])
+	print("  ", fleet_line(sim))
+	# no fire station → building burns down
+	var ids: Array = []
+	for b in sim.buildings:
+		if b["type"] == "fire":
+			ids.append(b["id"])
+	for bid in ids:
+		sim.bulldoze_by_id(bid)
+	var vict: Dictionary = {}
+	for b in sim.buildings:
+		if b["zoned"] and b["status"] == "active":
+			vict = b
+			break
+	sim.ignite(vict)
+	print("  no station: fire_lost=%s" % vict.get("fire_lost", false))
+	run_days(1)
+	print("  no station: burned down=%s" % (not sim.buildings.has(vict)))
+	# cargo terminal
+	sim.state["unlock_all"] = true
+	var tools := CityAITools.new(sim, null)
+	var gate := Vector3.ZERO
+	for b in sim.buildings:
+		if b["type"] == "ind":
+			gate = b["pos"]
+			break
+	var imp0 := int(sim.state["upkeep_import"])
+	var o: Dictionary = tools.execute("place_building", {"type": "cargo_terminal", "x": CityAITools.to_local(gate)[0], "y": CityAITools.to_local(gate)[1]})
+	print("  terminal: ", CityAITools.summarize(o))
+	run_days(2)
+	print("  import upkeep %d → %d terminals=%d %s" % [imp0, int(sim.state["upkeep_import"]), int(sim.state["cargo_terminals"]), fleet_line(sim)])
+	var st: Dictionary = tools.execute("get_city_status", {})
+	print("SVC status ", JSON.stringify(st["service_vehicles"]))
+	# perf: frame cost with the fleet
+	var t1 := Time.get_ticks_usec()
+	for i in range(400):
+		sim.fleet.update(sim, 0.05)
+	print("SVC fleet.update avg_us=%d units=%d" % [(Time.get_ticks_usec() - t1) / 400, sim.fleet.units.size()])
 
 func util_line(s: CitySimulation) -> String:
 	return "grids=%d nogrid=%d lowpress=%d sew_out=%d lines=%d upkeep_lines=%d power=%d/%d water=%d/%d" % [s.state["power_grids"], s.state["util_nogrid"], s.state["util_lowpress"],

@@ -14,6 +14,7 @@ extends RefCounted
 const LINK_R := 90.0          # a building taps the roadside network within this distance
 const WATER_REACH := 2400.0
 const SEWER_REACH := 3200.0
+const GARBAGE_REACH := 4000.0   # garbage trucks serve this far by road from a landfill / incinerator
 const END_SNAP := 40.0        # line endpoint snapping (to buildings / roads / other lines)
 const MAX_LEN := 4000.0
 const KINDS := {
@@ -31,6 +32,7 @@ var _proot: Dictionary = {}     # key -> power root
 var _wroot: Dictionary = {}     # key -> water root
 var _wdist: Dictionary = {}     # key -> metres of main from the nearest supplied source
 var _sdist: Dictionary = {}     # key -> metres of road from the nearest sewage plant
+var _gdist: Dictionary = {}     # key -> metres of road from the nearest garbage facility
 var _acc: Dictionary = {}       # bid -> [seg_id, t] or [] (no road in reach)
 var _acc_sig: String = ""
 var _sig: String = ""
@@ -121,7 +123,7 @@ func _union(p: Dictionary, a: int, b: int) -> void:
 
 static func is_utility_type(t: String) -> bool:
 	var sp: Dictionary = CitySimulation.BUILDING_SPECS[t]
-	return float(sp["pow"]) > 0.0 or float(sp["wat"]) > 0.0 or sp.has("sew") or sp.get("reservoir", false)
+	return float(sp["pow"]) > 0.0 or float(sp["wat"]) > 0.0 or sp.has("sew") or sp.has("gar") or sp.get("reservoir", false)
 
 # Road access of a building: nearest road within LINK_R (cached while the road network is unchanged)
 func access_of(sim: CitySimulation, b: Dictionary) -> Array:
@@ -229,6 +231,7 @@ func _solve(sim: CitySimulation) -> void:
 	var pumps: Array = []
 	var reservoirs: Array = []
 	var plants: Array = []
+	var dumps: Array = []
 	# line endpoints that land on a zoned building make it a graph member too
 	var touched: Dictionary = {}
 	var resolved: Array = []
@@ -248,6 +251,15 @@ func _solve(sim: CitySimulation) -> void:
 		if not base.has(k):
 			base[k] = k
 		var acc := access_of(sim, bl)
+		var sp0: Dictionary = CitySimulation.BUILDING_SPECS[bl["type"]]
+		if acc.is_empty() and sp0.has("gar"):
+			# garbage trucks reach a remote landfill over its own service drive
+			var on := sim.roads.nearest_on_segments(bl["pos"], 1000.0)
+			if not on.is_empty():
+				var sgd: Dictionary = roads.segments[on["seg_id"]]
+				var td: float = on["t"]
+				_edge(sadj, k, int(sgd["start_id"]), td * float(sgd["length"]) + float(on["dist"]))
+				_edge(sadj, k, int(sgd["end_id"]), (1.0 - td) * float(sgd["length"]) + float(on["dist"]))
 		if not acc.is_empty():
 			var sg: Dictionary = roads.segments[acc[0]]
 			var t: float = acc[1]
@@ -266,6 +278,13 @@ func _solve(sim: CitySimulation) -> void:
 			reservoirs.append(k)
 		if sp.has("sew"):
 			plants.append(k)
+		if sp.has("gar"):
+			dumps.append(k)
+	# garbage trucks use roads only (before water mains join the sewer graph)
+	var gsrc: Dictionary = {}
+	for k in dumps:
+		gsrc[k] = 0.0
+	_gdist = _dijkstra(sadj, gsrc, GARBAGE_REACH * 1.5)
 	var pw := base.duplicate()
 	var wt := base.duplicate()
 	for li in range(lines.size()):
@@ -376,12 +395,14 @@ func assign(sim: CitySimulation, b: Dictionary) -> void:
 		b["wg"] = int(_wroot.get(k, k))
 		b["wd"] = float(_wdist.get(k, INF))
 		b["sd"] = float(_sdist.get(k, INF))
+		b["gd"] = float(_gdist.get(k, INF))
 		return
 	if acc.is_empty():
 		b["pg"] = 0
 		b["wg"] = 0
 		b["wd"] = INF
 		b["sd"] = INF
+		b["gd"] = INF
 		return
 	var sg: Dictionary = sim.roads.segments[acc[0]]
 	var t: float = acc[1]
@@ -392,6 +413,7 @@ func assign(sim: CitySimulation, b: Dictionary) -> void:
 	b["wg"] = int(_wroot.get(a, a))
 	b["wd"] = minf(float(_wdist.get(a, INF)) + t * ln, float(_wdist.get(e, INF)) + (1.0 - t) * ln)
 	b["sd"] = minf(float(_sdist.get(a, INF)) + t * ln, float(_sdist.get(e, INF)) + (1.0 - t) * ln)
+	b["gd"] = minf(float(_gdist.get(a, INF)) + t * ln, float(_gdist.get(e, INF)) + (1.0 - t) * ln)
 
 # Facilities standing far from any road (demo city, saves before v1.8): tie them to the nearest road
 func auto_link(sim: CitySimulation) -> int:

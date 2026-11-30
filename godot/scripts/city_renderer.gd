@@ -16,7 +16,8 @@ var _train_paths: Array = []      # [{pts: PackedVector3Array, cum: PackedFloat3
 var _overlay_line_mats: Dictionary = {}
 var _sim_ref: CitySimulation
 
-const VEH_KINDS := ["sedan", "suv", "truck", "bus"]
+const VEH_KINDS := ["sedan", "suv", "truck", "bus", "fire", "ambulance", "police", "garbage"]
+const SVC_PAINT := {"fire": Color(0.80, 0.08, 0.06), "ambulance": Color(0.95, 0.95, 0.93), "police": Color(0.93, 0.94, 0.96), "garbage": Color(0.20, 0.55, 0.30)}
 const MAX_PEDS: int = 520
 const BOAT_COUNT: int = 7
 var _veh_mm: Dictionary = {}
@@ -1189,6 +1190,8 @@ func get_info_mode() -> String:
 func _veh_kind(v: Dictionary) -> String:
 	if v.has("bus_line"):
 		return "bus"
+	if v.has("svc"):
+		return "truck" if v["svc"] == "cargo" else str(v["svc"])
 	if v["is_truck"]:
 		return "truck"
 	var h: int = int(v["id"]) % 23
@@ -1207,11 +1210,14 @@ func sync_vehicles(sim: CitySimulation) -> void:
 	_veh_frame += 1
 	var kp := 1.0 - exp(-dt * 9.0)
 	var kd := 1.0 - exp(-dt * 7.0)
-	var counts := {"sedan": 0, "suv": 0, "truck": 0, "bus": 0}
+	var counts := {}
+	for k in VEH_KINDS:
+		counts[k] = 0
 	var nb: int = mini(sim.buses.size(), 60)
-	var n: int = mini(sim.vehicles.size(), MAX_VEHICLES - nb) + nb
+	var ns: int = mini(sim.fleet.units.size(), 160)
+	var n: int = mini(sim.vehicles.size(), MAX_VEHICLES - nb) + nb + ns
 	for i in range(n):
-		var v: Dictionary = sim.buses[i] if i < nb else sim.vehicles[i - nb]
+		var v: Dictionary = sim.buses[i] if i < nb else (sim.fleet.units[i - nb] if i < nb + ns else sim.vehicles[i - nb - ns])
 		var dir: Vector3 = v["dir"]
 		if dir.length_squared() < 1e-4:
 			dir = Vector3.FORWARD
@@ -1232,6 +1238,8 @@ func sync_vehicles(sim: CitySimulation) -> void:
 		dir = vis[1]
 		var k := _veh_kind(v)
 		var idx: int = counts[k]
+		if idx >= MAX_VEHICLES:
+			continue
 		counts[k] = idx + 1
 		var mm: MultiMesh = _veh_mm[k]
 		var flat := Vector3(dir.x, 0.0, dir.z).normalized()
@@ -1242,6 +1250,8 @@ func sync_vehicles(sim: CitySimulation) -> void:
 		var col: Color = CAR_PALETTE[int(v["color_idx"]) % CAR_PALETTE.size()]
 		if k == "bus":
 			col = v.get("bus_color", Color(0.20, 0.42, 0.85))
+		elif SVC_PAINT.has(k):
+			col = SVC_PAINT[k]
 		mm.set_instance_custom_data(idx, col)
 	for k in VEH_KINDS:
 		(_veh_mm[k] as MultiMesh).visible_instance_count = counts[k]

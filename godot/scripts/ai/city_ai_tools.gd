@@ -295,6 +295,10 @@ func get_city_status() -> Dictionary:
 		"bank": {"credit_grade": sim.credit_grade(), "debt": sim.total_debt(), "daily_repayment": int(st["upkeep_loans"]),
 			"loans": (st["loans"] as Array).map(func(l): return {"loan": l["id"], "days_left": int(l["left"]), "daily": int(l["daily"])})},
 		"districts": _district_list(),
+		"service_vehicles": {"fire_avg_response_s": int(sim.fleet.avg("fire")), "fires_without_engine": int(sim.fleet.stats["fire_unreached"]),
+			"ambulance_avg_response_s": int(sim.fleet.avg("ems")), "ambulance_failed_calls": int(sim.fleet.stats["ems_failed"]),
+			"cargo_trucks": sim.fleet.count("cargo"), "cargo_terminals": int(sim.state.get("cargo_terminals", 0)),
+			"garbage_reach_m": int(UtilityNet.GARBAGE_REACH)},
 		"utility_networks": {"power_grids_with_plants": int(st["power_grids"]), "buildings_off_grid": int(st["util_nogrid"]), "buildings_low_water_pressure": int(st["util_lowpress"]),
 			"sewage_out_of_plant_reach_m3": int(st["sewage_unserved"]), "lines": sim.util.lines.size(), "water_reach_m": int(UtilityNet.WATER_REACH), "sewer_reach_m": int(UtilityNet.SEWER_REACH)}}
 

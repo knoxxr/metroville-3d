@@ -127,6 +127,12 @@ func build_building(b: Dictionary) -> Node3D:
 			"solar": _build_solar_farm_detail(root, w, d)
 			"water": _build_water_station_detail(root, w, d)
 			"reservoir": _build_reservoir(root, w, d)
+			"cargo_terminal":
+				_build_logistics_hub(root, w, d, h, rng)
+				# gantry crane over the container yard
+				for sx in [-1.0, 1.0]:
+					spawn_box(root, Vector3(sx * w * 0.42, 0.3 + 7.0, d * 0.40), Vector3(0.8, 14.0, 0.8), 0.0, mat_red_accent)
+				spawn_box(root, Vector3(0, 0.3 + 14.2, d * 0.40), Vector3(w * 0.9, 1.0, 1.2), 0.0, mat_red_accent)
 			"hospital": _build_hospital_detail(root, w, d, h)
 			"fire": _build_fire_station_detail(root, w, d, h)
 			"police": _build_police_hq_detail(root, w, d, h)
