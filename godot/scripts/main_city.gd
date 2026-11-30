@@ -565,8 +565,9 @@ func _snap_road_point(pos: Vector3) -> Dictionary:
 	var near := sim.roads.find_nearest_node(pos, 12.0)
 	if not near.is_empty():
 		return {"pos": near["pos"], "snapped": true}
-	var on := sim.roads.nearest_on_segments(pos, RoadNetwork.half_total_width(_road_type) + 4.0)
-	if not on.is_empty():
+	var on := sim.roads.nearest_on_segments(pos, 26.0)
+	if not on.is_empty() and on["dist"] <= maxf(RoadNetwork.half_total_width(_road_type), RoadNetwork.half_total_width(sim.roads.segments[on["seg_id"]]["type"])) + 4.0 \
+			and RoadNetwork.joinable(int(sim.roads.segments[on["seg_id"]].get("elev", 0)), _elev):
 		return {"pos": on["pos"], "snapped": true}
 	return {"pos": Vector3(pos.x, TerrainField.sample_height(pos.x, pos.z) + 0.22, pos.z), "snapped": false}
 

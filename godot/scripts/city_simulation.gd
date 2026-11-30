@@ -332,7 +332,7 @@ func _highway_chain(points: Array) -> void:
 			var u := float(k) / 32.0
 			var p := a.lerp(b, u)
 			dev = maxf(dev, absf(TerrainField.sample_height(p.x, p.z) - p.y))
-		var elev := RoadNetwork.Elev.GRADE if dev > 6.0 else RoadNetwork.Elev.GROUND
+		var elev := RoadNetwork.Elev.GRADE if dev > 12.0 else RoadNetwork.Elev.GROUND
 		roads.add_segment(a, b, RoadNetwork.RoadType.SIX_LANE_HIGHWAY, null, 12.0, elev)
 
 func _build_regional_highway() -> Array:
