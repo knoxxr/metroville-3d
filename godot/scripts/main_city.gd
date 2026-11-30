@@ -431,6 +431,10 @@ func _process(delta: float) -> void:
 		return
 	var pt := Time.get_ticks_usec()
 	var p_start := pt
+	var cpos := cam.global_position
+	sim.pose_focus = cpos
+	var near_r := clampf((cpos.y - TerrainField.sample_height(cpos.x, cpos.z)) * 2.0 + 350.0, 450.0, 1400.0)
+	sim.pose_near_r2 = near_r * near_r
 	sim.step_frame(delta, _speed_mult)
 	pt = _pmark("sim", pt)
 	renderer.sync_vehicles(sim)
@@ -485,6 +489,8 @@ func _process(delta: float) -> void:
 
 	_update_hover()
 	pt = _pmark("hover", pt)
+	if _drawprobe_i >= 0:
+		_drawprobe_step()
 	if _prof:
 		_prof_acc["~max_frame"] = maxi(int(_prof_acc.get("~max_frame", 0)), Time.get_ticks_usec() - p_start)
 		_prof_acc["~max_sim"] = maxi(int(_prof_acc.get("~max_sim", 0)), int(_prof_acc.get("sim", 0)) - int(_prof_acc.get("~sim_prev", 0)))
@@ -512,6 +518,37 @@ func _process(delta: float) -> void:
 			var st: Dictionary = sim.state
 			print("STATS pop=%d jobs=%d bld=%d power=%.0f/%.0f water=%.0f/%.0f dR=%.2f dC=%.2f dI=%.2f dO=%.2f net=%d happy=%.2f cells=%d veh=%d" % [st["population"], st["total_jobs"], sim.buildings.size(), st["power_use"], st["power_prod"], st["water_use"], st["water_prod"], st["demand_r"], st["demand_c"], st["demand_i"], st["demand_o"], st["daily_net"], st["happiness"], sim.zones.cells.size(), sim.vehicles.size()])
 			get_tree().quit(0)
+
+# --drawprobe: hide one renderer layer at a time and print the frame's draw calls (profiling aid)
+var _drawprobe_i: int = -1
+var _drawprobe_f: int = 0
+const DRAWPROBE := ["", "ForestRoot", "BuildingsRoot", "RoadsRoot", "labels", "shadows_off", ""]
+func _drawprobe_set(nm: String, on: bool) -> void:
+	if nm == "labels":
+		for l in renderer.find_children("*", "Label3D", true, false):
+			(l as Node3D).visible = on
+	elif nm == "shadows_off":
+		sun_light.shadow_enabled = on
+	elif nm != "" and renderer.has_node(nm):
+		(renderer.get_node(nm) as Node3D).visible = on
+
+func _drawprobe_step() -> void:
+	_drawprobe_f += 1
+	if _drawprobe_f < 6:
+		return
+	_drawprobe_f = 0
+	var nm: String = DRAWPROBE[_drawprobe_i]
+	print("DRAWPROBE hide=%s draws=%d objs=%d prims=%dk" % [nm if nm != "" else "-",
+		RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
+		RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_OBJECTS_IN_FRAME),
+		RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME) / 1000])
+	_drawprobe_set(nm, true)
+	_drawprobe_i += 1
+	if _drawprobe_i >= DRAWPROBE.size():
+		_drawprobe_i = -1
+		get_tree().quit(0)
+		return
+	_drawprobe_set(DRAWPROBE[_drawprobe_i], false)
 
 func _pmark(key: String, t0: int) -> int:
 	if not _prof:
@@ -1342,6 +1379,15 @@ func _parse_cli_screenshot_args() -> void:
 				var tz := TerrainField.WORLD_CENTER + float(v[1])
 				cam.target = Vector3(tx, TerrainField.sample_height(tx, tz), tz)
 				cam.yaw_deg = float(v[2]); cam.pitch_deg = float(v[3]); cam.distance = float(v[4])
+		if arg == "--drawprobe":
+			_drawprobe_i = 0
+		if arg.begins_with("--hide="):   # profiling: hide renderer layers by node name ("labels" = Label3D signs)
+			for nm in arg.substr(7).split(","):
+				if nm == "labels":
+					for l in renderer.find_children("*", "Label3D", true, false):
+						(l as Node3D).visible = false
+				elif renderer.has_node(nm):
+					(renderer.get_node(nm) as Node3D).visible = false
 		if arg.begins_with("--speed="):
 			_set_speed(float(arg.substr(8)))
 		if arg.begins_with("--month="):

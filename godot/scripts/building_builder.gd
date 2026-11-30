@@ -884,6 +884,7 @@ func batch(root: Node3D, chunk_size: float = 0.0) -> void:
 		return
 	var merged_nodes: Array = []
 	var meshes_by_chunk: Dictionary = {}
+	var shadow_verts := PackedVector3Array()
 	for key in order:
 		var g: Dictionary = groups[key]
 		if g["count"] < 2 and chunk_size > 0.0:
@@ -897,6 +898,10 @@ func batch(root: Node3D, chunk_size: float = 0.0) -> void:
 		var st: SurfaceTool = g["st"]
 		st.commit(am)
 		am.surface_set_material(am.get_surface_count() - 1, g["mat"])
+		if chunk_size <= 0.0:
+			# position-only triangle soup for the renderer's merged shadow proxies
+			st.deindex()
+			shadow_verts.append_array(st.commit_to_arrays()[Mesh.ARRAY_VERTEX])
 	for key in order:
 		var g: Dictionary = groups[key]
 		if g.get("keep", false):
@@ -913,6 +918,7 @@ func batch(root: Node3D, chunk_size: float = 0.0) -> void:
 		merged_nodes.append(mi)
 	if merged_nodes.size() == 1:
 		root.set_meta("merged", merged_nodes[0])
+		root.set_meta("shadow_verts", shadow_verts)
 
 func _collect(node: Node, xf: Transform3D, groups: Dictionary, order: Array, to_free: Array, chunk_size: float) -> void:
 	for c in node.get_children():

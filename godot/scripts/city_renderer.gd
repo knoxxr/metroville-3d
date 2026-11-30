@@ -48,6 +48,16 @@ var _ring_mat_cov: ShaderMaterial
 var _ring_mat_brush: ShaderMaterial
 
 var _world_gen: int = 0
+# Building shadow proxies: buildings in a SHADOW_CHUNK cell share one merged shadow-only mesh, so the shadow
+# passes cost one draw per cell instead of one per building surface (the shadow pass was ~3/4 of all draws).
+const SHADOW_CHUNK := 192.0
+var bshadow_root: Node3D
+var shadow_proxies: bool = true
+var _shadow_chunks: Dictionary = {}    # Vector2i -> MeshInstance3D
+var _shadow_members: Dictionary = {}   # Vector2i -> {bid: true}
+var _shadow_of: Dictionary = {}        # bid -> Vector2i
+var _shadow_dirty: Dictionary = {}     # Vector2i -> msec when it became dirty
+var _shadow_mat: StandardMaterial3D
 var _bnodes: Dictionary = {}     # bid -> Node3D
 var _icons: Dictionary = {}      # bid -> Sprite3D
 var _rotors: Dictionary = {}     # bid -> Node3D
@@ -86,6 +96,9 @@ func _ready() -> void:
 	B = BuildingBuilder.new()
 	roads_root = Node3D.new(); roads_root.name = "RoadsRoot"; add_child(roads_root)
 	buildings_root = Node3D.new(); buildings_root.name = "BuildingsRoot"; add_child(buildings_root)
+	bshadow_root = Node3D.new(); bshadow_root.name = "BuildingShadows"; add_child(bshadow_root)
+	_shadow_mat = StandardMaterial3D.new()
+	_shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	forest_root = Node3D.new(); forest_root.name = "ForestRoot"; add_child(forest_root)
 	icons_root = Node3D.new(); icons_root.name = "ProblemIcons"; add_child(icons_root)
 	transit_root = Node3D.new(); transit_root.name = "TransitStops"; add_child(transit_root)
@@ -152,6 +165,7 @@ func _make_ring(mat: ShaderMaterial) -> MeshInstance3D:
 	return mi
 
 func _process(delta: float) -> void:
+	flush_shadow_proxies(false)
 	_update_street_lights(delta)
 	if transit_overlay.visible:
 		_animate_trains()
@@ -276,6 +290,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 	_clear_children(buildings_root)
 	_clear_children(icons_root)
 	_clear_children(forest_root)
+	_clear_shadow_proxies()
 	_bnodes.clear()
 	_icons.clear()
 	_rotors.clear()
@@ -295,6 +310,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 	_zones_version = -1
 	refresh_zones(sim)
 	sync_vehicles(sim)
+	flush_shadow_proxies(true)
 	if OS.has_environment("MV_PROFILE"):
 		print("PROFILE roads=%d forest=%d buildings=%d zones+veh=%d" % [t1 - t0, t2 - t1, t3 - t2, Time.get_ticks_msec() - t3])
 
@@ -307,6 +323,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_clear_children(buildings_root)
 	_clear_children(icons_root)
 	_clear_children(forest_root)
+	_clear_shadow_proxies()
 	_bnodes.clear()
 	_icons.clear()
 	_rotors.clear()
@@ -339,7 +356,71 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_zones_version = -1
 	refresh_zones(sim)
 	sync_vehicles(sim)
+	flush_shadow_proxies(true)
 	progress.call(1.0, "")
+
+func _clear_shadow_proxies() -> void:
+	_clear_children(bshadow_root)
+	_shadow_chunks.clear()
+	_shadow_members.clear()
+	_shadow_of.clear()
+	_shadow_dirty.clear()
+
+# Rebuild dirty shadow cells. Changes are coalesced for a moment (new buildings cast their own shadow until
+# their cell is merged), and only a couple of cells are rebuilt per frame unless forced.
+func flush_shadow_proxies(force: bool) -> void:
+	if _shadow_dirty.is_empty():
+		return
+	var now := Time.get_ticks_msec()
+	var done := 0
+	for k in _shadow_dirty.keys():
+		if not force and (now - int(_shadow_dirty[k]) < 400 or done >= 2):
+			continue
+		_shadow_dirty.erase(k)
+		_rebuild_shadow_chunk(k)
+		done += 1
+
+func _rebuild_shadow_chunk(k: Vector2i) -> void:
+	if _shadow_chunks.has(k):
+		var old: Node = _shadow_chunks[k]
+		if is_instance_valid(old):
+			old.queue_free()
+		_shadow_chunks.erase(k)
+	var members: Dictionary = _shadow_members.get(k, {})
+	if members.is_empty():
+		_shadow_members.erase(k)
+		return
+	var org := Vector3((float(k.x) + 0.5) * SHADOW_CHUNK, 0.0, (float(k.y) + 0.5) * SHADOW_CHUNK)
+	var to_local := Transform3D(Basis(), -org)
+	# Position-only triangle soup: transforming and concatenating packed arrays stays in native code
+	var verts := PackedVector3Array()
+	for bid in members.keys():
+		var node: Node3D = _bnodes.get(bid)
+		if node == null or not is_instance_valid(node) or not node.has_meta("merged"):
+			continue
+		var mi: MeshInstance3D = node.get_meta("merged")
+		if not is_instance_valid(mi) or mi.mesh == null:
+			continue
+		if not node.has_meta("shadow_verts"):
+			continue
+		var sv: PackedVector3Array = node.get_meta("shadow_verts")
+		verts.append_array((to_local * node.transform) * sv)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if verts.is_empty():
+		return
+	var am := ArrayMesh.new()
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var proxy := MeshInstance3D.new()
+	proxy.mesh = am
+	proxy.material_override = _shadow_mat
+	proxy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	proxy.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	proxy.position = org
+	bshadow_root.add_child(proxy)
+	_shadow_chunks[k] = proxy
 
 func rebuild_roads(sim: CitySimulation) -> void:
 	_road_flags_key = ""
@@ -367,6 +448,14 @@ func add_building(b: Dictionary) -> void:
 	if rotor != null:
 		_rotors[b["id"]] = rotor
 	_clear_trees_circle(b["pos"], Vector2(b["w"], b["d"]).length() * 0.5 + 2.0)
+	if shadow_proxies and node.has_meta("merged") and node.has_meta("shadow_verts"):
+		var k := Vector2i(int(floor(float(b["pos"].x) / SHADOW_CHUNK)), int(floor(float(b["pos"].z) / SHADOW_CHUNK)))
+		_shadow_of[b["id"]] = k
+		if not _shadow_members.has(k):
+			_shadow_members[k] = {}
+		_shadow_members[k][b["id"]] = true
+		if not _shadow_dirty.has(k):
+			_shadow_dirty[k] = Time.get_ticks_msec()
 	_update_icon(b)
 	if _info_mode != "none":
 		_apply_building_overlay(b)
@@ -382,6 +471,12 @@ func remove_building(bid: int) -> void:
 		n.queue_free()
 		_bnodes.erase(bid)
 	_rotors.erase(bid)
+	if _shadow_of.has(bid):
+		var k: Vector2i = _shadow_of[bid]
+		_shadow_of.erase(bid)
+		(_shadow_members[k] as Dictionary).erase(bid)
+		if not _shadow_dirty.has(k):
+			_shadow_dirty[k] = Time.get_ticks_msec()
 	if _icons.has(bid):
 		(_icons[bid] as Node).queue_free()
 		_icons.erase(bid)
@@ -940,7 +1035,8 @@ func respawn_pedestrians(net: RoadNetwork) -> void:
 			if pick <= 0.0:
 				seg = sg
 				break
-		_peds.append({"seg": seg["id"], "t": rng.randf_range(0.08, 0.92), "side": 1.0 if rng.randf() < 0.5 else -1.0,
+		var t0 := rng.randf_range(0.08, 0.92)
+		_peds.append({"seg": seg["id"], "t": t0, "pos": net.sample_pos(seg, t0), "side": 1.0 if rng.randf() < 0.5 else -1.0,
 			"dir": 1.0 if rng.randf() < 0.5 else -1.0, "speed": rng.randf_range(1.0, 1.7), "lat": rng.randf_range(0.25, 0.85),
 			"col": shirts[rng.randi_range(0, shirts.size() - 1)], "ph": rng.randf() * TAU})
 
@@ -955,7 +1051,15 @@ func update_ambient(dt: float, net: RoadNetwork) -> void:
 		_ped_mm.visible_instance_count = 0
 	else:
 		var count := 0
+		# Only pedestrians near the camera are animated and drawn (they are invisible from further away);
+		# the rest keep their place until the camera comes close again
+		var cp: Vector3 = cam.global_position if cam != null else Vector3.ZERO
+		var cull_r := clampf(cam_h * 1.3 + 160.0, 240.0, 760.0)
+		var cull_r2 := cull_r * cull_r
 		for p in _peds:
+			var lp: Vector3 = p["pos"]
+			if Vector2(lp.x - cp.x, lp.z - cp.z).length_squared() > cull_r2:
+				continue
 			if not net.segments.has(p["seg"]):
 				continue
 			var seg: Dictionary = net.segments[p["seg"]]
@@ -970,6 +1074,7 @@ func update_ambient(dt: float, net: RoadNetwork) -> void:
 			var r := Vector3(-tan_v.z, 0.0, tan_v.x).normalized()
 			var off: float = spec["asphalt_w"] * 0.5 + spec["sidewalk_w"] * float(p["lat"])
 			var pos: Vector3 = c + r * float(p["side"]) * off
+			p["pos"] = c
 			if not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
 				pos.y = maxf(c.y, TerrainField.sample_height(c.x, c.z) + 0.16)
 			pos.y += 0.32 + absf(sin(_anim_t * 7.0 + float(p["ph"]))) * 0.05
@@ -1272,6 +1377,8 @@ func _build_all_roads(net: RoadNetwork) -> void:
 		var asph_mesh := _extrude_ribbon(net, seg, slices, -spec["asphalt_w"] * 0.5, spec["asphalt_w"] * 0.5, 0.16, 0.55, t_start, t_end)
 		var road_node := B.add_mesh_node(roads_root, "Road_%d" % seg["id"], asph_mesh, seg_mat)
 		road_node.set_meta("keep", true)
+		if elev <= 0 and not seg["is_bridge"]:
+			road_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF   # lies on the ground: no visible shadow
 		_road_mesh_entries.append({"seg_id": seg["id"], "mat": seg_mat, "node": road_node})
 
 		if spec["sidewalks"]:
