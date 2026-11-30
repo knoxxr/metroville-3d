@@ -201,6 +201,7 @@ var _next_v_id: int = 1
 var _day_acc: float = 0.0
 var _tick_acc: float = 0.0
 var _maps_dirty: bool = true
+var _maps_tick: int = -100   # tick count at the last map recompute
 var _chatter_t: float = 12.0
 var _shortage_t: float = 0.0
 var _b_index: Dictionary = {}   # id -> building dict
@@ -2434,14 +2435,22 @@ func step_frame(delta: float, speed_mult: float) -> void:
 		_on_new_day()
 	_update_vehicles(dt)
 	_tick_acc += dt
+	var ticked := false
 	while _tick_acc >= TICK:
 		_tick_acc -= TICK
 		run_tick(TICK)
+		ticked = true
+	# Spread the work: the influence maps are refreshed on a frame halfway between two ticks
+	# (at most every 3rd tick), so they never land on the same frame as the tick itself
+	if not ticked and _maps_dirty and _tick_acc >= TICK * 0.5 and _tick_count - _maps_tick >= 3:
+		_recompute_maps()
+		_maps_tick = _tick_count
 
 func run_tick(tick_dt: float = 0.0) -> void:
 	_tick_count += 1
-	if _maps_dirty and (tick_dt == 0.0 or _tick_count % 3 == 0):
+	if _maps_dirty and (tick_dt == 0.0 or _tick_count - _maps_tick >= 3):
 		_recompute_maps()
+		_maps_tick = _tick_count
 
 	var p_prod := 0.0
 	var p_use := 0.0

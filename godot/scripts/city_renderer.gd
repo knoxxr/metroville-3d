@@ -165,7 +165,10 @@ func _make_ring(mat: ShaderMaterial) -> MeshInstance3D:
 	return mi
 
 func _process(delta: float) -> void:
+	var ft := Time.get_ticks_usec()
+	flush_build_queue(false)
 	flush_shadow_proxies(false)
+	flush_usec = Time.get_ticks_usec() - ft
 	_update_street_lights(delta)
 	if transit_overlay.visible:
 		_animate_trains()
@@ -291,6 +294,8 @@ func rebuild_world(sim: CitySimulation) -> void:
 	_clear_children(icons_root)
 	_clear_children(forest_root)
 	_clear_shadow_proxies()
+	_build_queue.clear()
+	_bsig.clear()
 	_bnodes.clear()
 	_icons.clear()
 	_rotors.clear()
@@ -324,6 +329,8 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_clear_children(icons_root)
 	_clear_children(forest_root)
 	_clear_shadow_proxies()
+	_build_queue.clear()
+	_bsig.clear()
 	_bnodes.clear()
 	_icons.clear()
 	_rotors.clear()
@@ -357,6 +364,8 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	refresh_zones(sim)
 	sync_vehicles(sim)
 	flush_shadow_proxies(true)
+	if OS.has_environment("MV_PROFILE"):
+		print("ADDPROF ", prof_add)
 	progress.call(1.0, "")
 
 func _clear_shadow_proxies() -> void:
@@ -439,15 +448,79 @@ func rebuild_roads(sim: CitySimulation) -> void:
 	if _info_mode == "traffic":
 		set_traffic_overlay(true, sim)
 
+var prof_add: Dictionary = {}
+func _pa(k: String, t0: int) -> int:
+	var now := Time.get_ticks_usec()
+	prof_add[k] = int(prof_add.get(k, 0)) + now - t0
+	return now
+
+# Live changes (growth, level-ups, new services) are queued and rebuilt within a per-frame time budget,
+# so a burst of updates in one simulation tick no longer stalls that frame.
+var _build_queue: Dictionary = {}   # bid -> building dict (insertion ordered)
+var build_budget_usec: int = 4000
+
+var _bsig: Dictionary = {}   # bid -> visual signature of the mesh currently shown
+
+# Everything the building mesh depends on. Updates that only change problems, occupancy or prices keep the mesh.
+static func _vis_sig(b: Dictionary) -> String:
+	var fill_b := 0
+	if b["type"] == "landfill":
+		fill_b = int(10.0 * float(b.get("fill_amt", 0.0)) / float(CitySimulation.BUILDING_SPECS["landfill"]["gar_store"]))
+	return "%s|%s|%d|%d|%.2f|%.2f|%.2f|%.3f|%s|%s|%s|%d" % [b["type"], b["status"], int(b["level"]), int(b["style"]), float(b["w"]), float(b["d"]),
+		float(b["h"]), float(b["yaw"]), str(b["pos"]), str(b.get("hagwon", false)), str(b.get("name", "")), fill_b]
+
+func queue_building(b: Dictionary) -> void:
+	var bid: int = b["id"]
+	if _bnodes.has(bid) and not _build_queue.has(bid) and _bsig.get(bid, "") == _vis_sig(b):
+		_update_icon(b)
+		if _info_mode != "none":
+			_apply_building_overlay(b)
+		return
+	if OS.has_environment("MV_PROFILE") and _bsig.has(bid):
+		var a: PackedStringArray = String(_bsig[bid]).split("|")
+		var c: PackedStringArray = _vis_sig(b).split("|")
+		for i in range(mini(a.size(), c.size())):
+			if a[i] != c[i]:
+				var why: String = ["type", "status", "level", "style", "w", "d", "h", "yaw", "pos", "hagwon", "name", "fill"][i]
+				if why == "status": why += ":" + a[i] + ">" + c[i]
+				prof_add["why_" + why] = int(prof_add.get("why_" + why, 0)) + 1
+	_build_queue[bid] = b
+
+var flush_usec: int = 0   # time spent on queued rebuilds + shadow cells this frame (profiling)
+
+func flush_build_queue(force: bool) -> void:
+	if _build_queue.is_empty():
+		return
+	var t0 := Time.get_ticks_usec()
+	for bid in _build_queue.keys():
+		var b: Dictionary = _build_queue[bid]
+		_build_queue.erase(bid)
+		add_building(b)
+		if not force and Time.get_ticks_usec() - t0 > build_budget_usec:
+			break
+
+func pending_builds() -> int:
+	return _build_queue.size()
+
+func pending_shadow_cells() -> int:
+	return _shadow_dirty.size()
+
 func add_building(b: Dictionary) -> void:
+	var t := Time.get_ticks_usec()
 	remove_building(b["id"])
+	t = _pa("remove", t)
 	var node := B.build_building(b)
+	_bsig[b["id"]] = _vis_sig(b)
+	t = _pa("build", t)
 	buildings_root.add_child(node)
+	t = _pa("add_child", t)
 	_bnodes[b["id"]] = node
 	var rotor = node.get_meta("rotor") if node.has_meta("rotor") else null
 	if rotor != null:
 		_rotors[b["id"]] = rotor
 	_clear_trees_circle(b["pos"], Vector2(b["w"], b["d"]).length() * 0.5 + 2.0)
+	t = _pa("trees", t)
+	prof_add["n"] = int(prof_add.get("n", 0)) + 1
 	if shadow_proxies and node.has_meta("merged") and node.has_meta("shadow_verts"):
 		var k := Vector2i(int(floor(float(b["pos"].x) / SHADOW_CHUNK)), int(floor(float(b["pos"].z) / SHADOW_CHUNK)))
 		_shadow_of[b["id"]] = k
@@ -464,6 +537,8 @@ func update_building(b: Dictionary) -> void:
 	add_building(b)
 
 func remove_building(bid: int) -> void:
+	_build_queue.erase(bid)
+	_bsig.erase(bid)
 	if _bnodes.has(bid):
 		var n: Node3D = _bnodes[bid]
 		if _hover_target != null and is_instance_valid(_hover_target) and n.is_ancestor_of(_hover_target):

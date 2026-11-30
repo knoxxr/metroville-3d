@@ -119,7 +119,7 @@ func _ready() -> void:
 	sim.world_changed.connect(_on_world_changed)
 	sim.roads_changed.connect(func(): if not _busy: renderer.rebuild_roads(sim); _probe_dirty = true)
 	sim.building_added.connect(func(_b): _probe_dirty = true)
-	hud.quality_changed.connect(func(q): _apply_quality(q, true))
+	hud.quality_changed.connect(func(q): _auto_q = false; _apply_quality(q, true))
 	hud.save_requested.connect(_save_slot)
 	hud.load_requested.connect(_load_slot)
 	hud.map_mode_toggled.connect(func(): _set_map_mode(not _map_mode))
@@ -130,8 +130,8 @@ func _ready() -> void:
 	sim.scenario_finished.connect(func(won, text): hud.show_scenario_result(won, text))
 	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
 	sim.zones_changed.connect(func(): renderer.refresh_zones(sim))
-	sim.building_added.connect(func(b): if not _busy: renderer.add_building(b))
-	sim.building_updated.connect(func(b): if not _busy: renderer.update_building(b))
+	sim.building_added.connect(func(b): if not _busy: renderer.queue_building(b))
+	sim.building_updated.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_removed.connect(func(bid): if not _busy: renderer.remove_building(bid))
 
 	_quality = _load_quality()
@@ -429,6 +429,8 @@ func _cancel_draw() -> void:
 func _process(delta: float) -> void:
 	if _busy:
 		return
+	if _auto_q:
+		_auto_quality_tick(delta)
 	var pt := Time.get_ticks_usec()
 	var p_start := pt
 	var cpos := cam.global_position
@@ -492,7 +494,8 @@ func _process(delta: float) -> void:
 	if _drawprobe_i >= 0:
 		_drawprobe_step()
 	if _prof:
-		_prof_acc["~max_frame"] = maxi(int(_prof_acc.get("~max_frame", 0)), Time.get_ticks_usec() - p_start)
+		_prof_acc["builds"] = int(_prof_acc.get("builds", 0)) + renderer.flush_usec
+		_prof_acc["~max_frame"] = maxi(int(_prof_acc.get("~max_frame", 0)), Time.get_ticks_usec() - p_start + renderer.flush_usec)
 		_prof_acc["~max_sim"] = maxi(int(_prof_acc.get("~max_sim", 0)), int(_prof_acc.get("sim", 0)) - int(_prof_acc.get("~sim_prev", 0)))
 		_prof_acc["~sim_prev"] = int(_prof_acc.get("sim", 0))
 		_prof_report(delta)
@@ -511,6 +514,11 @@ func _process(delta: float) -> void:
 
 	if _shot_frames_left > 0:
 		_shot_frames_left -= 1
+		if _shot_frames_left == 1 and (renderer.pending_builds() > 0 or renderer.pending_shadow_cells() > 0):
+			# scripted screenshots: finish queued building meshes first
+			renderer.flush_build_queue(true)
+			renderer.flush_shadow_proxies(true)
+			_shot_frames_left = 4
 		if _shot_frames_left == 0:
 			var img := get_viewport().get_texture().get_image()
 			var err := img.save_png(_shot_path)
@@ -577,6 +585,12 @@ func _prof_report(delta: float) -> void:
 		RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME) / 1000,
 		int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)), Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
 		int(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576), sim.vehicles.size(), sim.buildings.size(), int(sim.state["population"])])
+	var whys := {}
+	for k in renderer.prof_add.keys():
+		if String(k).begins_with("why_"):
+			whys[k] = renderer.prof_add[k]
+			renderer.prof_add.erase(k)
+	print("REBUILD_WHY ", whys)
 	_prof_acc.clear()
 	_prof_frames = 0
 	_prof_t = 0.0
@@ -1317,10 +1331,58 @@ func _setup_reflection_probe() -> void:
 
 func _load_quality() -> int:
 	var cfg := ConfigFile.new()
-	var default_q := 1 if OS.has_feature("mobile") else 2
-	if cfg.load(SETTINGS_PATH) != OK:
-		return default_q
-	return clampi(int(cfg.get_value("graphics", "quality", default_q)), 0, 3)
+	if cfg.load(SETTINGS_PATH) == OK and cfg.has_section_key("graphics", "quality"):
+		return clampi(int(cfg.get_value("graphics", "quality", 2)), 0, 3)
+	# First launch. Scripted runs (screenshots, tests) keep the fixed default so their output is comparable.
+	if not OS.get_cmdline_user_args().is_empty():
+		return 1 if OS.has_feature("mobile") else 2
+	_auto_q = true
+	return _detect_quality()
+
+# Starting point from the GPU kind; _auto_quality_tick then measures real frame rate and steps down if needed
+func _detect_quality() -> int:
+	if OS.has_feature("mobile") or RenderingServer.get_rendering_device() == null:
+		return 1
+	match RenderingServer.get_video_adapter_type():
+		RenderingDevice.DEVICE_TYPE_DISCRETE_GPU:
+			return 2
+		RenderingDevice.DEVICE_TYPE_CPU:
+			return 0
+	return 1
+
+# First-launch auto tuning: after a short warm-up, average the frame rate for a few seconds; below ~28 fps the
+# quality drops one level and is measured again. The result is saved; changing quality by hand ends it.
+var _auto_q: bool = false
+var _auto_t: float = 0.0
+var _auto_acc: float = 0.0
+var _auto_frames: int = 0
+const AUTO_Q_MIN_FPS := 28.0
+
+func _auto_quality_tick(delta: float) -> void:
+	_auto_t += delta
+	if _auto_t < 4.0:
+		return
+	_auto_acc += delta
+	_auto_frames += 1
+	if _auto_acc < 6.0:
+		return
+	var fps := float(_auto_frames) / _auto_acc
+	print("AUTO_QUALITY q=%d fps=%.1f" % [_quality, fps])
+	_auto_t = 0.0
+	_auto_acc = 0.0
+	_auto_frames = 0
+	if fps < AUTO_Q_MIN_FPS and _quality > 0:
+		_apply_quality(_quality - 1, false)
+		hud.toast("프레임이 낮아(%.0f fps) 그래픽 품질을 '%s'(으)로 자동 조정했습니다. 설정에서 바꿀 수 있습니다." % [fps, QUALITY_NAMES[_quality]])
+		return
+	_auto_q = false
+	_save_quality(_quality)
+
+func _save_quality(q: int) -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS_PATH)
+	cfg.set_value("graphics", "quality", q)
+	cfg.save(SETTINGS_PATH)
 
 func _apply_quality(q: int, save: bool) -> void:
 	_quality = q
@@ -1343,6 +1405,13 @@ func _apply_quality(q: int, save: bool) -> void:
 	vp.use_taa = q >= 2
 	vp.msaa_3d = Viewport.MSAA_2X if q >= 1 else Viewport.MSAA_DISABLED
 	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED if q >= 2 else Viewport.SCREEN_SPACE_AA_FXAA
+	# Lower presets render the 3D scene at reduced resolution (FSR upscaling on Forward+; the UI stays sharp)
+	if RenderingServer.get_rendering_device() != null:
+		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if q <= 1 else Viewport.SCALING_3D_MODE_BILINEAR
+		vp.scaling_3d_scale = [0.7, 0.85, 1.0, 1.0][q]
+	else:
+		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+		vp.scaling_3d_scale = 0.75 if q == 0 else 1.0
 	RenderingServer.directional_shadow_atlas_set_size([2048, 4096, 4096, 8192][q], true)
 	RenderingServer.directional_soft_shadow_filter_set_quality([RenderingServer.SHADOW_QUALITY_SOFT_LOW, RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM, RenderingServer.SHADOW_QUALITY_SOFT_HIGH, RenderingServer.SHADOW_QUALITY_SOFT_ULTRA][q])
 	RenderingServer.positional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_SOFT_MEDIUM)
@@ -1354,10 +1423,7 @@ func _apply_quality(q: int, save: bool) -> void:
 	renderer.B.particles_enabled = q >= 1
 	hud.set_quality_label(QUALITY_NAMES[q], q)
 	if save:
-		var cfg := ConfigFile.new()
-		cfg.load(SETTINGS_PATH)
-		cfg.set_value("graphics", "quality", q)
-		cfg.save(SETTINGS_PATH)
+		_save_quality(q)
 		hud.toast("그래픽 품질: %s" % QUALITY_NAMES[q])
 
 # ---------------------------------------------------------------------------
