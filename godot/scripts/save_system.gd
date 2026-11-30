@@ -99,6 +99,9 @@ static func migrate(d: Dictionary) -> Dictionary:
 	if fmt == 3:
 		# v1.4: policies and scenario progress live in the state dictionary (defaults: none / free play)
 		fmt = 4
+	if fmt == 4:
+		# v1.8: bank loans (state), districts ("districts" block) and utility networks; all default to empty
+		fmt = 5
 	d["save_format"] = fmt
 	return d
 

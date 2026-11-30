@@ -322,6 +322,8 @@ func rebuild_world(sim: CitySimulation) -> void:
 	refresh_zones(sim)
 	sync_vehicles(sim)
 	flush_shadow_proxies(true)
+	_district_ver = -1
+	refresh_districts(sim)
 	if OS.has_environment("MV_PROFILE"):
 		print("PROFILE roads=%d forest=%d buildings=%d zones+veh=%d" % [t1 - t0, t2 - t1, t3 - t2, Time.get_ticks_msec() - t3])
 
@@ -370,6 +372,8 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	refresh_zones(sim)
 	sync_vehicles(sim)
 	flush_shadow_proxies(true)
+	_district_ver = -1
+	refresh_districts(sim)
 	if OS.has_environment("MV_PROFILE"):
 		print("ADDPROF ", prof_add)
 	progress.call(1.0, "")
@@ -551,13 +555,81 @@ var build_budget_usec: int = 4000
 
 var _bsig: Dictionary = {}   # bid -> visual signature of the mesh currently shown
 
+# ---------------------------------------------------------------------------
+# Districts: names floating over the map, and a tinted overlay while the district tool is active
+# ---------------------------------------------------------------------------
+var _district_root: Node3D
+var _district_overlay: MeshInstance3D
+var _district_overlay_on: bool = false
+var _district_ver: int = -1
+
+func set_district_overlay(on: bool, sim: CitySimulation) -> void:
+	_district_overlay_on = on
+	_district_ver = -1
+	refresh_districts(sim)
+
+func refresh_districts(sim: CitySimulation) -> void:
+	if _district_root == null:
+		_district_root = Node3D.new()
+		_district_root.name = "Districts"
+		add_child(_district_root)
+	var ds := sim.districts
+	if ds.version == _district_ver and (_district_overlay != null) == _district_overlay_on:
+		return
+	_district_ver = ds.version
+	_clear_children(_district_root)
+	_district_overlay = null
+	for d in ds.list:
+		var c := ds.centroid(int(d["id"]))
+		var lb := Label3D.new()
+		lb.text = str(d["name"])
+		lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lb.fixed_size = true
+		lb.pixel_size = 0.0011
+		lb.font_size = 30
+		lb.outline_size = 9
+		lb.modulate = Districts.COLORS[int(d["color_idx"])].lightened(0.35)
+		lb.outline_modulate = Color(0, 0, 0, 0.75)
+		lb.no_depth_test = true
+		lb.position = Vector3(c.x, TerrainField.sample_height(c.x, c.z) + 40.0, c.z)
+		_district_root.add_child(lb)
+	if not _district_overlay_on or ds.cells.is_empty():
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var h := Districts.CELL * 0.5
+	for k in ds.cells.keys():
+		var d := ds.get_d(int(ds.cells[k]))
+		var col: Color = Districts.COLORS[int(d.get("color_idx", 0))]
+		col.a = 0.32
+		var cx := (float(k.x) + 0.5) * Districts.CELL
+		var cz := (float(k.y) + 0.5) * Districts.CELL
+		var corners: Array = []
+		for o in [Vector2(-h, -h), Vector2(h, -h), Vector2(h, h), Vector2(-h, h)]:
+			var px: float = cx + o.x
+			var pz: float = cz + o.y
+			corners.append(Vector3(px, maxf(TerrainField.sample_height(px, pz), TerrainField.WATER_LEVEL) + 1.2, pz))
+		for idx in [0, 1, 2, 0, 2, 3]:
+			st.set_color(col)
+			st.add_vertex(corners[idx])
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.vertex_color_use_as_albedo = true
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_district_overlay = MeshInstance3D.new()
+	_district_overlay.mesh = st.commit()
+	_district_overlay.material_override = m
+	_district_overlay.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_district_root.add_child(_district_overlay)
+
 # Everything the building mesh depends on. Updates that only change problems, occupancy or prices keep the mesh.
 static func _vis_sig(b: Dictionary) -> String:
 	var fill_b := 0
 	if b["type"] == "landfill":
 		fill_b = int(10.0 * float(b.get("fill_amt", 0.0)) / float(CitySimulation.BUILDING_SPECS["landfill"]["gar_store"]))
 	return "%s|%s|%d|%d|%.2f|%.2f|%.2f|%.3f|%s|%s|%s|%d" % [b["type"], b["status"], int(b["level"]), int(b["style"]), float(b["w"]), float(b["d"]),
-		float(b["h"]), float(b["yaw"]), str(b["pos"]), str(b.get("hagwon", false)), str(b.get("name", "")), fill_b]
+		float(b["h"]), float(b["yaw"]), str(b["pos"]), str(b.get("hagwon", false)) + str(b.get("dspec", "")), str(b.get("name", "")), fill_b]
 
 func queue_building(b: Dictionary) -> void:
 	var bid: int = b["id"]

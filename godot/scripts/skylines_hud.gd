@@ -190,6 +190,8 @@ func reset_tools() -> void:
 
 func refresh_telemetry(sim: CitySimulation) -> void:
 	var s: Dictionary = sim.state
+	if _dist_panel != null and _dist_panel.visible:
+		_sync_district()
 	var hh: int = int(floor(s["time_hours"])) % 24
 	var mm: int = int(floor((s["time_hours"] - floor(s["time_hours"])) * 60.0))
 	_lbl_city.text = s["city_name"]
@@ -337,6 +339,7 @@ func _build_ui() -> void:
 	_build_milestone_panel()
 	_build_stats_panel()
 	_build_policy_panel()
+	_build_district_panel()
 	_build_scenario_panels()
 	_build_tutorial_panel()
 	_build_menu_panel()
@@ -740,6 +743,12 @@ func _select_category(cat: String) -> void:
 			nt.set_meta("zone", ZoneGrid.Zone.RES_HIGH)
 			nt.pressed.connect(func(): _pick_item("newtown"); tool_selected.emit("newtown", ""))
 			_tray_items.add_child(nt)
+			var dc := _item_card("district_paint", "map", "지구(동) 지정", "무료", "땅을 칠해 '○○동' 지구를 만듭니다. 빈 곳에서 시작하면 새 지구, 기존 지구 안에서 시작하면 넓히기\n지구마다 정책·산업 특화를 따로 정할 수 있습니다 (인구 350명부터)", Color(0.85, 0.65, 1.0))
+			dc.pressed.connect(func(): _pick_item("district_paint"); tool_selected.emit("district", "paint"))
+			_tray_items.add_child(dc)
+			var de := _item_card("district_erase", "bulldoze", "지구 해제", "", "칠한 곳을 지구에서 뺍니다", Color(0.9, 0.45, 0.45))
+			de.pressed.connect(func(): _pick_item("district_erase"); tool_selected.emit("district", "erase"))
+			_tray_items.add_child(de)
 			_pick_item("redevelop")
 			tool_selected.emit("redevelop", "")
 		"health":
@@ -1348,6 +1357,99 @@ func is_policy_or_stats_open() -> bool:
 # ---------------------------------------------------------------------------
 # Policies (정책)
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# District (동) panel: name, statistics, district policies and industry specialisation
+# ---------------------------------------------------------------------------
+var _dist_panel: PanelContainer
+var _dist_id: int = 0
+var _dist_name: LineEdit
+var _dist_stats: Label
+var _dist_checks: Dictionary = {}
+var _dist_spec: OptionButton
+var _dist_syncing: bool = false
+
+func _build_district_panel() -> void:
+	_dist_panel = _panel()
+	_dist_panel.anchor_left = 0.0; _dist_panel.anchor_top = 0.0
+	_dist_panel.offset_left = 14; _dist_panel.offset_top = 70; _dist_panel.offset_right = 404; _dist_panel.offset_bottom = 560
+	_dist_panel.visible = false
+	_root.add_child(_reg(_dist_panel))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 5)
+	_dist_panel.add_child(vb)
+	var head := HBoxContainer.new()
+	vb.add_child(head)
+	head.add_child(_label("지구", 15, Color(0.85, 0.75, 1.0)))
+	_dist_name = LineEdit.new()
+	_dist_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dist_name.max_length = 12
+	_dist_name.tooltip_text = "이름을 바꾸고 Enter"
+	_dist_name.text_submitted.connect(func(t):
+		if _sim != null and _dist_id > 0:
+			_sim.rename_district(_dist_id, t)
+		_dist_name.release_focus())
+	head.add_child(_dist_name)
+	var x := _icon_btn("bulldoze", Vector2(28, 28), "닫기", Color(0.5, 0.16, 0.18))
+	x.pressed.connect(func(): _dist_panel.visible = false)
+	head.add_child(x)
+	_dist_stats = _label("", 12, TEXT_DIM)
+	_dist_stats.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vb.add_child(_dist_stats)
+	vb.add_child(_label("지구 정책 (이 지구에만 적용 · 비용은 지구 인구에 비례)", 13, Color(0.70, 0.88, 1.0)))
+	for k in Districts.POLICIES.keys():
+		var p: Dictionary = Districts.POLICIES[k]
+		var cb := CheckBox.new()
+		cb.text = "%s — %s" % [p["name"], p["desc"]]
+		cb.add_theme_font_size_override("font_size", 12)
+		cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		cb.custom_minimum_size = Vector2(360, 0)
+		cb.focus_mode = Control.FOCUS_NONE
+		var pk: String = k
+		cb.toggled.connect(func(on):
+			if not _dist_syncing and _sim != null and _dist_id > 0:
+				_sim.set_district_policy(_dist_id, pk, on))
+		vb.add_child(cb)
+		_dist_checks[k] = cb
+	vb.add_child(_label("산업 특화 (지구 안 준공업 지역)", 13, Color(0.70, 0.88, 1.0)))
+	_dist_spec = OptionButton.new()
+	_dist_spec.focus_mode = Control.FOCUS_NONE
+	_dist_spec.add_theme_font_size_override("font_size", 12)
+	for sk in Districts.SPECS.keys():
+		_dist_spec.add_item("%s%s" % [Districts.SPECS[sk]["name"], (" — " + Districts.SPECS[sk]["desc"]) if sk != "" else ""])
+		_dist_spec.set_item_metadata(_dist_spec.item_count - 1, sk)
+	_dist_spec.item_selected.connect(func(i):
+		if not _dist_syncing and _sim != null and _dist_id > 0:
+			if not _sim.set_district_spec(_dist_id, str(_dist_spec.get_item_metadata(i))):
+				_sync_district())
+	vb.add_child(_dist_spec)
+
+func show_district(id: int) -> void:
+	_dist_id = id
+	_dist_panel.visible = id > 0
+	_sync_district()
+
+func _sync_district() -> void:
+	if _sim == null or _dist_id <= 0 or not _dist_panel.visible:
+		return
+	var d := _sim.districts.get_d(_dist_id)
+	if d.is_empty():
+		_dist_panel.visible = false
+		return
+	_dist_syncing = true
+	if not _dist_name.has_focus():
+		_dist_name.text = d["name"]
+	for k in _dist_checks.keys():
+		(_dist_checks[k] as CheckBox).button_pressed = (d["policies"] as Dictionary).has(k)
+	for i in range(_dist_spec.item_count):
+		if str(_dist_spec.get_item_metadata(i)) == str(d["spec"]):
+			_dist_spec.select(i)
+	_dist_syncing = false
+	var st: Dictionary = _sim.district_stats.get(_dist_id, {})
+	var nb: int = int(st.get("buildings", 0))
+	_dist_stats.text = "면적 %.2f㎢ · 건물 %d동 · 인구 %s명 · 일자리 %s개\n평균 행복도 %d%% · 평균 지가 %d" % [
+		float(_sim.districts.cell_count(_dist_id)) * Districts.CELL * Districts.CELL / 1000000.0, nb, _fmt_num(int(st.get("pop", 0))), _fmt_num(int(st.get("jobs", 0))),
+		int(100.0 * float(st.get("happy_sum", 0.0)) / float(maxi(nb, 1))), int(float(st.get("lv_sum", 0.0)) / float(maxi(nb, 1)))]
+
 func _build_policy_panel() -> void:
 	_policy_panel = _panel()
 	_policy_panel.set_anchors_preset(Control.PRESET_CENTER)

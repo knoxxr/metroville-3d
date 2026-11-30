@@ -28,6 +28,8 @@ var _pending_tile_t: float = 0.0
 var _autosave_t: float = 0.0
 const AUTOSAVE_SECONDS: float = 300.0
 const REDEVELOP_R: float = 70.0
+const DISTRICT_R: float = 56.0
+var _district_paint_id: int = 0
 const QUALITY_NAMES := ["낮음", "중간", "높음", "최고"]
 const SETTINGS_PATH := "user://settings.cfg"
 
@@ -152,6 +154,7 @@ func _ready() -> void:
 	sim.scenario_finished.connect(func(won, text): hud.show_scenario_result(won, text))
 	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
 	sim.zones_changed.connect(func(): _zones_dirty = true)   # refreshed once per frame in _process
+	sim.districts_changed.connect(func(): renderer.refresh_districts(sim))
 	sim.building_added.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_updated.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_removed.connect(func(bid): if not _busy: renderer.remove_building(bid))
@@ -340,6 +343,7 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 	# Zoning grid visible whenever placing roads/zones (like classic city builders)
 	var show_grid := _tool == "zone" or _tool == "road" or renderer.get_info_mode() == "zoning"
 	renderer.set_zones_visible(show_grid, sim)
+	renderer.set_district_overlay(_tool == "district", sim)
 
 func _is_line_tool() -> bool:
 	return _tool == "metro" or _tool == "bus"
@@ -696,6 +700,19 @@ func _update_hover() -> void:
 				hud.hide_tooltip()
 			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
 				_paint_at(_hover_world)
+		"district":
+			var did := sim.districts.at(_hover_world)
+			var col: Color = Color(0.95, 0.45, 0.45, 0.9) if _sub == "erase" else (Districts.COLORS[int(sim.districts.get_d(did).get("color_idx", 0))] if did > 0 else Color(0.85, 0.75, 1.0))
+			renderer.show_brush(_hover_world, DISTRICT_R, col)
+			if _sub == "erase":
+				hud.show_tooltip("드래그: 지구 해제", _mouse_pos)
+			elif did > 0:
+				hud.show_tooltip("%s — 드래그해 넓히기 · 클릭: 지구 정보" % sim.districts.get_d(did)["name"], _mouse_pos)
+			else:
+				hud.show_tooltip("빈 땅: 클릭·드래그해 새 지구 만들기", _mouse_pos)
+			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
+				_last_paint_pos = _hover_world
+				sim.paint_district(_hover_world, DISTRICT_R, 0 if _sub == "erase" else _district_paint_id)
 		"redevelop":
 			var cands := sim.redevelop_candidates(_hover_world, REDEVELOP_R)
 			renderer.show_brush(_hover_world, REDEVELOP_R, Color(0.95, 0.55, 0.2, 0.9))
@@ -901,6 +918,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _tool == "inspect" and cam.left_drag_moved_px < 8.0:
 				var b := _pick_building(mb.position)
 				hud.show_inspector(b)
+				if b.is_empty():
+					var gh := _raycast_ground(mb.position)
+					if gh["hit"] and sim.districts.at(gh["pos"]) > 0:
+						hud.show_district(sim.districts.at(gh["pos"]))
 			return
 		var hit := _raycast_ground(mb.position)
 		if not hit["hit"]:
@@ -919,6 +940,21 @@ func _unhandled_input(event: InputEvent) -> void:
 				sim.place_complex(_sub, hit["pos"], _build_yaw)
 			"redevelop":
 				sim.redevelop_at(hit["pos"], REDEVELOP_R)
+			"district":
+				_painting = 1
+				_last_paint_pos = hit["pos"]
+				if _sub == "erase":
+					_district_paint_id = 0
+					sim.paint_district(hit["pos"], DISTRICT_R, 0)
+				else:
+					var did := sim.districts.at(hit["pos"])
+					if did > 0:
+						_district_paint_id = did
+						sim.paint_district(hit["pos"], DISTRICT_R, did)
+					else:
+						_district_paint_id = sim.create_district(hit["pos"], DISTRICT_R)
+					if _district_paint_id > 0:
+						hud.show_district(_district_paint_id)
 			"newtown":
 				if sim.build_new_town(hit["pos"], _build_yaw):
 					renderer.update_road_preview([])
@@ -1547,6 +1583,30 @@ func _parse_cli_screenshot_args() -> void:
 			"--preset=industry":
 				cam.target = Vector3(TerrainField.WORLD_CENTER - 330.0, 30.0, TerrainField.WORLD_CENTER - 270.0)
 				cam.yaw_deg = 200.0; cam.pitch_deg = 22.0; cam.distance = 170.0
+			"--preset=district":
+				# industrial land split west→east into three specialised districts, a named residential 동, district tool on
+				sim.state["unlock_all"] = true
+				var inds: Array = sim.buildings.filter(func(b): return b["type"] == "ind")
+				inds.sort_custom(func(a, b): return a["pos"].x < b["pos"].x)
+				var specs := ["agri", "logistics", "hightech"]
+				var centre := Vector3.ZERO
+				for gi in range(3):
+					var grp: Array = inds.slice(gi * inds.size() / 3, (gi + 1) * inds.size() / 3)
+					if grp.is_empty():
+						continue
+					var c := Vector3.ZERO
+					for b in grp:
+						c += b["pos"]
+					c /= float(grp.size())
+					centre += c / 3.0
+					var did := sim.create_district(c, 70.0, "")
+					sim.set_district_spec(did, specs[gi])
+				var did2 := sim.create_district(Vector3(TerrainField.WORLD_CENTER + 80.0, 0.0, TerrainField.WORLD_CENTER), 200.0, "")
+				sim.set_district_policy(did2, "walk", true)
+				renderer.flush_build_queue(true)
+				_on_tool_selected("district", "paint")
+				cam.target = centre + Vector3(0, 20, 0)
+				cam.yaw_deg = 200.0; cam.pitch_deg = 34.0; cam.distance = 330.0
 			"--preset=factory":
 				var west: Dictionary = {}
 				for b in sim.buildings:

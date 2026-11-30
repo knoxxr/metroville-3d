@@ -159,6 +159,8 @@ static func system_prompt() -> String:
 - 공업지역과 기피시설(landfill, incinerator, sewage)은 주거지에서 멀리. 학교·병원·경찰·소방·공원은 주거지 가까이(서비스 반경 고려).
 - 세율은 9~12%가 적정. 자금(money)과 하루 순수입(daily_net_income)을 보며 무리한 지출을 피하세요.
 - 인구가 마일스톤에 도달하면 새 도로·용도·건물이 해금됩니다(get_city_status의 unlocked).
+- 지구(동): manage_district로 동네에 이름을 붙이고 지구별 정책(소음 규제·고도 제한·임대료 지원 등)과 준공업 특화(스마트팜·물류·첨단산업)를 정합니다. 오염이 심한 공업지는 hightech/agri 특화나 green_ind 정책이 효과적입니다.
+- 은행: 자금이 모자라면 bank_loan으로 대출할 수 있지만 매일 원리금이 나가니 순수입이 충분할 때만 쓰세요.
 
 ## 건물 종류 (place_building의 type)
 {CATALOG}

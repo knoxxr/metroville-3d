@@ -107,6 +107,13 @@ static func definitions() -> Array:
 		_merge(_xy("신도시 중심"), {"rotation": {"type": "number", "description": "회전 각도(도)"}}), ["x", "y"]))
 	defs.append(_fn("bank_loan", "은행 대출 받기/조기 상환. small 소액(₩30,000) · mid 기반시설(₩120,000, 인구 1,100+) · large 도시개발(₩400,000, 인구 6,000+). 매일 원리금이 예산에서 나가며 신용등급이 낮으면 거절됩니다.",
 		{"loan": {"type": "string", "enum": ["small", "mid", "large"]}, "action": {"type": "string", "enum": ["take", "repay"]}}, ["loan", "action"]))
+	defs.append(_fn("manage_district", "지구(동) 관리. create: 원 영역으로 새 지구 지정(name 선택) · paint: 기존 지구(name)를 원 영역만큼 확장 · erase: 원 영역의 지구 해제 · policy: 지구 정책 시행/해제(policy, enabled) · specialize: 지구 준공업 특화(spec) · rename: 이름 변경(new_name). 지구 정책: " + \
+		", ".join(Districts.POLICIES.keys().map(func(k): return "%s=%s(%s)" % [k, Districts.POLICIES[k]["name"], Districts.POLICIES[k]["desc"]])) + ". 특화: " + \
+		", ".join(Districts.SPECS.keys().filter(func(k): return k != "").map(func(k): return "%s=%s(%s)" % [k, Districts.SPECS[k]["name"], Districts.SPECS[k]["desc"]])) + ", none=일반.",
+		_merge(_xy("원 중심 (create/paint/erase)"), {"action": {"type": "string", "enum": ["create", "paint", "erase", "policy", "specialize", "rename"]},
+			"name": {"type": "string", "description": "지구 이름"}, "radius": {"type": "number", "description": "반경 m (30~600, 기본 200)"},
+			"policy": {"type": "string", "enum": Districts.POLICIES.keys()}, "enabled": {"type": "boolean"},
+			"spec": {"type": "string", "enum": ["none", "agri", "logistics", "hightech"]}, "new_name": {"type": "string"}}), ["action"]))
 	defs.append(_fn("set_game_speed", "게임 속도: 0 일시정지 · 1 보통 · 2 빠르게 · 3 매우 빠르게", {"speed": {"type": "integer", "enum": [0, 1, 2, 3]}}, ["speed"]))
 	defs.append(_fn("move_camera", "카메라를 좌표로 이동해 사용자에게 보여 줌.", _merge(_xy(), {"distance": {"type": "number", "description": "카메라 거리 m (80~3000, 기본 450)"}}), ["x", "y"]))
 	return defs
@@ -139,6 +146,16 @@ static func describe(name: String, args: Dictionary) -> String:
 		"bulldoze": return "철거 (%s)%s" % ["건물" if str(args.get("target", "")) == "buildings" else "도로", at]
 		"build_new_town": return "신도시 택지개발" + at
 		"set_game_speed": return "게임 속도 %s" % str(args.get("speed", ""))
+		"manage_district":
+			var nm := str(args.get("name", ""))
+			match str(args.get("action", "")):
+				"create": return "지구 지정: %s%s" % [nm if nm != "" else "새 지구", at]
+				"paint": return "지구 확장: %s%s" % [nm, at]
+				"erase": return "지구 해제" + at
+				"policy": return "[%s] 지구 정책 %s: %s" % [nm, "시행" if args.get("enabled", true) else "해제", Districts.POLICIES.get(str(args.get("policy", "")), {}).get("name", str(args.get("policy", "")))]
+				"specialize": return "[%s] 산업 특화: %s" % [nm, str(args.get("spec", ""))]
+				"rename": return "지구 이름 변경: %s → %s" % [nm, str(args.get("new_name", ""))]
+			return "지구 관리"
 		"bank_loan": return "은행 대출 %s: %s" % ["받기" if str(args.get("action", "take")) == "take" else "조기 상환", str(args.get("loan", ""))]
 		"move_camera": return "카메라 이동" + at
 	return name
@@ -167,6 +184,7 @@ func execute(name: String, args: Dictionary) -> Dictionary:
 		"build_new_town": out = build_new_town(args)
 		"set_game_speed": out = set_game_speed(args)
 		"bank_loan": out = bank_loan(args)
+		"manage_district": out = manage_district(args)
 		"move_camera": out = move_camera(args)
 		_: out = {"ok": false, "error": "알 수 없는 도구: " + name}
 	sim.end_batch()
@@ -271,7 +289,18 @@ func get_city_status() -> Dictionary:
 		"unlocked": {"zones": unl_z, "roads": unl_r, "buildings": unl_b},
 		"policies_on": (st["policies"] as Dictionary).keys(), "metro_lines": sim.metro_lines.size(), "bus_lines": sim.bus_lines.size(),
 		"bank": {"credit_grade": sim.credit_grade(), "debt": sim.total_debt(), "daily_repayment": int(st["upkeep_loans"]),
-			"loans": (st["loans"] as Array).map(func(l): return {"loan": l["id"], "days_left": int(l["left"]), "daily": int(l["daily"])})}}
+			"loans": (st["loans"] as Array).map(func(l): return {"loan": l["id"], "days_left": int(l["left"]), "daily": int(l["daily"])})},
+		"districts": _district_list()}
+
+func _district_list() -> Array:
+	var out: Array = []
+	for d in sim.districts.list:
+		var id := int(d["id"])
+		var c := to_local(sim.districts.centroid(id))
+		var s: Dictionary = sim.district_stats.get(id, {})
+		out.append({"name": d["name"], "center": c, "area_cells": sim.districts.cell_count(id), "population": int(s.get("pop", 0)),
+			"jobs": int(s.get("jobs", 0)), "policies": (d["policies"] as Dictionary).keys(), "specialization": d["spec"]})
+	return out
 
 static func _zone_key(z: int) -> String:
 	for k in ZONE_KEYS.keys():
@@ -809,6 +838,52 @@ func bank_loan(args: Dictionary) -> Dictionary:
 		return {"ok": false, "error": e2}
 	return {"ok": true, "amount": o["amount"], "rate_percent": snappedf(float(o["rate"]) * 100.0, 0.1), "days": o["days"], "daily_payment": o["daily"],
 		"summary": "대출 ₩%d 실행 · 하루 ₩%d × %d일" % [int(o["amount"]), int(o["daily"]), int(o["days"])]}
+
+func manage_district(args: Dictionary) -> Dictionary:
+	var act := str(args.get("action", ""))
+	var nm := str(args.get("name", "")).strip_edges()
+	var c := to_world(_num(args, "x", 0.0), _num(args, "y", 0.0))
+	var r := clampf(_num(args, "radius", 200.0), 30.0, 600.0)
+	var d: Dictionary = sim.districts.find_by_name(nm) if nm != "" else {}
+	if act in ["paint", "policy", "specialize", "rename"] and d.is_empty():
+		var names: Array = sim.districts.list.map(func(e): return e["name"])
+		return {"ok": false, "error": "'%s' 지구가 없습니다. 현재 지구: %s" % [nm, ", ".join(names) if not names.is_empty() else "없음"]}
+	match act:
+		"create":
+			if args.get("x") == null or args.get("y") == null:
+				return {"ok": false, "error": "create에는 x, y가 필요합니다"}
+			var id := sim.create_district(c, r, nm)
+			if id <= 0:
+				return {"ok": false, "error": _last_error if _last_error != "" else "지구를 지정할 수 없습니다"}
+			_focus(c, clampf(r * 4.0, 300.0, 1600.0))
+			var nd := sim.districts.get_d(id)
+			return {"ok": true, "name": nd["name"], "area_cells": sim.districts.cell_count(id), "summary": "'%s' 지정 (반경 %dm)" % [nd["name"], int(r)]}
+		"paint", "erase":
+			var n := sim.paint_district(c, r, int(d["id"]) if act == "paint" else 0)
+			return {"ok": true, "changed_cells": n, "summary": "%s %d칸" % ["지구 확장" if act == "paint" else "지구 해제", n]}
+		"policy":
+			var p := str(args.get("policy", ""))
+			if not Districts.POLICIES.has(p):
+				return {"ok": false, "error": "알 수 없는 지구 정책: " + p}
+			var on := bool(args.get("enabled", true))
+			sim.set_district_policy(int(d["id"]), p, on)
+			return {"ok": true, "summary": "[%s] %s %s" % [d["name"], Districts.POLICIES[p]["name"], "시행" if on else "해제"]}
+		"specialize":
+			var s := str(args.get("spec", "none"))
+			if s == "none":
+				s = ""
+			if not Districts.SPECS.has(s):
+				return {"ok": false, "error": "spec은 none/agri/logistics/hightech 중 하나입니다"}
+			if not sim.set_district_spec(int(d["id"]), s):
+				return {"ok": false, "error": _last_error if _last_error != "" else "특화를 지정할 수 없습니다"}
+			return {"ok": true, "summary": "[%s] 산업 특화: %s" % [d["name"], Districts.SPECS[s]["name"]]}
+		"rename":
+			var nn := str(args.get("new_name", "")).strip_edges()
+			if nn == "" or not sim.districts.find_by_name(nn).is_empty():
+				return {"ok": false, "error": "새 이름이 비었거나 이미 있습니다"}
+			sim.rename_district(int(d["id"]), nn)
+			return {"ok": true, "summary": "지구 이름: %s" % nn}
+	return {"ok": false, "error": "action은 create/paint/erase/policy/specialize/rename 중 하나입니다"}
 
 func set_game_speed(args: Dictionary) -> Dictionary:
 	var s := clampi(int(_num(args, "speed", 1.0)), 0, 3)

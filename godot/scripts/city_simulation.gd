@@ -11,6 +11,7 @@ signal building_updated(b: Dictionary)
 signal notify(text: String, kind: String)
 signal milestone_reached(idx: int)
 signal scenario_finished(won: bool, text: String)
+signal districts_changed
 
 const DAY_SECONDS: float = 40.0
 const TICK: float = 1.0
@@ -182,6 +183,8 @@ var roads := RoadNetwork.new()
 var zones := ZoneGrid.new()
 var buildings: Array[Dictionary] = []
 var vehicles: Array[Dictionary] = []
+var districts := Districts.new()
+var district_stats: Dictionary = {}   # district id -> {pop, jobs, buildings, happy, lv}
 # Vehicle poses (lane position + heading) are exact every frame near pose_focus (the camera); farther away
 # they refresh every 4th frame and the renderer's smoothing hides it. INF radius = always exact (tests/headless).
 var pose_focus := Vector3.ZERO
@@ -281,7 +284,7 @@ func _reset_state() -> void:
 		"env_grace": 0,
 		"policies": {},
 		"upkeep_policy": 0,
-		"loans": [], "upkeep_loans": 0, "credit": 2, "missed": 0, "loans_taken": 0,
+		"loans": [], "upkeep_loans": 0, "credit": 2, "missed": 0, "loans_taken": 0, "income_tourism": 0,
 		"scenario": "", "sc_start": 0, "sc_bad": 0, "sc_done": {}, "sc_result": "", "sc_flooded": 0, "sc_pm_sum": 0.0, "sc_pm_n": 0,
 		"transit_riders": 0,
 		"income_transit": 0,
@@ -316,6 +319,7 @@ func is_zone_unlocked(zone: int) -> bool:
 func _clear_all() -> void:
 	roads.clear()
 	zones.clear()
+	districts.clear()
 	buildings.clear()
 	_b_index.clear()
 	vehicles.clear()
@@ -1341,6 +1345,9 @@ func _target_level(b: Dictionary, lv: float) -> int:
 		"ind":
 			var e: float = state["edu_well"] + state["edu_high"]
 			t = 1 + int(e > 0.30) + int(e > 0.48)
+	var did: int = int(b.get("did", 0))
+	if did > 0 and (districts.policy_on(did, "height") or districts.policy_on(did, "heritage")):
+		mx = mini(mx, 2)   # 경관지구 / 역사문화지구: no high-rise
 	return clampi(t, 1, mx)
 
 # ---------------------------------------------------------------------------
@@ -1396,7 +1403,7 @@ func _recompute_maps() -> void:
 			var key: String = spec["svc"]
 			_splat(key, bp, spec["radius"], 1.0 if key != "park" else (0.7 if b["type"] == "park" else 1.0), key == "park")
 		if b["type"] == "ind" and b["status"] == "active":
-			_splat("poll", bp, 70.0 + 10.0 * float(b["level"]), 0.32, true)
+			_splat("poll", bp, 70.0 + 10.0 * float(b["level"]), 0.32 * _poll_mult(b), true)
 		if spec.has("nimby") and b["status"] == "active":
 			_splat("nimby", bp, spec["nimby"], 1.0, false)
 		if b["type"] == "incinerator" and b["status"] == "active":
@@ -1486,6 +1493,7 @@ func to_dict() -> Dictionary:
 		"buildings": bl,
 		"next_b_id": _next_b_id,
 		"tiles": tl,
+		"districts": districts.to_dict(),
 		"metro_lines": _enc_lines(metro_lines, true),
 		"bus_lines": _enc_lines(bus_lines, false),
 		"next_line_id": _next_line_id,
@@ -1524,6 +1532,7 @@ func load_dict(d: Dictionary) -> void:
 	for v in st.get("money_history", []): mh.append(int(v))
 	state["money_history"] = mh
 	roads.from_dict(d.get("roads", {}))
+	districts.from_dict(d.get("districts", {}))
 	for t in d.get("tiles", []):
 		owned_tiles[Vector2i(int(t[0]), int(t[1]))] = true
 	_rebuild_all_zones()
@@ -2706,6 +2715,13 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			b["residents"] = 0
 			b["jobs"] = 0
 			continue
+		var did: int = districts.at(b["pos"]) if not districts.cells.is_empty() else 0
+		b["did"] = did
+		if b["type"] == "ind":
+			var ds := districts.spec_of(did) if did > 0 else ""
+			if str(b.get("dspec", "")) != ds:
+				b["dspec"] = ds
+				building_updated.emit(b)   # specialised industry looks different
 		if not b["zoned"]:
 			acc["jobs"] += b["cap_jobs"]
 			if b["has_power"] != had_power or b["has_water"] != had_water:
@@ -2790,6 +2806,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		if not b["has_power"]: happy -= 0.25
 		if not b["has_water"]: happy -= 0.25
 		if not b["has_goods"]: happy -= 0.12
+		if did > 0:
+			happy += _district_happy(did, b["type"], is_res)
 		if probs.has("garbage"): happy -= 0.12
 		b["happy"] = clampf(happy, 0.05, 1.0)
 
@@ -2860,7 +2878,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		else:
 			b["fill"] = maxf(target_fill, b["fill"] - udt * 0.02)
 		b["residents"] = int(b["cap_res"] * b["fill"])
-		b["jobs"] = int(b["cap_jobs"] * b["fill"])
+		b["jobs"] = int(b["cap_jobs"] * b["fill"] * _jobs_mult(b))
 
 		# Level-up
 		var tgt := _target_level(b, lv)
@@ -2872,7 +2890,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 				b["style"] = rng.randi_range(0, 11)
 				_apply_level_stats(b)
 				b["residents"] = int(b["cap_res"] * b["fill"])
-				b["jobs"] = int(b["cap_jobs"] * b["fill"])
+				b["jobs"] = int(b["cap_jobs"] * b["fill"] * _jobs_mult(b))
 				building_updated.emit(b)
 				probs_changed = false
 		if probs_changed:
@@ -2932,6 +2950,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["edu_basic"] = 0.42 - edu_boost * 0.12
 	state["edu_unedu"] = maxf(0.03, 1.0 - (state["edu_high"] + state["edu_well"] + state["edu_basic"]))
 
+	_update_district_stats()
 	_reconcile_cohorts(pop)
 	var coh_tot := float(state["n_child"]) + float(state["n_work"]) + float(state["n_old"])
 	var workforce: int = int(float(pop) * (float(state["n_work"]) / coh_tot) * 0.86) if coh_tot > 0.0 else int(pop * 0.62)
@@ -2969,13 +2988,15 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["income_com"] = inc_c
 	state["income_ind"] = inc_i
 	state["income_off"] = inc_o
-	state["daily_income"] = inc_r + inc_c + inc_i + inc_o + int(state["income_transit"])
+	state["income_tourism"] = _tourism_income()
+	state["daily_income"] = inc_r + inc_c + inc_i + inc_o + int(state["income_transit"]) + int(state["income_tourism"])
 	state["upkeep_roads"] = road_upkeep
 	state["upkeep_services"] = svc_upkeep
 	state["upkeep_import"] = import_cost
 	var pol_up := 0
 	for k in (state["policies"] as Dictionary).keys():
 		pol_up += policy_cost(k)
+	pol_up += _district_policy_upkeep()
 	state["upkeep_policy"] = pol_up
 	var loan_up := 0
 	for ln in state["loans"]:
@@ -3050,6 +3071,132 @@ static func _fmt(n: int) -> String:
 		out += s[i]
 	return ("-" if n < 0 else "") + out
 
+# ---------------------------------------------------------------------------
+# Districts (지구)
+# ---------------------------------------------------------------------------
+func _district_happy(did: int, btype: String, is_res: bool) -> float:
+	var h := 0.0
+	var pol: Dictionary = districts.get_d(did).get("policies", {})
+	if pol.has("noise"):
+		h += 0.05 if is_res else (-0.04 if is_com_type(btype) else 0.0)
+	if pol.has("height") and is_res:
+		h += 0.03
+	if pol.has("rent") and is_res:
+		h += 0.06
+	if pol.has("walk"):
+		h += 0.04
+	if pol.has("heritage"):
+		h += 0.03
+	if btype == "ind" and districts.spec_of(did) == "hightech" and float(state["edu_well"]) + float(state["edu_high"]) < 0.3:
+		h -= 0.10   # not enough skilled workers for the high-tech park
+	return h
+
+func _jobs_mult(b: Dictionary) -> float:
+	if b["type"] != "ind":
+		return 1.0
+	return float(Districts.SPECS.get(str(b.get("dspec", "")), {}).get("jobs", 1.0))
+
+func _poll_mult(b: Dictionary) -> float:
+	var did: int = districts.at(b["pos"]) if not districts.cells.is_empty() else 0
+	if did == 0:
+		return 1.0
+	var m: float = float(Districts.SPECS.get(districts.spec_of(did), {}).get("poll", 1.0))
+	if districts.policy_on(did, "green_ind"):
+		m *= 0.5
+	if districts.policy_on(did, "walk"):
+		m *= 0.8
+	return m
+
+func _district_policy_upkeep() -> int:
+	var total := 0
+	for d in districts.list:
+		var st: Dictionary = district_stats.get(int(d["id"]), {})
+		var people: float = float(st.get("pop", 0)) + float(st.get("jobs", 0))
+		for p in (d["policies"] as Dictionary).keys():
+			var c: int = int(Districts.POLICIES.get(p, {}).get("cost", 0))
+			if c > 0:
+				total += maxi(20, int(float(c) * people / 1000.0))
+	return total
+
+# 역사문화지구 attracts visitors: daily income per active building in the district
+func _tourism_income() -> int:
+	var t := 0
+	for d in districts.list:
+		if (d["policies"] as Dictionary).has("heritage"):
+			var st: Dictionary = district_stats.get(int(d["id"]), {})
+			t += int(st.get("buildings", 0)) * 18
+	return t
+
+func _update_district_stats() -> void:
+	district_stats.clear()
+	if districts.list.is_empty():
+		return
+	for b in buildings:
+		var did: int = int(b.get("did", 0))
+		if did <= 0:
+			continue
+		if not district_stats.has(did):
+			district_stats[did] = {"pop": 0, "jobs": 0, "buildings": 0, "happy_sum": 0.0, "lv_sum": 0.0}
+		var s: Dictionary = district_stats[did]
+		s["pop"] += int(b["residents"])
+		s["jobs"] += int(b["jobs"])
+		s["buildings"] += 1
+		s["happy_sum"] += float(b["happy"])
+		s["lv_sum"] += float(b["land_value"])
+
+func create_district(center: Vector3, radius: float, name: String = "") -> int:
+	if not is_unlocked_ms(1):
+		notify.emit("지구 지정은 인구 %s명 달성 시 해금됩니다" % MILESTONES[1]["pop"], "error")
+		return 0
+	var id := districts.create(name)
+	if districts.paint(center, radius, id) == 0:
+		districts.list = districts.list.filter(func(d): return int(d["id"]) != id)
+		return 0
+	_district_changed()
+	return id
+
+func paint_district(center: Vector3, radius: float, id: int) -> int:
+	var n := districts.paint(center, radius, id)
+	if n > 0:
+		_district_changed()
+	return n
+
+func set_district_policy(id: int, p: String, on: bool) -> bool:
+	var d := districts.get_d(id)
+	if d.is_empty() or not Districts.POLICIES.has(p):
+		return false
+	if on:
+		(d["policies"] as Dictionary)[p] = true
+	else:
+		(d["policies"] as Dictionary).erase(p)
+	push_news("[%s] %s %s" % [d["name"], Districts.POLICIES[p]["name"], "시행" if on else "폐지"], districts.centroid(id), -1, "info")
+	_district_changed()
+	return true
+
+func set_district_spec(id: int, s: String) -> bool:
+	var d := districts.get_d(id)
+	if d.is_empty() or not Districts.SPECS.has(s):
+		return false
+	if s != "" and not is_unlocked_ms(3):
+		notify.emit("산업 특화는 인구 %s명 달성 시 해금됩니다" % MILESTONES[3]["pop"], "error")
+		return false
+	d["spec"] = s
+	push_news("[%s] 산업 특화: %s" % [d["name"], Districts.SPECS[s]["name"]], districts.centroid(id), -1, "info")
+	_district_changed()
+	return true
+
+func rename_district(id: int, nm: String) -> void:
+	var d := districts.get_d(id)
+	if not d.is_empty() and nm.strip_edges() != "":
+		d["name"] = nm.strip_edges().substr(0, 12)
+		districts.version += 1
+		districts_changed.emit()
+
+func _district_changed() -> void:
+	_maps_dirty = true
+	_instant_tick()
+	districts_changed.emit()
+
 func _acc_building(b: Dictionary, acc: Dictionary) -> void:
 	acc["happy_sum"] += b["happy"]
 	acc["happy_n"] += 1
@@ -3071,14 +3218,16 @@ func _acc_building(b: Dictionary, acc: Dictionary) -> void:
 		"com":
 			acc["com_jobs"] += b["jobs"]
 			acc["com_demand"] += 3.2 * b["fill"] * float(b["area_mul"]) * lvf
-			acc["c_base"] += b["jobs"] * lvf
+			acc["c_base"] += b["jobs"] * lvf * (1.1 if int(b.get("did", 0)) > 0 and districts.policy_on(int(b["did"]), "walk") else 1.0)
 		"off":
 			acc["off_jobs"] += b["jobs"]
 			acc["o_base"] += b["jobs"] * lvf
 		"ind":
+			var sp_d: Dictionary = Districts.SPECS.get(str(b.get("dspec", "")), {})
+			var green := 0.9 if int(b.get("did", 0)) > 0 and districts.policy_on(int(b["did"]), "green_ind") else 1.0
 			acc["ind_jobs"] += b["jobs"]
-			acc["ind_goods"] += 4.5 * b["fill"] * float(b["area_mul"]) * lvf
-			acc["i_base"] += b["jobs"] * lvf
+			acc["ind_goods"] += 4.5 * b["fill"] * float(b["area_mul"]) * lvf * float(sp_d.get("goods", 1.0))
+			acc["i_base"] += b["jobs"] * lvf * float(sp_d.get("tax", 1.0)) * green
 
 # ---------------------------------------------------------------------------
 # Milestones & news
