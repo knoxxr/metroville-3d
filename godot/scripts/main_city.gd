@@ -166,6 +166,7 @@ func _ready() -> void:
 		if arg == "--noae": cam_attr.auto_exposure_enabled = false
 		if arg == "--nodof": cam_attr.dof_blur_far_enabled = false
 		if arg == "--noprobe": probe.visible = false
+		if arg == "--noshadow": sun_light.shadow_enabled = false
 	loading.set_progress(0.24, "도시 시뮬레이션 생성 중…")
 	await get_tree().process_frame
 	var t_pre := Time.get_ticks_msec()
