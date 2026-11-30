@@ -99,7 +99,10 @@ func send(text: String) -> void:
 			if not (args is Dictionary):
 				args = {}
 			log_added.emit("action", CityAITools.describe(name, args))
+			var t_tool := Time.get_ticks_usec()
 			var out := tools.execute(name, args)
+			if OS.has_environment("MV_PROFILE"):
+				print("TOOLTIME %s %.0f ms" % [name, (Time.get_ticks_usec() - t_tool) / 1000.0])
 			log_added.emit("result" if out.get("ok", false) else "error", CityAITools.summarize(out))
 			history.append({"role": "tool", "tool_call_id": c["id"], "name": name, "content": JSON.stringify(out)})
 			# let the frame render between actions so the player sees the city change

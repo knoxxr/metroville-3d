@@ -65,6 +65,7 @@ var loading: LoadingScreen
 var ai_agent: CityAIAgent
 var ai_panel: AiChatPanel
 var mcp: McpServer
+var _zones_dirty: bool = false
 var _busy: bool = true        # startup or a world rebuild in progress: simulation and input paused
 var _booting: bool = true
 var _load_gen: int = 0
@@ -138,7 +139,7 @@ func _ready() -> void:
 	)
 
 	sim.world_changed.connect(_on_world_changed)
-	sim.roads_changed.connect(func(): if not _busy: renderer.rebuild_roads(sim); _probe_dirty = true)
+	sim.roads_changed.connect(func(): if not _busy: renderer.request_roads_rebuild(sim); _probe_dirty = true)
 	sim.building_added.connect(func(_b): _probe_dirty = true)
 	hud.quality_changed.connect(func(q): _auto_q = false; _apply_quality(q, true))
 	hud.save_requested.connect(_save_slot)
@@ -150,7 +151,7 @@ func _ready() -> void:
 	hud.tutorial_quit.connect(func(): tutorial = null; hud.hide_tutorial())
 	sim.scenario_finished.connect(func(won, text): hud.show_scenario_result(won, text))
 	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
-	sim.zones_changed.connect(func(): renderer.refresh_zones(sim))
+	sim.zones_changed.connect(func(): _zones_dirty = true)   # refreshed once per frame in _process
 	sim.building_added.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_updated.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_removed.connect(func(bid): if not _busy: renderer.remove_building(bid))
@@ -451,6 +452,9 @@ func _cancel_draw() -> void:
 func _process(delta: float) -> void:
 	if _busy:
 		return
+	if _zones_dirty:
+		_zones_dirty = false
+		renderer.refresh_zones(sim)
 	if _auto_q:
 		_auto_quality_tick(delta)
 	var pt := Time.get_ticks_usec()
@@ -516,6 +520,7 @@ func _process(delta: float) -> void:
 	if _drawprobe_i >= 0:
 		_drawprobe_step()
 	if _prof:
+		_prof_acc["~max_dt"] = maxi(int(_prof_acc.get("~max_dt", 0)), int(delta * 1000000.0))
 		_prof_acc["builds"] = int(_prof_acc.get("builds", 0)) + renderer.flush_usec
 		_prof_acc["~max_frame"] = maxi(int(_prof_acc.get("~max_frame", 0)), Time.get_ticks_usec() - p_start + renderer.flush_usec)
 		_prof_acc["~max_sim"] = maxi(int(_prof_acc.get("~max_sim", 0)), int(_prof_acc.get("sim", 0)) - int(_prof_acc.get("~sim_prev", 0)))
@@ -599,7 +604,7 @@ func _prof_report(delta: float) -> void:
 			continue
 		total += int(_prof_acc[k])
 		parts.append("%s=%.2f" % [k, float(_prof_acc[k]) / 1000.0 / float(_prof_frames)])
-	parts.append("MAXframe=%.0f MAXsim=%.0f" % [float(_prof_acc.get("~max_frame", 0)) / 1000.0, float(_prof_acc.get("~max_sim", 0)) / 1000.0])
+	parts.append("MAXframe=%.0f MAXsim=%.0f MAXdelta=%.0f" % [float(_prof_acc.get("~max_frame", 0)) / 1000.0, float(_prof_acc.get("~max_sim", 0)) / 1000.0, float(_prof_acc.get("~max_dt", 0)) / 1000.0])
 	print("PERF fps=%.1f script_ms/frame=%.2f [%s] | draws=%d objs=%d prims=%dk nodes=%d proc_ms=%.1f vram=%dMB veh=%d bld=%d pop=%d" % [
 		float(_prof_frames) / _prof_t, float(total) / 1000.0 / float(_prof_frames), " ".join(parts),
 		RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
@@ -1684,7 +1689,23 @@ func _ai_chat_demo() -> void:
 	ai_panel.toggle(true)
 	await get_tree().process_frame
 	var prompt := OS.get_environment("AI_PROMPT") if OS.has_environment("AI_PROMPT") else "고속도로 근처에 작은 주택가를 만들고 전기와 물도 공급해 줘"
+	# frame-gap probe: longest wall-clock time between two frames while the AI works (profiling)
+	var gap := {"last": Time.get_ticks_usec(), "max": 0, "n": 0, "over100": 0}
+	var probe := func():
+		var now := Time.get_ticks_usec()
+		var g: int = now - int(gap["last"])
+		gap["max"] = maxi(int(gap["max"]), g)
+		gap["n"] = int(gap["n"]) + 1
+		if g > 100000: gap["over100"] = int(gap["over100"]) + 1
+		gap["last"] = now
+	get_tree().process_frame.connect(probe)
+	var t_ai := Time.get_ticks_msec()
 	await ai_agent.send(prompt)
+	# wait for queued road/building work to finish too
+	for i in range(30):
+		await get_tree().process_frame
+	get_tree().process_frame.disconnect(probe)
+	print("AIGAP total_ms=%d frames=%d max_gap_ms=%d frames_over_100ms=%d" % [Time.get_ticks_msec() - t_ai, gap["n"], int(gap["max"]) / 1000, gap["over100"]])
 	print("AICHAT done history=%d segs=%d cells=%d buildings=%d money=%d" % [ai_agent.history.size(), sim.roads.segments.size(), sim.zones.cells.size(), sim.buildings.size(), int(sim.state["treasury"])])
 	_set_speed(5.0)
 	for i in range(240):

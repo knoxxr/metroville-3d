@@ -397,7 +397,7 @@ func new_city() -> void:
 	_rebuild_all_zones()
 	_spawn_initial_vehicles(10)
 	_recompute_maps()
-	run_tick(0.0)
+	_instant_tick()
 	push_news("새 도시에 오신 것을 환영합니다! 도로를 깔고 구역을 지정해 보세요.", Vector3(cx - 175.0, 24.0, cz + 190.0), -1, "info")
 	world_changed.emit()
 
@@ -560,14 +560,14 @@ func reset_and_build_demo() -> void:
 	_build_demo_environment(cx, cz)
 	state["market"] = 1.12
 	_recompute_maps()
-	run_tick(0.0)
+	_instant_tick()
 	var pop0 := float(state["population"])
 	state["n_child"] = pop0 * 0.12
 	state["n_work"] = pop0 * 0.70
 	state["n_old"] = pop0 * 0.18
 	state["fertility"] = _fertility()
-	run_tick(0.0)
-	run_tick(0.0)
+	_instant_tick()
+	_instant_tick()
 	_update_milestones(true)
 	_spawn_initial_vehicles(90)
 	push_news("#%s 도심이 활기를 띠고 있습니다. 클릭하면 랜드마크로 이동합니다." % state["city_name"], buildings[0]["pos"] if buildings.size() > 0 else Vector3(cx, 24, cz), buildings[0]["id"] if buildings.size() > 0 else -1, "info")
@@ -691,7 +691,7 @@ func bulldoze_road(seg_id: int) -> bool:
 	_fix_vehicles()
 	_revalidate_bus_lines()
 	_maps_dirty = true
-	run_tick(0.0)
+	_instant_tick()
 	roads_changed.emit()
 	zones_changed.emit()
 	return true
@@ -720,7 +720,7 @@ func _after_road_change(created: Array, removed: Array) -> void:
 	_fix_vehicles()
 	_revalidate_bus_lines()
 	_maps_dirty = true
-	run_tick(0.0)
+	_instant_tick()
 	roads_changed.emit()
 	zones_changed.emit()
 
@@ -973,7 +973,7 @@ func place_service(btype: String, cursor: Vector3, user_yaw: float) -> bool:
 	var b := _place_building_at(btype, ev["pos"], ev["yaw"], 1, false)
 	if b.is_empty():
 		return false
-	run_tick(0.0)
+	_instant_tick()
 	building_added.emit(b)
 	zones_changed.emit()
 	return true
@@ -1073,7 +1073,7 @@ func bulldoze_by_id(bid: int) -> bool:
 		notify.emit("역사 건물로 보호 중입니다", "error")
 		return false
 	_remove_building(bid, true)
-	run_tick(0.0)
+	_instant_tick()
 	return true
 
 func _remove_building(bid: int, free_cells: bool) -> void:
@@ -1455,7 +1455,7 @@ func load_dict(d: Dictionary) -> void:
 		state["n_old"] = 0.0
 	_recompute_maps()
 	_spawn_initial_vehicles(mini(target_vehicle_count(), 120))
-	run_tick(0.0)
+	_instant_tick()
 	if pre_env:
 		push_news("v1.3 업데이트: 쓰레기(매립지·소각장)와 하수(물재생센터) 처리 시설이 필요합니다. 2개월 유예 기간 동안 준비하세요.", state["event_pos"], -1, "milestone")
 	world_changed.emit()
@@ -1806,7 +1806,7 @@ func start_scenario(id: String) -> void:
 	state["sc_pm_sum"] = 0.0
 	state["sc_pm_n"] = 0
 	state["city_name"] = sc["name"]
-	run_tick(0.0)
+	_instant_tick()
 	push_news("[시나리오] %s — %s" % [sc["name"], sc["brief"]], state["event_pos"], -1, "milestone")
 	world_changed.emit()
 
@@ -1926,7 +1926,7 @@ func set_policy(k: String, on: bool) -> bool:
 	else:
 		p.erase(k)
 		push_news("[정책] %s 폐지" % POLICIES[k]["name"], state["event_pos"], -1, "info")
-	run_tick(0.0)
+	_instant_tick()
 	return true
 
 func old_days() -> int:
@@ -2266,7 +2266,7 @@ func redevelop_at(pos: Vector3, radius: float) -> int:
 	zones.version += 1
 	push_news("[재건축] 노후 건물 %d동 정비사업 착수 (%d동은 용도지역 상향) · 행정비 ₩%s" % [cands.size(), up, _fmt(cost)], pos, -1, "info")
 	zones_changed.emit()
-	run_tick(0.0)
+	_instant_tick()
 	return cands.size()
 
 const TOWN_HALF: float = 330.0
@@ -2359,7 +2359,7 @@ func build_new_town(center: Vector3, yaw: float) -> bool:
 	var name_s: String = TOWN_NAMES[rng.randi_range(0, TOWN_NAMES.size() - 1)] + " 신도시"
 	push_news("[신도시] %s 택지개발 착공! 아파트 단지 %d곳 · 계획 인구 약 %s명" % [name_s, placed, _fmt(placed * 2400)], center, -1, "milestone")
 	zones_changed.emit()
-	run_tick(0.0)
+	_instant_tick()
 	return true
 
 # ---------------------------------------------------------------------------
@@ -2456,6 +2456,25 @@ func step_frame(delta: float, speed_mult: float) -> void:
 	if not ticked and _maps_dirty and _tick_acc >= TICK * 0.5 and _tick_count - _maps_tick >= 3:
 		_recompute_maps()
 		_maps_tick = _tick_count
+
+# Player/AI actions refresh the city stats right away; inside a batch (one AI tool call) that happens once at the end
+var _batch_depth: int = 0
+var _batch_tick: bool = false
+
+func begin_batch() -> void:
+	_batch_depth += 1
+
+func end_batch() -> void:
+	_batch_depth = maxi(0, _batch_depth - 1)
+	if _batch_depth == 0 and _batch_tick:
+		_batch_tick = false
+		run_tick(0.0)
+
+func _instant_tick() -> void:
+	if _batch_depth > 0:
+		_batch_tick = true
+	else:
+		run_tick(0.0)
 
 func run_tick(tick_dt: float = 0.0) -> void:
 	_tick_count += 1

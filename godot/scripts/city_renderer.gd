@@ -167,6 +167,8 @@ func _make_ring(mat: ShaderMaterial) -> MeshInstance3D:
 
 func _process(delta: float) -> void:
 	var ft := Time.get_ticks_usec()
+	_flush_roads()
+	_flush_road_areas()
 	flush_build_queue(false)
 	flush_shadow_proxies(false)
 	flush_usec = Time.get_ticks_usec() - ft
@@ -434,6 +436,90 @@ func _rebuild_shadow_chunk(k: Vector2i) -> void:
 	proxy.position = org
 	bshadow_root.add_child(proxy)
 	_shadow_chunks[k] = proxy
+
+# Live road edits (player tools, AI, MCP): all changes made in one frame are merged into one partial rebuild
+# of just the affected areas, done at the start of the next frame.
+var _roads_dirty: bool = false
+var _roads_sim: CitySimulation
+
+func request_roads_rebuild(sim: CitySimulation) -> void:
+	_roads_dirty = true
+	_roads_sim = sim
+
+func roads_rebuild_pending() -> bool:
+	return _roads_dirty or not _area_queue.is_empty()
+
+func _flush_roads() -> void:
+	if not _roads_dirty or _roads_sim == null:
+		return
+	_roads_dirty = false
+	for k in _roads_diff(_roads_sim.roads).keys():
+		_area_queue[k] = true
+
+# Rebuild queued road areas: at least one per frame, more while under the frame budget
+var _area_queue: Dictionary = {}
+var road_area_budget_usec: int = 8000
+
+func _flush_road_areas() -> void:
+	if _area_queue.is_empty() or _roads_sim == null:
+		return
+	var t0 := Time.get_ticks_usec()
+	var areas: Dictionary = {}
+	for k in _area_queue.keys():
+		areas[k] = true
+		_area_queue.erase(k)
+		if areas.size() >= _areas_per_frame:
+			break
+	_rebuild_areas(_roads_sim, areas)
+	var spent := Time.get_ticks_usec() - t0
+	# adapt how many areas we take per frame to the measured cost
+	var per_area := float(spent) / float(areas.size())
+	_area_cost = lerpf(_area_cost, per_area, 0.35) if _area_cost > 0.0 else per_area
+	# plan on the larger of the average and the latest cost so one cheap area doesn't invite a big batch
+	_areas_per_frame = clampi(int(float(road_area_budget_usec) / maxf(maxf(_area_cost, per_area), 1.0)), 1, 32)
+
+var _areas_per_frame: int = 1
+var _area_cost: float = 0.0
+
+func _rebuild_areas(sim: CitySimulation, areas: Dictionary) -> void:
+	for k in areas.keys():
+		if _road_chunks.has(k):
+			var n: Node = _road_chunks[k]
+			if is_instance_valid(n):
+				n.queue_free()
+			_road_chunks.erase(k)
+		_chunk_lamps.erase(k)
+	_road_mesh_entries = _road_mesh_entries.filter(func(e): return not areas.has(e.get("home", Vector2i(-99999, -99999))))
+	_hover_target = null
+	var t_rb := Time.get_ticks_usec()
+	_build_all_roads(sim.roads, areas)
+	if OS.has_environment("MV_PROFILE"):
+		print("ROADFLUSH areas=%d (queued %d) ms=%.0f" % [areas.size(), _area_queue.size(), (Time.get_ticks_usec() - t_rb) / 1000.0])
+	_road_flags_key = ""
+	if _area_queue.is_empty():
+		respawn_pedestrians(sim.roads)   # once the whole change has landed
+	for seg in sim.roads.segments.values():
+		if areas.has(_seg_home(seg)):
+			_clear_trees_seg(seg)
+	if _info_mode == "traffic":
+		set_traffic_overlay(true, sim)
+
+func _clear_trees_seg(seg: Dictionary) -> void:
+	var hw: float = RoadNetwork.half_total_width(seg["type"]) + 3.0
+	var tun: bool = int(seg.get("elev", 0)) < 0 or int(seg.get("elev", 0)) == 2
+	for p in seg["poly"]:
+		if tun and TerrainField.sample_height(p.x, p.z) - p.y > 3.0:
+			continue
+		_clear_trees_circle(p, hw)
+
+func _clear_trees_along_roads(sim: CitySimulation) -> void:
+	for seg in sim.roads.segments.values():
+		var hw: float = RoadNetwork.half_total_width(seg["type"]) + 3.0
+		var tun: bool = int(seg.get("elev", 0)) < 0 or int(seg.get("elev", 0)) == 2
+		for p in seg["poly"]:
+			if tun and TerrainField.sample_height(p.x, p.z) - p.y > 3.0:
+				continue
+			_clear_trees_circle(p, hw)
 
 func rebuild_roads(sim: CitySimulation) -> void:
 	_road_flags_key = ""
@@ -1401,12 +1487,33 @@ func _clear_trees_circle(pos: Vector3, r: float) -> void:
 			if gi_i.x == layer["group"]:
 				mm.set_instance_transform(gi_i.y, zero)
 
-func _build_all_roads(net: RoadNetwork) -> void:
-	_lamp_pos = PackedVector3Array()
+# Road geometry lives in 256 m area containers. A full build fills them all; a partial build (only = set of
+# area keys) rebuilds just those areas, so editing one street in a big city costs a fraction of a full rebuild.
+func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
+	var full := only.is_empty()
+	if full:
+		_road_chunks.clear()
+		_chunk_lamps.clear()
+		_area_queue.clear()
 	var node_trim: Dictionary = {}
 	var node_max_w: Dictionary = {}
 	var node_has_sidewalk: Dictionary = {}
-	for node in net.nodes.values():
+	# trims only for the junctions the requested areas need (all of them on a full build)
+	var need_nodes: Array = []
+	if full:
+		need_nodes = net.nodes.values()
+	else:
+		var seen: Dictionary = {}
+		for seg in net.segments.values():
+			if only.has(_seg_home(seg)):
+				seen[seg["start_id"]] = true
+				seen[seg["end_id"]] = true
+		for node in net.nodes.values():
+			if only.has(_road_key(node["pos"])):
+				seen[node["id"]] = true
+		for nid in seen.keys():
+			need_nodes.append(net.nodes[nid])
+	for node in need_nodes:
 		var nid: int = node["id"]
 		var deg: int = node["segments"].size()
 		var max_w := 8.0
@@ -1429,7 +1536,15 @@ func _build_all_roads(net: RoadNetwork) -> void:
 		else:
 			node_trim[nid] = 0.0
 
+	var base := roads_root
+	var touched: Dictionary = {}
 	for seg in net.segments.values():
+		var home := _seg_home(seg)
+		if not full and not only.has(home):
+			continue
+		roads_root = _chunk_node(base, home)
+		touched[home] = true
+		_cur_chunk = home
 		var spec: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
 		var seg_len: float = maxf(8.0, seg["length"])
 		var start_id: int = seg["start_id"]
@@ -1459,7 +1574,7 @@ func _build_all_roads(net: RoadNetwork) -> void:
 		road_node.set_meta("keep", true)
 		if elev <= 0 and not seg["is_bridge"]:
 			road_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF   # lies on the ground: no visible shadow
-		_road_mesh_entries.append({"seg_id": seg["id"], "mat": seg_mat, "node": road_node})
+		_road_mesh_entries.append({"seg_id": seg["id"], "mat": seg_mat, "node": road_node, "home": home})
 
 		if spec["sidewalks"]:
 			var hw: float = spec["asphalt_w"] * 0.5
@@ -1487,13 +1602,84 @@ func _build_all_roads(net: RoadNetwork) -> void:
 
 	# Intersections: polygon surface following each road's edges, filleted curb corners with sidewalks,
 	# and per-approach traffic signals (replaces the old round asphalt pads)
+	for seg in net.segments.values():
+		var hk := _seg_home(seg)
+		if touched.has(hk) and not _chunk_lamps.has(hk):
+			_chunk_lamps[hk] = PackedVector3Array()
 	for node in net.nodes.values():
+		var nh := _road_key(node["pos"])
+		if not full and not only.has(nh):
+			continue
+		roads_root = _chunk_node(base, nh)
+		touched[nh] = true
 		if node["segments"].size() == 2 and _is_plain_bend(net, node):
 			_build_bend(net, node, node_trim)   # the road simply continues round the corner
 		elif node["segments"].size() >= 2:
 			_build_junction(net, node, node_trim, node_has_sidewalk[node["id"]])
 
-	B.batch(roads_root, 256.0)
+	roads_root = base
+	for k in touched.keys():
+		B.batch(_road_chunks[k], 1.0e6)   # one merged mesh per material in each area
+	_lamp_pos = PackedVector3Array()
+	for lp in _chunk_lamps.values():
+		_lamp_pos.append_array(lp)
+	if full:
+		_roads_diff(net)   # remember the current state for later partial rebuilds
+
+const ROAD_CHUNK := 256.0
+var _road_chunks: Dictionary = {}   # area key -> Node3D container under roads_root
+var _chunk_lamps: Dictionary = {}   # area key -> street lamp light positions
+var _seg_sig: Dictionary = {}       # sid -> [signature, area]
+var _cur_chunk := Vector2i.ZERO     # area currently being built (street lamps register there)
+var _node_sig: Dictionary = {}      # nid -> [signature, area]
+
+static func _road_key(p: Vector3) -> Vector2i:
+	return Vector2i(int(floor(p.x / ROAD_CHUNK)), int(floor(p.z / ROAD_CHUNK)))
+
+static func _seg_home(seg: Dictionary) -> Vector2i:
+	var poly: Array = seg["poly"]
+	return _road_key(poly[poly.size() / 2])
+
+func _chunk_node(base: Node3D, k: Vector2i) -> Node3D:
+	if _road_chunks.has(k) and is_instance_valid(_road_chunks[k]):
+		return _road_chunks[k]
+	var n := Node3D.new()
+	n.name = "RC_%d_%d" % [k.x, k.y]
+	base.add_child(n)
+	_road_chunks[k] = n
+	return n
+
+# Areas whose roads or junctions changed since the last call (and records the new state)
+func _roads_diff(net: RoadNetwork) -> Dictionary:
+	var new_seg: Dictionary = {}
+	for seg in net.segments.values():
+		new_seg[seg["id"]] = ["%d|%d|%d|%d|%s|%s|%s|%.2f" % [seg["start_id"], seg["end_id"], seg["type"], int(seg.get("elev", 0)), seg["is_bridge"], seg["p1"], seg["p2"], seg["length"]], _seg_home(seg)]
+	var new_node: Dictionary = {}
+	for node in net.nodes.values():
+		var parts: Array = []
+		for sid in node["segments"]:
+			parts.append("%d:%s" % [sid, new_seg[sid][0]])
+		parts.sort()
+		new_node[node["id"]] = ["%s|%s" % [node["pos"], ",".join(parts)], _road_key(node["pos"])]
+	var areas: Dictionary = {}
+	for sid in _seg_sig.keys():
+		if not new_seg.has(sid) or new_seg[sid][0] != _seg_sig[sid][0]:
+			areas[_seg_sig[sid][1]] = true
+	for sid in new_seg.keys():
+		if not _seg_sig.has(sid) or _seg_sig[sid][0] != new_seg[sid][0]:
+			areas[new_seg[sid][1]] = true
+	for nid in _node_sig.keys():
+		if not new_node.has(nid) or new_node[nid][0] != _node_sig[nid][0]:
+			areas[_node_sig[nid][1]] = true
+	for nid in new_node.keys():
+		if not _node_sig.has(nid) or _node_sig[nid][0] != new_node[nid][0]:
+			areas[new_node[nid][1]] = true
+			# a changed junction changes how far its roads are trimmed back
+			for sid in net.nodes[nid]["segments"]:
+				areas[new_seg[sid][1]] = true
+	_seg_sig = new_seg
+	_node_sig = new_node
+	return areas
 
 # Same trimming rule as the road ribbons (so junction edges meet the ribbons exactly)
 # Outward approach directions at a node (2D, x/z), sorted by angle, with half the full road width
@@ -2091,7 +2277,9 @@ func _spawn_arched_lamp(base_pos: Vector3, inward: Vector3, yaw: float) -> void:
 	B.spawn_box(roads_root, base_pos + Vector3(0, 0.4, 0), Vector3(0.42, 0.8, 0.42), yaw, B.mat_granite_dark)
 	B.spawn_beam(roads_root, base_pos + Vector3(0, 7.25, 0), base_pos + Vector3(0, 7.65, 0) + inward * 1.9, 0.14, B.mat_aluminum)
 	B.spawn_box(roads_root, base_pos + Vector3(0, 7.55, 0) + inward * 1.95, Vector3(0.55, 0.18, 0.90), yaw, B.mat_lamp_glow)
-	_lamp_pos.append(base_pos + Vector3(0, 7.45, 0) + inward * 1.95)
+	var lamps: PackedVector3Array = _chunk_lamps.get(_cur_chunk, PackedVector3Array())
+	lamps.append(base_pos + Vector3(0, 7.45, 0) + inward * 1.95)
+	_chunk_lamps[_cur_chunk] = lamps
 
 func _spawn_street_tree(pos: Vector3) -> void:
 	var h := fposmod(pos.x * 0.37 + pos.z * 0.23, 1.0)

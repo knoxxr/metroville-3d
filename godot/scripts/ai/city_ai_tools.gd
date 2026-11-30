@@ -146,6 +146,7 @@ static func describe(name: String, args: Dictionary) -> String:
 func execute(name: String, args: Dictionary) -> Dictionary:
 	_last_error = ""
 	var out: Dictionary
+	sim.begin_batch()   # many edits in one tool call → one stats refresh at the end
 	match name:
 		"get_city_status": out = get_city_status()
 		"inspect_area": out = inspect_area(args)
@@ -164,6 +165,7 @@ func execute(name: String, args: Dictionary) -> Dictionary:
 		"set_game_speed": out = set_game_speed(args)
 		"move_camera": out = move_camera(args)
 		_: out = {"ok": false, "error": "알 수 없는 도구: " + name}
+	sim.end_batch()
 	if not out.has("money"):
 		out["money"] = _money()
 	return out
