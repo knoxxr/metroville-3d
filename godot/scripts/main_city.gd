@@ -62,6 +62,8 @@ var _hover_valid: bool = false
 var _shot_path: String = ""
 var _shot_frames_left: int = -1
 var loading: LoadingScreen
+var ai_agent: CityAIAgent
+var ai_panel: AiChatPanel
 var _busy: bool = true        # startup or a world rebuild in progress: simulation and input paused
 var _booting: bool = true
 var _load_gen: int = 0
@@ -100,6 +102,14 @@ func _ready() -> void:
 	hud = SkylinesHUD.new()
 	add_child(hud)
 	hud.setup(sim)
+	# AI city-planning assistant (EXAONE): agent + chat panel
+	ai_agent = CityAIAgent.new()
+	add_child(ai_agent)
+	ai_agent.setup(sim, self)
+	ai_panel = AiChatPanel.new()
+	hud.add_side_panel(ai_panel)
+	ai_panel.setup(hud, ai_agent)
+	hud.ai_chat_toggled.connect(func(): ai_panel.toggle(not ai_panel.visible))
 	hud.speed_changed.connect(_set_speed)
 	hud.lighting_cycled.connect(_cycle_lighting)
 	hud.new_city_requested.connect(func(): _start_new_city())
@@ -825,6 +835,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F2: hud.toggle_milestone_panel()
 			KEY_F3: hud.toggle_stats_panel()
 			KEY_P: hud.toggle_policy_panel()
+			KEY_T: ai_panel.toggle(not ai_panel.visible)
 			KEY_L: _cycle_lighting()
 			KEY_M: _set_map_mode(not _map_mode)
 			KEY_F5: _save_slot(SaveSystem.QUICK)
@@ -1475,6 +1486,8 @@ func _parse_cli_screenshot_args() -> void:
 					sim.step_frame(1.0, 1.0)
 			"--preset=tutorial":
 				_start_tutorial()
+			"--preset=aichat":
+				_ai_chat_demo()
 			"--preset=flood":
 				sim.trigger_flood(2.6)
 				sim.state["flood_phase"] = "peak"
@@ -1644,6 +1657,22 @@ func _send_click(world: Vector3, button: int = MOUSE_BUTTON_LEFT) -> void:
 		mb.global_position = sp
 		Input.parse_input_event(mb)
 		await get_tree().process_frame
+
+# Scripted AI conversation (pair with a mock or real endpoint via EXAONE_BASE_URL / EXAONE_API_KEY)
+func _ai_chat_demo() -> void:
+	_shot_frames_left = -1
+	_start_new_city()
+	cam.snap_immediately()
+	ai_panel.toggle(true)
+	await get_tree().process_frame
+	var prompt := OS.get_environment("AI_PROMPT") if OS.has_environment("AI_PROMPT") else "고속도로 근처에 작은 주택가를 만들고 전기와 물도 공급해 줘"
+	await ai_agent.send(prompt)
+	print("AICHAT done history=%d segs=%d cells=%d buildings=%d money=%d" % [ai_agent.history.size(), sim.roads.segments.size(), sim.zones.cells.size(), sim.buildings.size(), int(sim.state["treasury"])])
+	_set_speed(5.0)
+	for i in range(240):
+		await get_tree().process_frame
+	_set_speed(0.0)
+	_shot_frames_left = 6
 
 func _autotest() -> void:
 	_shot_frames_left = -1
