@@ -117,6 +117,67 @@ static func vehicle(kind: String) -> ArrayMesh:
 				box(st, Vector3(sx, 0.85, -3.31), Vector3(0.30, 0.16, 0.04), TAIL)
 			_wheels(st, hw, 2.45, -1.9, 0.48)
 			_wheels(st, hw, -0.75, -0.75, 0.48)
+		"fire":
+			# 소방 펌프차: red body (paint), equipment lockers, ladder rack and light bar
+			var hw := 1.22
+			profile(st, [Vector2(2.0, 0.55), Vector2(3.5, 0.55), Vector2(3.55, 1.6), Vector2(3.3, 2.7), Vector2(2.0, 2.75)], hw, PAINT)
+			profile(st, [Vector2(2.9, 1.75), Vector2(3.42, 1.75), Vector2(3.22, 2.55), Vector2(2.8, 2.58)], hw * 0.92, GLASS)
+			box(st, Vector3(0, 1.55, -1.0), Vector3(hw * 2.0, 2.0, 5.8), PAINT)
+			box(st, Vector3(0, 1.2, -1.0), Vector3(hw * 2.04, 0.12, 5.6), CHROME)
+			box(st, Vector3(0, 2.75, -1.1), Vector3(0.9, 0.18, 5.4), CHROME)
+			for z in [-3.2, -2.2, -1.2, -0.2, 0.8]:
+				box(st, Vector3(0, 2.86, z), Vector3(0.9, 0.06, 0.08), CHROME)
+			box(st, Vector3(-0.45, 2.85, 2.6), Vector3(0.7, 0.18, 0.3), TAIL)
+			box(st, Vector3(0.45, 2.85, 2.6), Vector3(0.7, 0.18, 0.3), HEAD)
+			box(st, Vector3(0, 0.55, 0), Vector3(hw * 1.9, 0.28, 7.2), TRIM)
+			for sx in [-0.8, 0.8]:
+				box(st, Vector3(sx, 0.95, 3.56), Vector3(0.34, 0.16, 0.04), HEAD)
+				box(st, Vector3(sx, 0.85, -3.91), Vector3(0.30, 0.16, 0.04), TAIL)
+			_wheels(st, hw, 2.65, -2.2, 0.5)
+			_wheels(st, hw, -1.0, -1.0, 0.5)
+		"ambulance":
+			# 구급차: high-roof van, red stripe, light bar
+			var hw := 1.0
+			profile(st, [Vector2(-2.6, 0.40), Vector2(2.5, 0.40), Vector2(2.6, 0.95), Vector2(2.1, 1.45), Vector2(1.5, 1.6), Vector2(1.3, 2.45),
+				Vector2(-2.6, 2.45)], hw, PAINT)
+			profile(st, [Vector2(1.55, 1.5), Vector2(2.08, 1.42), Vector2(1.55, 2.1), Vector2(1.35, 2.1)], hw * 0.95, GLASS)
+			box(st, Vector3(0, 1.25, -0.5), Vector3(hw * 2.02, 0.22, 4.0), Color(0.85, 0.12, 0.10, 0.0))
+			box(st, Vector3(0, 1.75, -0.5), Vector3(hw * 2.02, 0.12, 4.0), Color(0.95, 0.62, 0.10, 0.0))
+			box(st, Vector3(-0.35, 2.55, 1.0), Vector3(0.55, 0.16, 0.3), TAIL)
+			box(st, Vector3(0.35, 2.55, 1.0), Vector3(0.55, 0.16, 0.3), HEAD)
+			box(st, Vector3(0, 0.44, 0), Vector3(hw * 2.0, 0.16, 5.1), TRIM)
+			for sx in [-0.66, 0.66]:
+				box(st, Vector3(sx, 0.85, 2.56), Vector3(0.36, 0.14, 0.04), HEAD)
+				box(st, Vector3(sx, 1.2, -2.62), Vector3(0.22, 0.4, 0.04), TAIL)
+			_wheels(st, hw, 1.65, -1.6, 0.38)
+		"police":
+			# 순찰차: sedan in paint colour with a blue/red light bar and blue stripe
+			var hw := 0.90
+			profile(st, [Vector2(-2.25, 0.32), Vector2(2.25, 0.32), Vector2(2.30, 0.62), Vector2(2.05, 0.86), Vector2(0.95, 0.94),
+				Vector2(-1.45, 0.98), Vector2(-2.20, 0.90), Vector2(-2.30, 0.62)], hw, PAINT)
+			profile(st, [Vector2(-1.35, 0.95), Vector2(0.92, 0.93), Vector2(0.30, 1.40), Vector2(-0.95, 1.42)], hw * 0.88, GLASS)
+			box(st, Vector3(0, 1.43, -0.32), Vector3(hw * 1.68, 0.05, 1.15), PAINT)
+			box(st, Vector3(0, 0.66, 0), Vector3(hw * 2.04, 0.14, 4.2), Color(0.10, 0.25, 0.70, 0.0))
+			box(st, Vector3(-0.3, 1.55, -0.2), Vector3(0.5, 0.14, 0.25), TAIL)
+			box(st, Vector3(0.3, 1.55, -0.2), Vector3(0.5, 0.14, 0.25), Color(0.25, 0.45, 1.0, 0.6))
+			box(st, Vector3(0, 0.36, 0), Vector3(hw * 2.02, 0.14, 4.5), TRIM)
+			for sx in [-0.62, 0.62]:
+				box(st, Vector3(sx, 0.72, 2.29), Vector3(0.36, 0.12, 0.04), HEAD)
+				box(st, Vector3(sx, 0.78, -2.29), Vector3(0.38, 0.12, 0.04), TAIL)
+			_wheels(st, hw, 1.38, -1.38, 0.33)
+		"garbage":
+			# 청소차: cab + rounded compactor body (paint colour)
+			var hw := 1.15
+			profile(st, [Vector2(1.9, 0.55), Vector2(3.3, 0.55), Vector2(3.32, 1.55), Vector2(3.05, 2.55), Vector2(1.9, 2.6)], hw, Color(0.92, 0.93, 0.94, 0.0))
+			profile(st, [Vector2(2.7, 1.65), Vector2(3.2, 1.65), Vector2(3.0, 2.4), Vector2(2.6, 2.42)], hw * 0.92, GLASS)
+			profile(st, [Vector2(-3.1, 0.8), Vector2(1.8, 0.8), Vector2(1.8, 2.9), Vector2(-2.6, 3.0), Vector2(-3.3, 2.4)], hw, PAINT)
+			box(st, Vector3(0, 2.0, -3.25), Vector3(hw * 1.9, 1.6, 0.4), TRIM)
+			box(st, Vector3(0, 0.55, 0), Vector3(hw * 1.9, 0.28, 6.6), TRIM)
+			for sx in [-0.8, 0.8]:
+				box(st, Vector3(sx, 0.95, 3.33), Vector3(0.34, 0.16, 0.04), HEAD)
+				box(st, Vector3(sx, 0.85, -3.45), Vector3(0.30, 0.16, 0.04), TAIL)
+			_wheels(st, hw, 2.45, -1.9, 0.48)
+			_wheels(st, hw, -0.75, -0.75, 0.48)
 		"bus":
 			var hw := 1.25
 			box(st, Vector3(0, 1.75, 0), Vector3(hw * 2.0, 2.6, 11.6), PAINT)

@@ -28,6 +28,9 @@ var _pending_tile_t: float = 0.0
 var _autosave_t: float = 0.0
 const AUTOSAVE_SECONDS: float = 300.0
 const REDEVELOP_R: float = 70.0
+const DISTRICT_R: float = 56.0
+var _uline_a: Vector3 = Vector3.INF
+var _district_paint_id: int = 0
 const QUALITY_NAMES := ["낮음", "중간", "높음", "최고"]
 const SETTINGS_PATH := "user://settings.cfg"
 
@@ -152,6 +155,8 @@ func _ready() -> void:
 	sim.scenario_finished.connect(func(won, text): hud.show_scenario_result(won, text))
 	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
 	sim.zones_changed.connect(func(): _zones_dirty = true)   # refreshed once per frame in _process
+	sim.districts_changed.connect(func(): renderer.refresh_districts(sim))
+	sim.utility_changed.connect(func(): renderer.refresh_utility(sim))
 	sim.building_added.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_updated.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_removed.connect(func(bid): if not _busy: renderer.remove_building(bid))
@@ -340,6 +345,7 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 	# Zoning grid visible whenever placing roads/zones (like classic city builders)
 	var show_grid := _tool == "zone" or _tool == "road" or renderer.get_info_mode() == "zoning"
 	renderer.set_zones_visible(show_grid, sim)
+	renderer.set_district_overlay(_tool == "district", sim)
 
 func _is_line_tool() -> bool:
 	return _tool == "metro" or _tool == "bus"
@@ -441,6 +447,7 @@ func _update_line_hover() -> void:
 		renderer.update_road_preview([])
 
 func _cancel_draw() -> void:
+	_uline_a = Vector3.INF
 	_draw_has_start = false
 	_draw_has_mid = false
 	_painting = 0
@@ -696,6 +703,34 @@ func _update_hover() -> void:
 				hud.hide_tooltip()
 			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
 				_paint_at(_hover_world)
+		"uline":
+			var kname: String = UtilityNet.KINDS[_sub]["name"]
+			var col := Color(0.98, 0.82, 0.25, 0.9) if _sub == "power" else Color(0.35, 0.75, 1.0, 0.9)
+			renderer.show_brush(_hover_world, UtilityNet.END_SNAP * 0.5, col)
+			var tgt := sim.util.endpoint_target(sim, _hover_world, _sub)
+			var tname: String = {"road": "도로", "building": "시설", "line": "다른 선 끝", "": "연결 대상 없음"}[tgt]
+			if _uline_a == Vector3.INF:
+				renderer.update_road_preview([])
+				hud.show_tooltip("%s 시작점 클릭 — %s" % [kname, tname], _mouse_pos)
+			else:
+				var ev := sim.evaluate_utility_line(_sub, _uline_a, _hover_world)
+				var pts: Array[Vector3] = [_uline_a, _hover_world]
+				renderer.update_road_preview(pts, 1.4, ev["valid"])
+				hud.show_tooltip("%s %.0fm · ₩%s → %s%s\n오른쪽 클릭: 취소" % [kname, Vector2(_uline_a.x - _hover_world.x, _uline_a.z - _hover_world.z).length(),
+					SkylinesHUD._fmt_num(int(ev["cost"])), tname, "" if ev["valid"] else "\n✖ " + str(ev["reason"])], _mouse_pos)
+		"district":
+			var did := sim.districts.at(_hover_world)
+			var col: Color = Color(0.95, 0.45, 0.45, 0.9) if _sub == "erase" else (Districts.COLORS[int(sim.districts.get_d(did).get("color_idx", 0))] if did > 0 else Color(0.85, 0.75, 1.0))
+			renderer.show_brush(_hover_world, DISTRICT_R, col)
+			if _sub == "erase":
+				hud.show_tooltip("드래그: 지구 해제", _mouse_pos)
+			elif did > 0:
+				hud.show_tooltip("%s — 드래그해 넓히기 · 클릭: 지구 정보" % sim.districts.get_d(did)["name"], _mouse_pos)
+			else:
+				hud.show_tooltip("빈 땅: 클릭·드래그해 새 지구 만들기", _mouse_pos)
+			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
+				_last_paint_pos = _hover_world
+				sim.paint_district(_hover_world, DISTRICT_R, 0 if _sub == "erase" else _district_paint_id)
 		"redevelop":
 			var cands := sim.redevelop_candidates(_hover_world, REDEVELOP_R)
 			renderer.show_brush(_hover_world, REDEVELOP_R, Color(0.95, 0.55, 0.2, 0.9))
@@ -736,6 +771,26 @@ func _update_hover() -> void:
 			elif ev["snapped"]:
 				tip += "\n도로에 정렬됨 · R 회전"
 			hud.show_tooltip(tip, _mouse_pos)
+		"oneway":
+			var on := sim.roads.nearest_on_segments(_hover_world, 14.0)
+			var sid := -1
+			if not on.is_empty() and on["dist"] < RoadNetwork.half_total_width(sim.roads.segments[on["seg_id"]]["type"]) + 1.5:
+				sid = on["seg_id"]
+			renderer.set_hover(sim, -1, sid)
+			if sid > 0:
+				var sg: Dictionary = sim.roads.segments[sid]
+				var ow := int(sg.get("oneway", 0))
+				var pts: Array[Vector3] = []
+				if ow != 0:
+					# preview arrow along the permitted direction
+					var t0 := 0.2 if ow == 1 else 0.8
+					var t1 := 0.8 if ow == 1 else 0.2
+					pts = [sim.roads.sample_pos(sg, t0), sim.roads.sample_pos(sg, t1)]
+				renderer.update_road_preview(pts, 0.8, true)
+				hud.show_tooltip("%s · 클릭: %s · ₩%d" % [["양방향", "일방통행 (화살표 방향)", "일방통행 (화살표 방향)"][absi(ow)], ["일방통행으로", "반대 방향으로", "양방향으로"][[0, 1, -1].find(ow)], CitySimulation.ONEWAY_COST], _mouse_pos)
+			else:
+				renderer.update_road_preview([])
+				hud.hide_tooltip()
 		"bulldoze", "upgrade":
 			var b := _pick_building(_mouse_pos) if _tool == "bulldoze" else {}
 			var seg_id := -1
@@ -882,7 +937,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if hud.is_pointer_over_ui(mb.position):
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
-			if _tool == "road" and mb.pressed:
+			if (_tool == "road" or _tool == "uline") and mb.pressed:
 				_cancel_draw()
 			elif _is_line_tool() and mb.pressed:
 				_finish_line()
@@ -901,6 +956,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _tool == "inspect" and cam.left_drag_moved_px < 8.0:
 				var b := _pick_building(mb.position)
 				hud.show_inspector(b)
+				if b.is_empty():
+					var gh := _raycast_ground(mb.position)
+					if gh["hit"] and sim.districts.at(gh["pos"]) > 0:
+						hud.show_district(sim.districts.at(gh["pos"]))
 			return
 		var hit := _raycast_ground(mb.position)
 		if not hit["hit"]:
@@ -919,6 +978,30 @@ func _unhandled_input(event: InputEvent) -> void:
 				sim.place_complex(_sub, hit["pos"], _build_yaw)
 			"redevelop":
 				sim.redevelop_at(hit["pos"], REDEVELOP_R)
+			"uline":
+				if _uline_a == Vector3.INF:
+					if sim.util.endpoint_target(sim, hit["pos"], _sub) == "":
+						sim.notify.emit("발전·취수 시설, 도로 또는 다른 선의 끝에서 시작하세요", "error")
+					else:
+						_uline_a = hit["pos"]
+				elif sim.build_utility_line(_sub, _uline_a, hit["pos"]) == "":
+					# chain: the next line starts where this one ended
+					_uline_a = hit["pos"]
+			"district":
+				_painting = 1
+				_last_paint_pos = hit["pos"]
+				if _sub == "erase":
+					_district_paint_id = 0
+					sim.paint_district(hit["pos"], DISTRICT_R, 0)
+				else:
+					var did := sim.districts.at(hit["pos"])
+					if did > 0:
+						_district_paint_id = did
+						sim.paint_district(hit["pos"], DISTRICT_R, did)
+					else:
+						_district_paint_id = sim.create_district(hit["pos"], DISTRICT_R)
+					if _district_paint_id > 0:
+						hud.show_district(_district_paint_id)
 			"newtown":
 				if sim.build_new_town(hit["pos"], _build_yaw):
 					renderer.update_road_preview([])
@@ -934,6 +1017,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					sim.bulldoze_at(hit["pos"])
 				renderer.clear_hover(sim)
+			"oneway":
+				var on1 := sim.roads.nearest_on_segments(hit["pos"], 14.0)
+				if not on1.is_empty():
+					sim.toggle_oneway(on1["seg_id"])
 			"upgrade":
 				var on := sim.roads.nearest_on_segments(hit["pos"], 14.0)
 				if not on.is_empty():
@@ -1547,6 +1634,59 @@ func _parse_cli_screenshot_args() -> void:
 			"--preset=industry":
 				cam.target = Vector3(TerrainField.WORLD_CENTER - 330.0, 30.0, TerrainField.WORLD_CENTER - 270.0)
 				cam.yaw_deg = 200.0; cam.pitch_deg = 22.0; cam.distance = 170.0
+			"--preset=district":
+				# industrial land split west→east into three specialised districts, a named residential 동, district tool on
+				sim.state["unlock_all"] = true
+				var inds: Array = sim.buildings.filter(func(b): return b["type"] == "ind")
+				inds.sort_custom(func(a, b): return a["pos"].x < b["pos"].x)
+				var specs := ["agri", "logistics", "hightech"]
+				var centre := Vector3.ZERO
+				for gi in range(3):
+					var grp: Array = inds.slice(gi * inds.size() / 3, (gi + 1) * inds.size() / 3)
+					if grp.is_empty():
+						continue
+					var c := Vector3.ZERO
+					for b in grp:
+						c += b["pos"]
+					c /= float(grp.size())
+					centre += c / 3.0
+					var did := sim.create_district(c, 70.0, "")
+					sim.set_district_spec(did, specs[gi])
+				var did2 := sim.create_district(Vector3(TerrainField.WORLD_CENTER + 80.0, 0.0, TerrainField.WORLD_CENTER), 200.0, "")
+				sim.set_district_policy(did2, "walk", true)
+				renderer.flush_build_queue(true)
+				_on_tool_selected("district", "paint")
+				cam.target = centre + Vector3(0, 20, 0)
+				cam.yaw_deg = 200.0; cam.pitch_deg = 34.0; cam.distance = 330.0
+			"--preset=utility":
+				# a reservoir and lines across open land, power info view
+				sim.state["unlock_all"] = true
+				sim.state["treasury"] = 2000000
+				var ut := CityAITools.new(sim, null)
+				ut.execute("place_building", {"type": "reservoir", "x": 330, "y": -300})
+				ut.execute("place_building", {"type": "wind", "x": 520, "y": -620})
+				renderer.refresh_utility(sim)
+				renderer.flush_build_queue(true)
+				cam.target = CityAITools.to_world(380, -560) + Vector3(0, 25, 0)
+				cam.yaw_deg = 150.0; cam.pitch_deg = 30.0; cam.distance = 330.0
+			"--preset=traffic":
+				# one-way street + signal queue at a busy crossroads, seen from street level
+				var best := -1
+				var cc := Vector3(TerrainField.WORLD_CENTER, 0, TerrainField.WORLD_CENTER)
+				for nid in sim.roads.nodes.keys():
+					if sim.roads.is_signalized(nid) and (best < 0 or sim.roads.nodes[nid]["pos"].distance_to(cc) < sim.roads.nodes[best]["pos"].distance_to(cc)):
+						best = nid
+				for s in sim.roads.segments.values():
+					if int(s["type"]) == RoadNetwork.RoadType.TWO_LANE and (s["start_id"] == best or s["end_id"] == best):
+						sim.set_oneway(s["id"], 1 if s["end_id"] == best else -1)
+						break
+				for i in range(int(OS.get_environment("MV_SVC_STEPS")) if OS.has_environment("MV_SVC_STEPS") else 120):
+					sim.step_frame(0.1, 1.0)
+				sim.state["time_hours"] = 13.0
+				if best > 0:
+					cam.target = sim.roads.nodes[best]["pos"] + Vector3(0, 2, 0)
+				cam.yaw_deg = float(OS.get_environment("MV_YAW")) if OS.has_environment("MV_YAW") else 35.0; cam.pitch_deg = float(OS.get_environment("MV_PITCH")) if OS.has_environment("MV_PITCH") else 68.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 110.0
+				_speed_mult = 0.0
 			"--preset=factory":
 				var west: Dictionary = {}
 				for b in sim.buildings:
@@ -1555,11 +1695,33 @@ func _parse_cli_screenshot_args() -> void:
 				if not west.is_empty():
 					cam.target = west["pos"] + Vector3(0, 28, 0)
 				cam.yaw_deg = 270.0; cam.pitch_deg = 14.0; cam.distance = 130.0
+			"--preset=services":
+				# a fire ~500 m from the station: follow the engine on its way, ambulances/patrols/cargo around
+				var fs: Dictionary = {}
+				for b in sim.buildings:
+					if b["type"] == "fire":
+						fs = b
+						break
+				var tgt: Dictionary = {}
+				for b in sim.buildings:
+					if b["zoned"] and b["status"] == "active" and not fs.is_empty():
+						var dd := Vector2(b["pos"].x - fs["pos"].x, b["pos"].z - fs["pos"].z).length()
+						if dd > 380.0 and dd < 600.0:
+							tgt = b
+							break
+				if not tgt.is_empty():
+					sim.ignite(tgt)
+					for i in range(int(OS.get_environment("MV_SVC_STEPS")) if OS.has_environment("MV_SVC_STEPS") else 50):
+						sim.step_frame(0.1, 1.0)
+					for u in sim.fleet.units:
+						if u["svc"] == "fire":
+							cam.target = u["pos"] + Vector3(0, 3, 0)
+				cam.yaw_deg = 30.0; cam.pitch_deg = 30.0; cam.distance = 75.0
+				_speed_mult = 0.0
 			"--preset=fire":
 				for b in sim.buildings:
 					if b["type"] == "res_high" and b["status"] == "active":
-						b["status"] = "burning"
-						b["burn_t"] = 0.0
+						sim.ignite(b)
 						renderer.update_building(b)
 						cam.target = b["pos"] + Vector3(0, b["h"] * 0.8, 0)
 						break

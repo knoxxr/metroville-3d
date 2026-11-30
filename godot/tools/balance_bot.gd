@@ -118,7 +118,8 @@ func _init() -> void:
 			sim.buildings.size(), aband, probs, s["milestone"], s["power_use"], s["power_prod"], s["water_use"], s["water_prod"],
 			s["goods_ratio"], s["avg_land_value"], s["traffic_flow"]]
 			+ " pm=%.0f gar=%.2f sew=%.2f old=%.2f price=%d pir=%.1f" % [s["pm25"], s["garbage_ratio"], s["sewage_untreated"],
-			float(s["n_old"]) / maxf(1.0, float(s["n_child"]) + float(s["n_work"]) + float(s["n_old"])), int(s["house_price"]), s["pir"]])
+			float(s["n_old"]) / maxf(1.0, float(s["n_child"]) + float(s["n_work"]) + float(s["n_old"])), int(s["house_price"]), s["pir"]]
+			+ " nogrid=%d lowp=%d lines=%d" % [int(s.get("util_nogrid", 0)), int(s.get("util_lowpress", 0)), sim.util.lines.size()])
 	var by_type := {}
 	for b in sim.buildings:
 		by_type[b["type"]] = by_type.get(b["type"], 0) + 1

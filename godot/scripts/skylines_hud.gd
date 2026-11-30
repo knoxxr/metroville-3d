@@ -41,7 +41,7 @@ const INFOVIEWS := [
 	["school", "학군", "edu"], ["age", "건물 연령", "age"], ["flood", "침수 위험", "water"]
 ]
 const INFO_LEGEND := {
-	"none": "", "power": "초록: 전력 공급 · 빨강: 정전 · 노랑: 발전소", "water": "파랑: 급수 · 빨강: 단수 · 하늘색: 취수장",
+	"none": "", "power": "초록: 전력 공급 · 빨강: 정전 · 보라: 전력망 미연결 · 노랑: 발전소", "water": "파랑: 급수 · 빨강: 단수 · 주황: 수압 부족 · 하늘색: 취수장·배수지",
 	"traffic": "도로 색: 초록 원활 → 빨강 정체", "landvalue": "빨강 낮음 → 초록 높음 (서비스·공원↑ 오염↓)",
 	"happiness": "빨강 불만 → 초록 행복", "pollution": "갈색: 산업 오염 범위 (주거지 근처 금지)",
 	"level": "연보라 Lv.1 → 진보라 최고 레벨", "fire": "주황: 소방서 커버리지", "police": "파랑: 경찰서 커버리지",
@@ -190,6 +190,8 @@ func reset_tools() -> void:
 
 func refresh_telemetry(sim: CitySimulation) -> void:
 	var s: Dictionary = sim.state
+	if _dist_panel != null and _dist_panel.visible:
+		_sync_district()
 	var hh: int = int(floor(s["time_hours"])) % 24
 	var mm: int = int(floor((s["time_hours"] - floor(s["time_hours"])) * 60.0))
 	_lbl_city.text = s["city_name"]
@@ -337,6 +339,7 @@ func _build_ui() -> void:
 	_build_milestone_panel()
 	_build_stats_panel()
 	_build_policy_panel()
+	_build_district_panel()
 	_build_scenario_panels()
 	_build_tutorial_panel()
 	_build_menu_panel()
@@ -656,6 +659,9 @@ func _select_category(cat: String) -> void:
 			var up := _item_card("upgrade", "upgrade", "도로 업그레이드", "차액의 60%", "기존 도로를 클릭해 선택한 도로 등급으로 교체")
 			up.pressed.connect(func(): _pick_item("upgrade"); tool_selected.emit("upgrade", _last_road))
 			_tray_items.add_child(up)
+			var ow := _item_card("oneway", "traffic", "일방통행", "₩%d" % CitySimulation.ONEWAY_COST, "도로를 클릭할 때마다 양방향 → 일방통행(정방향) → 일방통행(역방향) → 양방향\n일방통행은 교통 용량 +35%%, 대신 돌아가는 길이 생깁니다\n신호교차로(인도가 있는 3갈래 이상)는 신호 대기 시간이 경로에 반영됩니다")
+			ow.pressed.connect(func(): _pick_item("oneway"); tool_selected.emit("oneway", ""))
+			_tray_items.add_child(ow)
 			var bs := _opt_button("straight", "straight", "직선 도로", not _curved)
 			bs.pressed.connect(func(): _curved = false; _refresh_opts(); road_curve_changed.emit(false))
 			var bc := _opt_button("curve", "curve", "곡선 도로 (시작 → 곡률점 → 끝)", _curved)
@@ -719,12 +725,15 @@ func _select_category(cat: String) -> void:
 			_pick_item("bus")
 			tool_selected.emit("bus", "")
 		"power":
-			_tray_title.text = "전력 — 발전소는 도시 전체 전력망에 공급합니다"
+			_tray_title.text = "전력 — 배전선은 도로를 따라 깔립니다. 도로가 끊긴 곳·외딴 발전소는 송전선으로 이으세요"
 			_add_build_card("wind", "power")
 			_add_build_card("solar", "power")
+			_add_line_card("power")
 		"water":
-			_tray_title.text = "수도 — 취수장은 강·호숫가에 · 빗물펌프장은 장마철 저지대 침수를 막습니다"
+			_tray_title.text = "수도 — 상수도관은 도로를 따라 깔리고 수압은 취수장·배수지에서 %.1fkm까지 · 외딴 취수장은 상수도관으로" % (UtilityNet.WATER_REACH / 1000.0)
 			_add_build_card("water", "water")
+			_add_build_card("reservoir", "water")
+			_add_line_card("water")
 			_add_build_card("drain_pump", "water")
 		"env":
 			_tray_title.text = "환경 — 쓰레기·하수 처리 (기피시설: 주변 지가·행복도 하락, 주거지와 떨어뜨리세요)"
@@ -740,6 +749,13 @@ func _select_category(cat: String) -> void:
 			nt.set_meta("zone", ZoneGrid.Zone.RES_HIGH)
 			nt.pressed.connect(func(): _pick_item("newtown"); tool_selected.emit("newtown", ""))
 			_tray_items.add_child(nt)
+			var dc := _item_card("district_paint", "map", "지구(동) 지정", "무료", "땅을 칠해 '○○동' 지구를 만듭니다. 빈 곳에서 시작하면 새 지구, 기존 지구 안에서 시작하면 넓히기\n지구마다 정책·산업 특화를 따로 정할 수 있습니다 (인구 350명부터)", Color(0.85, 0.65, 1.0))
+			dc.pressed.connect(func(): _pick_item("district_paint"); tool_selected.emit("district", "paint"))
+			_tray_items.add_child(dc)
+			_add_build_card("cargo_terminal", "city")
+			var de := _item_card("district_erase", "bulldoze", "지구 해제", "", "칠한 곳을 지구에서 뺍니다", Color(0.9, 0.45, 0.45))
+			de.pressed.connect(func(): _pick_item("district_erase"); tool_selected.emit("district", "erase"))
+			_tray_items.add_child(de)
 			_pick_item("redevelop")
 			tool_selected.emit("redevelop", "")
 		"health":
@@ -792,6 +808,15 @@ func _add_build_card(btype: String, icon: String) -> void:
 	if _item_buttons.size() == 1:
 		_pick_item(btype)
 		tool_selected.emit("build", btype)
+
+func _add_line_card(kind: String) -> void:
+	var k: Dictionary = UtilityNet.KINDS[kind]
+	var tip := "%s\n두 지점을 클릭해 연결 (발전소·취수장·도로·다른 선 끝에 붙습니다)\n₩%d/m · 유지비 ₩%d/km·일 · 최대 %.0fkm\n오른쪽 클릭: 취소 · 철거 도구로 선을 지울 수 있습니다" % [k["name"], int(k["cost_m"]), int(k["upkeep_km"]), UtilityNet.MAX_LEN / 1000.0]
+	if kind == "water":
+		tip += "\n관로 길이도 수압 거리에 포함됩니다"
+	var card := _item_card("uline_" + kind, "power" if kind == "power" else "water", k["name"], "₩%d/m" % int(k["cost_m"]), tip, Color(0.98, 0.82, 0.25) if kind == "power" else Color(0.35, 0.75, 1.0))
+	card.pressed.connect(func(): _pick_item("uline_" + kind); tool_selected.emit("uline", kind))
+	_tray_items.add_child(card)
 
 func _pick_item(key: String) -> void:
 	_active_item = key
@@ -896,7 +921,7 @@ func set_active_infoview(key: String) -> void:
 func _build_econ_panel() -> void:
 	_econ_panel = _panel()
 	_econ_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_econ_panel.offset_left = -330; _econ_panel.offset_right = 330; _econ_panel.offset_top = -270; _econ_panel.offset_bottom = 200
+	_econ_panel.offset_left = -340; _econ_panel.offset_right = 340; _econ_panel.offset_top = -330; _econ_panel.offset_bottom = 300
 	_econ_panel.visible = false
 	_root.add_child(_reg(_econ_panel))
 	var vb := VBoxContainer.new()
@@ -921,7 +946,7 @@ func _build_econ_panel() -> void:
 	for k in [["income_res", "주거세"], ["income_com", "상업세"], ["income_ind", "산업세"], ["income_off", "업무세"], ["income_transit", "대중교통 운임"]]:
 		_econ_labels[k[0]] = _econ_row(left, k[1])
 	right.add_child(_label("지출 (일)", 13, Color(1.0, 0.5, 0.48)))
-	for k in [["upkeep_roads", "도로 유지비"], ["upkeep_services", "공공시설·발전소·역 유지비"], ["upkeep_transit", "선로·버스 운영비"], ["upkeep_policy", "정책 비용"], ["upkeep_import", "상품 수입 비용"]]:
+	for k in [["upkeep_roads", "도로 유지비"], ["upkeep_services", "공공시설·발전소·역 유지비"], ["upkeep_transit", "선로·버스 운영비"], ["upkeep_policy", "정책 비용"], ["upkeep_import", "상품 수입 비용"], ["upkeep_loans", "대출 상환"]]:
 		_econ_labels[k[0]] = _econ_row(right, k[1])
 	_econ_labels["daily_net"] = _econ_row(right, "순이익")
 
@@ -958,6 +983,39 @@ func _build_econ_panel() -> void:
 	_econ_graph.custom_minimum_size = Vector2(620, 70)
 	_econ_graph.draw.connect(_draw_econ_graph)
 	vb.add_child(_econ_graph)
+	# Bank (은행): credit grade and the three loan products
+	var bh := HBoxContainer.new()
+	vb.add_child(bh)
+	var bt := _label("은행 · 대출", 13, Color(0.70, 0.88, 1.0))
+	bt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bh.add_child(bt)
+	_econ_labels["credit"] = _label("", 12, TEXT_DIM)
+	bh.add_child(_econ_labels["credit"])
+	for d in CitySimulation.LOANS:
+		var row := HBoxContainer.new()
+		vb.add_child(row)
+		var lab := _label("", 12, Color.WHITE)
+		lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.add_child(lab)
+		var btn := Button.new()
+		btn.custom_minimum_size = Vector2(88, 26)
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.add_theme_font_size_override("font_size", 12)
+		_style_btn(btn, BTN_BG, 6)
+		var lid: String = d["id"]
+		btn.pressed.connect(func():
+			if _sim == null:
+				return
+			if _sim.active_loan(lid).is_empty():
+				if _sim.take_loan(lid) == "":
+					toast("%s 실행: ₩%s 입금" % [d["name"], _fmt_num(d["amount"])])
+			else:
+				if _sim.repay_loan(lid) == "":
+					toast("%s 조기 상환 완료" % d["name"])
+			_refresh_econ(_sim.state))
+		row.add_child(btn)
+		_econ_labels["loan_" + lid] = [lab, btn]
 
 func _econ_row(parent: VBoxContainer, name_s: String) -> Label:
 	var h := HBoxContainer.new()
@@ -972,7 +1030,7 @@ func _econ_row(parent: VBoxContainer, name_s: String) -> Label:
 func _refresh_econ(s: Dictionary) -> void:
 	for k in ["income_res", "income_com", "income_ind", "income_off", "income_transit"]:
 		(_econ_labels[k] as Label).text = "+₩" + _fmt_num(s[k])
-	for k in ["upkeep_roads", "upkeep_services", "upkeep_transit", "upkeep_policy", "upkeep_import"]:
+	for k in ["upkeep_roads", "upkeep_services", "upkeep_transit", "upkeep_policy", "upkeep_import", "upkeep_loans"]:
 		(_econ_labels[k] as Label).text = "-₩" + _fmt_num(s[k])
 	var net: int = s["daily_net"]
 	var nl: Label = _econ_labels["daily_net"]
@@ -982,6 +1040,22 @@ func _refresh_econ(s: Dictionary) -> void:
 	(_econ_labels["edu"] as Label).text = "교육: 미교육 %d%% · 초등 %d%% · 고등 %d%% · 대졸 %d%%  |  고용 %s / 노동력 %s / 일자리 %s · 실업률 %d%%" % [
 		int(s["edu_unedu"] * 100.0), int(s["edu_basic"] * 100.0), int(s["edu_well"] * 100.0), int(s["edu_high"] * 100.0),
 		_fmt_num(s["employed"]), _fmt_num(s["workforce"]), _fmt_num(s["total_jobs"]), int(s["unemployment"] * 100.0)]
+	if _sim != null:
+		(_econ_labels["credit"] as Label).text = "신용등급 %s · 대출 잔액 ₩%s%s" % [_sim.credit_grade(), _fmt_num(_sim.total_debt()), (" · 연체 %d일" % int(s["missed"])) if int(s["missed"]) > 0 else ""]
+		for d in CitySimulation.LOANS:
+			var pair: Array = _econ_labels["loan_" + d["id"]]
+			var lab: Label = pair[0]
+			var btn: Button = pair[1]
+			var ln := _sim.active_loan(d["id"])
+			if ln.is_empty():
+				var o := _sim.loan_offer(d["id"])
+				lab.text = "%s (%s) ₩%s · 연 %.1f%% · %d일 · 하루 ₩%s%s" % [d["name"], d["bank"], _fmt_num(d["amount"]), float(o["rate"]) * 100.0, int(o["days"]), _fmt_num(int(o["daily"])), ("\n  " + str(o["why"])) if str(o["why"]) != "" else ""]
+				btn.text = "대출 받기"
+				btn.disabled = str(o["why"]) != ""
+			else:
+				lab.text = "%s 이용 중 · 남은 %d일 · 하루 ₩%s · 잔액 ₩%s" % [d["name"], int(ln["left"]), _fmt_num(int(ln["daily"])), _fmt_num(int(ln["remain"]))]
+				btn.text = "조기 상환 ₩%s" % _fmt_num(_sim.payoff_amount(d["id"]))
+				btn.disabled = int(s["treasury"]) < _sim.payoff_amount(d["id"])
 	(_econ_labels["util"] as Label).text = "전력 %d / %d MW · 수도 %d / %d ㎥ · 평균 지가 %d · 교통 흐름 %d%%\n대중교통 분담률 %d%% · 하루 이용객 %s명 · 지하철 %d개 노선 · 버스 %d개 노선" % [
 		int(s["power_use"]), int(s["power_prod"]), int(s["water_use"]), int(s["water_prod"]), int(s["avg_land_value"]), int(s["traffic_flow"] * 100.0),
 		int(s["transit_share"] * 100.0), _fmt_num(s["transit_riders"]), _sim.metro_lines.size() if _sim != null else 0, _sim.bus_lines.size() if _sim != null else 0]
@@ -1299,6 +1373,99 @@ func is_policy_or_stats_open() -> bool:
 # ---------------------------------------------------------------------------
 # Policies (정책)
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# District (동) panel: name, statistics, district policies and industry specialisation
+# ---------------------------------------------------------------------------
+var _dist_panel: PanelContainer
+var _dist_id: int = 0
+var _dist_name: LineEdit
+var _dist_stats: Label
+var _dist_checks: Dictionary = {}
+var _dist_spec: OptionButton
+var _dist_syncing: bool = false
+
+func _build_district_panel() -> void:
+	_dist_panel = _panel()
+	_dist_panel.anchor_left = 0.0; _dist_panel.anchor_top = 0.0
+	_dist_panel.offset_left = 14; _dist_panel.offset_top = 70; _dist_panel.offset_right = 404; _dist_panel.offset_bottom = 560
+	_dist_panel.visible = false
+	_root.add_child(_reg(_dist_panel))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 5)
+	_dist_panel.add_child(vb)
+	var head := HBoxContainer.new()
+	vb.add_child(head)
+	head.add_child(_label("지구", 15, Color(0.85, 0.75, 1.0)))
+	_dist_name = LineEdit.new()
+	_dist_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dist_name.max_length = 12
+	_dist_name.tooltip_text = "이름을 바꾸고 Enter"
+	_dist_name.text_submitted.connect(func(t):
+		if _sim != null and _dist_id > 0:
+			_sim.rename_district(_dist_id, t)
+		_dist_name.release_focus())
+	head.add_child(_dist_name)
+	var x := _icon_btn("bulldoze", Vector2(28, 28), "닫기", Color(0.5, 0.16, 0.18))
+	x.pressed.connect(func(): _dist_panel.visible = false)
+	head.add_child(x)
+	_dist_stats = _label("", 12, TEXT_DIM)
+	_dist_stats.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vb.add_child(_dist_stats)
+	vb.add_child(_label("지구 정책 (이 지구에만 적용 · 비용은 지구 인구에 비례)", 13, Color(0.70, 0.88, 1.0)))
+	for k in Districts.POLICIES.keys():
+		var p: Dictionary = Districts.POLICIES[k]
+		var cb := CheckBox.new()
+		cb.text = "%s — %s" % [p["name"], p["desc"]]
+		cb.add_theme_font_size_override("font_size", 12)
+		cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		cb.custom_minimum_size = Vector2(360, 0)
+		cb.focus_mode = Control.FOCUS_NONE
+		var pk: String = k
+		cb.toggled.connect(func(on):
+			if not _dist_syncing and _sim != null and _dist_id > 0:
+				_sim.set_district_policy(_dist_id, pk, on))
+		vb.add_child(cb)
+		_dist_checks[k] = cb
+	vb.add_child(_label("산업 특화 (지구 안 준공업 지역)", 13, Color(0.70, 0.88, 1.0)))
+	_dist_spec = OptionButton.new()
+	_dist_spec.focus_mode = Control.FOCUS_NONE
+	_dist_spec.add_theme_font_size_override("font_size", 12)
+	for sk in Districts.SPECS.keys():
+		_dist_spec.add_item("%s%s" % [Districts.SPECS[sk]["name"], (" — " + Districts.SPECS[sk]["desc"]) if sk != "" else ""])
+		_dist_spec.set_item_metadata(_dist_spec.item_count - 1, sk)
+	_dist_spec.item_selected.connect(func(i):
+		if not _dist_syncing and _sim != null and _dist_id > 0:
+			if not _sim.set_district_spec(_dist_id, str(_dist_spec.get_item_metadata(i))):
+				_sync_district())
+	vb.add_child(_dist_spec)
+
+func show_district(id: int) -> void:
+	_dist_id = id
+	_dist_panel.visible = id > 0
+	_sync_district()
+
+func _sync_district() -> void:
+	if _sim == null or _dist_id <= 0 or not _dist_panel.visible:
+		return
+	var d := _sim.districts.get_d(_dist_id)
+	if d.is_empty():
+		_dist_panel.visible = false
+		return
+	_dist_syncing = true
+	if not _dist_name.has_focus():
+		_dist_name.text = d["name"]
+	for k in _dist_checks.keys():
+		(_dist_checks[k] as CheckBox).button_pressed = (d["policies"] as Dictionary).has(k)
+	for i in range(_dist_spec.item_count):
+		if str(_dist_spec.get_item_metadata(i)) == str(d["spec"]):
+			_dist_spec.select(i)
+	_dist_syncing = false
+	var st: Dictionary = _sim.district_stats.get(_dist_id, {})
+	var nb: int = int(st.get("buildings", 0))
+	_dist_stats.text = "면적 %.2f㎢ · 건물 %d동 · 인구 %s명 · 일자리 %s개\n평균 행복도 %d%% · 평균 지가 %d" % [
+		float(_sim.districts.cell_count(_dist_id)) * Districts.CELL * Districts.CELL / 1000000.0, nb, _fmt_num(int(st.get("pop", 0))), _fmt_num(int(st.get("jobs", 0))),
+		int(100.0 * float(st.get("happy_sum", 0.0)) / float(maxi(nb, 1))), int(float(st.get("lv_sum", 0.0)) / float(maxi(nb, 1)))]
+
 func _build_policy_panel() -> void:
 	_policy_panel = _panel()
 	_policy_panel.set_anchors_preset(Control.PRESET_CENTER)
@@ -1588,7 +1755,27 @@ func _refresh_inspector(b: Dictionary) -> void:
 		lines.append("취수량 %d ㎥" % int(sp["wat"]))
 	if sp.has("radius"):
 		lines.append("커버리지 반경 %dm · 유지비 ₩%d/일" % [int(sp["radius"]), sp["upkeep"]])
+	if ServiceFleet.UNITS.has(b["type"]) and _sim != null:
+		var vname: String = {"fire": "소방차", "hospital": "구급차", "police": "순찰차", "landfill": "청소차", "incinerator": "청소차"}[b["type"]]
+		var line := "%s %d/%d대 운행 중" % [vname, _sim.fleet.busy_units(int(b["id"])), int(ServiceFleet.UNITS[b["type"]])]
+		if b["type"] == "fire" and int(_sim.fleet.stats["fire_resp_n"]) > 0:
+			line += " · 도시 평균 출동 %d초" % int(_sim.fleet.avg("fire"))
+		if b["type"] == "hospital" and int(_sim.fleet.stats["ems_resp_n"]) > 0:
+			line += " · 평균 도착 %d초" % int(_sim.fleet.avg("ems"))
+		lines.append(line)
+	if b["type"] == "cargo_terminal":
+		lines.append("화물차 %d대 운행 · 수입 물류비 -30%% · 정체 시 배송 안정" % _sim.fleet.count("cargo") if _sim != null else "")
+	if b["status"] == "burning" and _sim != null:
+		lines.append("🔥 화재 진행 %d초 · %s" % [int(b["burn_t"]), "소방차 출동 중" if b.has("fire_unit") and not b.get("fire_lost", false) else "출동 가능한 소방차 없음"])
 	lines.append("전력 %s · 수도 %s%s" % ["✔" if b["has_power"] else "✖ 부족", "✔" if b["has_water"] else "✖ 부족", (" · 상품 " + ("✔" if b["has_goods"] else "✖ 부족")) if CitySimulation.is_com_type(b["type"]) else ""])
+	match str(b.get("util_why", "")):
+		"nogrid": lines.append("⚠ 전력망 미연결 — 도로가 끊겼거나 발전소와 이어지지 않았습니다 (송전선으로 연결)")
+		"pressure": lines.append("⚠ 수압 부족 — 취수장·배수지에서 관로 %.1fkm 밖 (배수지를 가까이 지으세요)" % (UtilityNet.WATER_REACH / 1000.0))
+		"nowater_net": lines.append("⚠ 상수도망 미연결 — 이 도로망에 연결된 취수장이 없습니다 (상수도관으로 연결)")
+	if sp.get("reservoir", false):
+		lines.append("배수지: 관로 %.1fkm까지 수압 공급 %s" % [UtilityNet.WATER_REACH / 1000.0, "✔" if float(b.get("wd", INF)) <= 0.5 else "✖ 취수장과 이어진 상수도망이 아닙니다"])
+	if float(b.get("sd", 0.0)) > UtilityNet.SEWER_REACH and float(CitySimulation.BUILDING_SPECS[b["type"]]["wat"]) < 0.0:
+		lines.append("하수: 물재생센터 처리 구역 밖 (미처리 방류)")
 	var probs: Array = b["problems"]
 	if probs.has("pollution"):
 		lines.append("⚠ 산업 오염 피해")
