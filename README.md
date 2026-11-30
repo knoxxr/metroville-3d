@@ -26,7 +26,7 @@ npm run build    # TypeScript 검사 + Vite 프로덕션 빌드 (dist/)
 - **저장·불러오기**: 슬롯 3개, F5/F9 빠른 저장·불러오기, 5분 자동 저장 (세이브 포맷 버전 관리·자동 변환)
 - **한국 도시 시스템**: 용도지역 8종과 용적률, 아파트 단지, 지하철·시내버스와 역세권, 고가도로·터널·강변 도시고속화도로
 - **운영의 깊이**: 사계절·미세먼지·장마 홍수, 인구 구조(저출산·고령화), 학군·학원가·집값(PIR), 쓰레기·하수와 기피시설, 재건축·신도시
-- **AI 도시계획 비서 (EXAONE)**: 채팅으로 "강 서쪽에 주택가 만들고 학교 지어 줘"처럼 말하면 LG AI연구원 EXAONE이 도로망·용도지역·시설·대중교통·세율·정책을 직접 건설·조정 (T 키 또는 상단 말풍선 버튼)
+- **AI 도시계획 비서 (EXAONE·Claude·GPT·Gemini)**: 채팅으로 "강 서쪽에 주택가 만들고 학교 지어 줘"처럼 말하면 선택한 AI가 도로망·용도지역·시설·대중교통·세율·정책을 직접 건설·조정 (T 키 또는 상단 말풍선 버튼)
 - **정책·시나리오·튜토리얼**: 한국형 정책 10종, 시나리오 5종(신도시·홍수·미세먼지·저출산·도시재생), 11단계 튜토리얼, 한글 간판·네온 십자가 등 한국적 거리 풍경
 
 도시 건설 장르의 정석적인 플레이 루프(도로 → 구역 → 성장 → 서비스 → 레벨업)를 갖춘 메인 에디션입니다.
@@ -87,10 +87,21 @@ npm run build    # TypeScript 검사 + Vite 프로덕션 빌드 (dist/)
 | Esc | 도구 취소 |
 | T | AI 도시계획 비서 창 열기·닫기 (입력창에서 Esc: 게임 조작으로 복귀) |
 
-### AI 도시계획 비서 (EXAONE 연동)
-- **연결**: 게임에서 T → [설정]에 API 키 입력 후 저장. 기본값은 EXAONE API(`https://api.exaone.ai/v1`, 모델 `k-exaone_v2.5`)이며,
-  OpenAI 호환 `chat/completions` + tool calling을 지원하는 서버라면 주소·모델만 바꿔 쓸 수 있습니다(예: vLLM으로 직접 띄운 EXAONE).
-  개발용으로 환경변수 `EXAONE_API_KEY`, `EXAONE_BASE_URL`, `EXAONE_MODEL`도 읽습니다. 키는 기기의 사용자 설정 파일(`user://settings.cfg`)에 평문으로 저장됩니다.
+### AI 도시계획 비서 (EXAONE · Claude · GPT · Gemini)
+- **연결**: 게임에서 T → 창 위쪽 목록에서 AI 선택 → [설정]에 API 키 입력 후 저장. AI마다 주소·모델·키가 따로 저장되어 언제든 바꿔 쓸 수 있습니다.
+
+  | AI | 방식 | 기본 주소 | 기본 모델 | 키 발급 |
+  |---|---|---|---|---|
+  | EXAONE (LG AI연구원) | OpenAI 호환 | `https://api.exaone.ai/v1` | `k-exaone_v2.5` | exaone.ai |
+  | Claude (Anthropic) | Messages API (네이티브) | `https://api.anthropic.com/v1` | `claude-opus-5-5` | platform.claude.com |
+  | GPT (OpenAI) | Chat Completions | `https://api.openai.com/v1` | `gpt-6.2-sol` | platform.openai.com |
+  | Gemini (Google) | Gemini의 OpenAI 호환 엔드포인트 | `https://generativelanguage.googleapis.com/v1beta/openai` | `gemini-3.5-flash` | aistudio.google.com |
+  | 직접 입력 | OpenAI 호환 | (vLLM·Ollama 등 자체 서버) | — | — |
+
+  모델 이름은 수시로 바뀌므로 [설정]의 **목록** 버튼으로 해당 서버에서 쓸 수 있는 모델을 불러와 고를 수 있습니다.
+  Claude는 생각(thinking) 블록을 다음 요청에 그대로 돌려보내고, 지원 모델에서는 안전 정책 거절 시 서버 측 대체 모델(`fallbacks: "default"`)을 사용합니다.
+  키는 기기의 사용자 설정 파일(`user://settings.cfg`)에 평문으로 저장됩니다. 개발용으로 `EXAONE_API_KEY`·`ANTHROPIC_API_KEY`·`OPENAI_API_KEY`·`GEMINI_API_KEY`와
+  `LLM_PROVIDER`(exaone/claude/gpt/gemini/custom)·`LLM_BASE_URL`·`LLM_MODEL`·`LLM_API_KEY` 환경변수도 읽습니다.
 - **AI가 쓸 수 있는 도구 16종**: 도시 현황·지역 조사, 도로(지상·고가·터널)·바둑판 도로망(기존 도로와 자동 연결), 용도지역 지정, 공공시설·발전소 배치(건설 가능한 자리 자동 탐색),
   아파트 단지, 지하철·버스 노선, 세율·정책, 토지 매입, 철거, 신도시 택지개발, 게임 속도·카메라 이동
 - 좌표는 지도 중심 기준 미터(x 동쪽+, y 북쪽+). 게임 규칙(소유 토지·해금·자금)은 플레이어와 똑같이 적용되고, 실패하면 이유를 AI에게 돌려줘 스스로 고치게 합니다.
@@ -108,6 +119,10 @@ npm run build    # TypeScript 검사 + Vite 프로덕션 빌드 (dist/)
      ```
      토큰을 쓰면 `"args"`에 `"--token", "<토큰>"`을 추가하세요.
    - **Cursor·VS Code 등 URL 입력형**: 위 주소를 Streamable HTTP 서버로 추가
+   - **Gemini CLI**: `~/.gemini/settings.json`에 `{"mcpServers": {"metroville": {"httpUrl": "http://127.0.0.1:8770/mcp"}}}`
+   - **OpenAI Codex CLI**: `~/.codex/config.toml`에 `[mcp_servers.metroville]` / `command = "python"` / `args = ["<설치 폴더>/metroville_mcp_bridge.py"]`
+   - **ChatGPT 웹·앱**: ChatGPT의 MCP 커넥터는 인터넷에서 접속 가능한 HTTPS 주소만 받으므로, 이 컴퓨터 안의 게임 서버(127.0.0.1)에는 바로 연결되지 않습니다.
+     ChatGPT 모델을 쓰려면 게임 안 AI 창에서 **GPT**를 선택하세요.
 3. AI에게 "Metroville에서 강 서쪽에 주택가를 만들어 줘"처럼 요청하면 게임 화면에서 바로 건설되고, AI 창 대화 기록에 `[클라이언트 이름] ▸ 작업`으로 표시됩니다.
 - 지원: Streamable HTTP(JSON 응답) · `initialize`/`ping`/`tools/list`/`tools/call` · 프로토콜 2024-11-05 ~ 2025-11-25
   (최신 클라이언트는 `server/discover` 확인 후 자동으로 이 방식으로 접속). 브라우저 Origin 검사로 외부 웹페이지의 접근을 막습니다.

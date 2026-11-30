@@ -103,7 +103,7 @@ func _ready() -> void:
 	hud = SkylinesHUD.new()
 	add_child(hud)
 	hud.setup(sim)
-	# AI city-planning assistant (EXAONE): agent + chat panel
+	# AI city-planning assistant (EXAONE / Claude / GPT / Gemini): agent + chat panel
 	ai_agent = CityAIAgent.new()
 	add_child(ai_agent)
 	ai_agent.setup(sim, self)
@@ -1675,7 +1675,7 @@ func _send_click(world: Vector3, button: int = MOUSE_BUTTON_LEFT) -> void:
 		Input.parse_input_event(mb)
 		await get_tree().process_frame
 
-# Scripted AI conversation (pair with a mock or real endpoint via EXAONE_BASE_URL / EXAONE_API_KEY)
+# Scripted AI conversation (pair with a mock or real endpoint via LLM_PROVIDER / LLM_BASE_URL / LLM_API_KEY)
 func _ai_chat_demo() -> void:
 	_shot_frames_left = -1
 	_start_new_city()

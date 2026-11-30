@@ -13,6 +13,12 @@ Metroville 3D (Godot 에디션)의 변경 기록입니다. [Keep a Changelog](ht
 
 ## [1.7.0] - 2026-11-30
 ### 추가
+- **AI 선택: EXAONE · Claude · GPT · Gemini · 직접 입력(OpenAI 호환)**: AI 창 위쪽 목록에서 고르면 각자의 주소·모델·키로 바로 대화
+  - Claude는 Anthropic Messages API로 직접 연결(기본 `claude-opus-5-5`, 생각 블록을 다음 요청에 그대로 재전송, 기록 정리 시 생각 블록 제거,
+    불일치 오류 시 한 번 제거 후 재시도, 지원 모델은 서버 측 거절 대체 모델 사용), GPT는 Chat Completions(`max_completion_tokens`),
+    Gemini는 Google의 OpenAI 호환 엔드포인트(도구 호출의 thought signature 보존)
+  - [설정]의 **목록** 버튼으로 각 서버의 사용 가능한 모델을 불러와 선택, AI별 키 발급 주소 안내, 이전 버전 EXAONE 설정 자동 이전
+- MCP 연결 안내에 Gemini CLI·OpenAI Codex CLI 설정 추가 (ChatGPT 웹은 공개 HTTPS 주소만 지원해 게임 안 GPT 선택으로 안내)
 - **MCP 서버 (외부 AI 연결)**: Claude Code·Claude Desktop·Cursor 등 MCP 지원 AI 앱이 게임 속 도시 건설 도구 16종을 사용
   - Streamable HTTP(JSON 응답) `http://127.0.0.1:8770/mcp`: `initialize`·`ping`·`tools/list`(읽기 전용·파괴적 작업 표시)·`tools/call`,
     세션 ID, 프로토콜 2024-11-05 ~ 2025-11-25, 이 컴퓨터(127.0.0.1)에서만 접속, Origin 검사, 선택적 Bearer 토큰

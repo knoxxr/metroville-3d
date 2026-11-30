@@ -1,7 +1,7 @@
 class_name AiChatPanel
 extends PanelContainer
 
-# Right-side chat window for the AI city-planning assistant (EXAONE).
+# Right-side chat window for the AI city-planning assistant (EXAONE / Claude / GPT / Gemini / custom server).
 
 var hud: SkylinesHUD
 var agent: CityAIAgent
@@ -18,6 +18,10 @@ var _f_url: LineEdit
 var _f_model: LineEdit
 var _f_key: LineEdit
 var _f_follow: CheckBox
+var _prov: OptionButton
+var _sub: Label
+var _key_hint: Label
+var _models_popup: PopupMenu
 var _dots_t: float = 0.0
 var mcp: McpServer
 var _m_on: CheckBox
@@ -52,9 +56,19 @@ func setup(p_hud: SkylinesHUD, p_agent: CityAIAgent) -> void:
 	# Header
 	var head := HBoxContainer.new()
 	vb.add_child(head)
-	var title := hud._label("AI 도시계획 비서", 15, Color.WHITE)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var title := hud._label("AI 비서", 15, Color.WHITE)
 	head.add_child(title)
+	_prov = OptionButton.new()
+	_prov.tooltip_text = "대화할 AI 선택"
+	_prov.focus_mode = Control.FOCUS_NONE
+	_prov.add_theme_font_size_override("font_size", 12)
+	_prov.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for id in LlmClient.PROVIDER_ORDER:
+		var p: Dictionary = LlmClient.PROVIDERS[id]
+		_prov.add_item("%s · %s" % [p["name"], p["vendor"]])
+		_prov.set_item_metadata(_prov.item_count - 1, id)
+	_prov.item_selected.connect(func(i): _set_provider(str(_prov.get_item_metadata(i))))
+	head.add_child(_prov)
 	var b_set := _btn("설정", "API 주소·모델·키 설정")
 	b_set.pressed.connect(func(): show_settings(not _settings_box.visible))
 	head.add_child(b_set)
@@ -64,9 +78,9 @@ func setup(p_hud: SkylinesHUD, p_agent: CityAIAgent) -> void:
 	var b_close := _btn("닫기", "AI 창 닫기 (T)")
 	b_close.pressed.connect(func(): toggle(false))
 	head.add_child(b_close)
-	var sub := hud._label("EXAONE과 대화하며 도시를 만드세요. 예) \"강 서쪽에 주거지 만들고 학교 지어 줘\"", 11, SkylinesHUD.TEXT_DIM)
-	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	vb.add_child(sub)
+	_sub = hud._label("", 11, SkylinesHUD.TEXT_DIM)
+	_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vb.add_child(_sub)
 
 	# Settings (hidden by default)
 	# Settings live in a scroll area that shares the height with the conversation log
@@ -82,7 +96,16 @@ func setup(p_hud: SkylinesHUD, p_agent: CityAIAgent) -> void:
 	_settings_box.add_child(_settings)
 	_f_url = _field("API 주소", agent.client.base_url, false)
 	_f_model = _field("모델", agent.client.model, false)
+	var b_models := _btn("목록", "서버에서 사용할 수 있는 모델 목록을 불러옵니다")
+	b_models.pressed.connect(_fetch_models)
+	_f_model.get_parent().add_child(b_models)
+	_models_popup = PopupMenu.new()
+	_models_popup.id_pressed.connect(func(i): _f_model.text = _models_popup.get_item_text(_models_popup.get_item_index(i)))
+	add_child(_models_popup)
 	_f_key = _field("API 키", agent.client.api_key, true)
+	_key_hint = hud._label("", 11, SkylinesHUD.TEXT_DIM)
+	_key_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_settings.add_child(_key_hint)
 	_f_follow = CheckBox.new()
 	_f_follow.text = "AI가 작업하는 곳으로 카메라 이동"
 	_f_follow.button_pressed = agent.tools.follow_camera
@@ -98,10 +121,11 @@ func setup(p_hud: SkylinesHUD, p_agent: CityAIAgent) -> void:
 	var b_save := _btn("저장", "설정 저장", SkylinesHUD.ACCENT)
 	b_save.pressed.connect(_save_settings)
 	srow.add_child(b_save)
-	var b_def := _btn("기본값", "EXAONE 기본 주소·모델로 되돌리기")
+	var b_def := _btn("기본값", "선택한 AI의 기본 주소·모델로 되돌리기")
 	b_def.pressed.connect(func():
-		_f_url.text = ExaoneClient.DEFAULT_BASE_URL
-		_f_model.text = ExaoneClient.DEFAULT_MODEL)
+		var p: Dictionary = LlmClient.PROVIDERS[agent.client.provider]
+		_f_url.text = p["base_url"]
+		_f_model.text = p["model"])
 	srow.add_child(b_def)
 
 	# Conversation log
@@ -154,6 +178,7 @@ func setup(p_hud: SkylinesHUD, p_agent: CityAIAgent) -> void:
 	_send.pressed.connect(func(): _submit(_entry.text))
 	irow.add_child(_send)
 
+	_sync_provider_ui()
 	agent.log_added.connect(_on_log)
 	agent.busy_changed.connect(_on_busy)
 	_welcome()
@@ -248,7 +273,7 @@ func _welcome() -> void:
 	_log.clear()
 	_append("info", "안녕하세요, 시장님! 원하는 도시를 말로 설명해 주시면 도로·용도지역·시설을 대신 건설합니다.")
 	if not agent.client.is_configured():
-		_append("info", "먼저 [설정]에서 EXAONE API 키를 입력하세요. (주소: %s · 모델: %s)" % [agent.client.base_url, agent.client.model])
+		_append("info", "먼저 [설정]에서 %s API 키를 입력하세요. (위쪽 목록에서 EXAONE·Claude·GPT·Gemini 중 고를 수 있습니다)" % agent.client.display_name())
 	_suggest.visible = true
 
 func _new_conversation() -> void:
@@ -258,12 +283,57 @@ func _new_conversation() -> void:
 	_welcome()
 
 func _save_settings() -> void:
-	agent.client.base_url = _f_url.text.strip_edges()
-	agent.client.model = _f_model.text.strip_edges()
-	agent.client.api_key = _f_key.text.strip_edges()
+	_apply_fields()
 	agent.client.save_settings()
 	show_settings(false)
-	_append("info", "설정을 저장했습니다. (%s · %s)" % [agent.client.base_url, agent.client.model])
+	_append("info", "설정을 저장했습니다. (%s · %s)" % [agent.client.display_name(), agent.client.model])
+	_sync_provider_ui()
+
+func _apply_fields() -> void:
+	agent.client.set_provider_settings(agent.client.provider, _f_url.text.strip_edges(), _f_model.text.strip_edges(), _f_key.text.strip_edges())
+
+func _set_provider(id: String) -> void:
+	if agent.busy:
+		_sync_provider_ui()
+		return
+	agent.client.select_provider(id)
+	agent.client.save_settings()
+	_sync_provider_ui()
+	var p: Dictionary = LlmClient.PROVIDERS[id]
+	_append("info", "AI를 %s(%s)로 바꿨습니다 · 모델 %s" % [p["name"], p["vendor"], agent.client.model if agent.client.model != "" else "(미입력)"])
+	if not agent.client.is_configured():
+		show_settings(true)
+		_append("info", "[설정]에 %s API 키를 입력하고 저장하세요." % p["name"])
+
+func _sync_provider_ui() -> void:
+	var c := agent.client
+	for i in range(_prov.item_count):
+		if str(_prov.get_item_metadata(i)) == c.provider:
+			_prov.select(i)
+	_f_url.text = c.base_url
+	_f_model.text = c.model
+	_f_key.text = c.api_key
+	var p: Dictionary = LlmClient.PROVIDERS[c.provider]
+	_key_hint.text = ("키 발급: " + p["key_url"]) if p["key_url"] != "" else "OpenAI 호환(chat/completions + tool calling) 서버 주소를 입력하세요. 키가 필요 없으면 비워 두세요."
+	_sub.text = "%s와(과) 대화하며 도시를 만드세요. 예) \"강 서쪽에 주거지 만들고 학교 지어 줘\"" % c.display_name()
+
+func _fetch_models() -> void:
+	if agent.busy or agent.client.is_busy_request():
+		return
+	_apply_fields()
+	_append("info", "%s 모델 목록을 불러오는 중…" % agent.client.display_name())
+	var r: Dictionary = await agent.client.list_models()
+	if not r.get("ok", false):
+		_append("error", "모델 목록을 불러오지 못했습니다: " + str(r.get("error", "")))
+		return
+	var ids: Array = r["models"]
+	if ids.is_empty():
+		_append("error", "사용할 수 있는 모델이 없습니다")
+		return
+	_models_popup.clear()
+	for i in range(mini(ids.size(), 60)):
+		_models_popup.add_item(str(ids[i]), i)
+	_models_popup.popup(Rect2i(Vector2i(get_global_mouse_position()), Vector2i(260, 0)))
 
 func show_settings(on: bool) -> void:
 	_settings_box.visible = on
@@ -310,14 +380,15 @@ func _append(kind: String, text: String) -> void:
 func _on_busy(b: bool) -> void:
 	_send.disabled = b
 	_stop.visible = b
-	_status.text = "EXAONE이 생각 중…" if b else ""
+	_status.text = ("%s 응답 대기 중…" % agent.client.display_name()) if b else ""
+	_prov.disabled = b
 	if not b and visible:
 		_entry.grab_focus()
 
 func _process(delta: float) -> void:
 	if agent != null and agent.busy:
 		_dots_t += delta
-		_status.text = "EXAONE이 생각 중" + ".".repeat(1 + int(_dots_t * 2.5) % 3)
+		_status.text = "%s 응답 대기 중" % agent.client.display_name() + ".".repeat(1 + int(_dots_t * 2.5) % 3)
 
 func _input(event: InputEvent) -> void:
 	# Esc leaves the text box (so game shortcuts work again); T in the box is just a letter

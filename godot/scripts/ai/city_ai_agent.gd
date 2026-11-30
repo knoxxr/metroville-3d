@@ -10,17 +10,17 @@ signal busy_changed(busy: bool)
 const MAX_ROUNDS := 14
 const MAX_HISTORY := 60
 
-var client: ExaoneClient
+var client: LlmClient
 var tools: CityAITools
 var history: Array = []
 var busy: bool = false
-# Tests can replace the network call: func(messages: Array, tools: Array) -> Dictionary (same shape as ExaoneClient.chat)
+# Tests can replace the network call: func(messages: Array, tools: Array) -> Dictionary (same shape as LlmClient.chat)
 var transport: Callable
 var _call_n: int = 0
 var _cancel: bool = false
 
 func setup(p_sim: CitySimulation, p_main: Node) -> void:
-	client = ExaoneClient.new()
+	client = LlmClient.new()
 	add_child(client)
 	client.load_settings()
 	tools = CityAITools.new(p_sim, p_main)
@@ -36,7 +36,7 @@ func send(text: String) -> void:
 	if text == "" or busy:
 		return
 	if not transport.is_valid() and not client.is_configured():
-		log_added.emit("error", "AI 설정에서 EXAONE API 키를 먼저 입력하세요 (톱니바퀴 버튼).")
+		log_added.emit("error", "[설정]에서 %s API 키를 먼저 입력하세요." % client.display_name())
 		return
 	busy = true
 	_cancel = false
@@ -58,6 +58,12 @@ func send(text: String) -> void:
 			res = await transport.call(msgs, defs)
 		else:
 			res = await client.chat(msgs, defs)
+			if res.get("retry_strip_thinking", false):
+				# Claude: replayed reasoning no longer matches the conversation - drop it once and retry
+				LlmClient.strip_thinking(history)
+				msgs = [{"role": "system", "content": system_prompt()}]
+				msgs.append_array(history)
+				res = await client.chat(msgs, defs)
 		if not res.get("ok", false):
 			log_added.emit("error", str(res.get("error", "요청 실패")))
 			# keep the conversation consistent: drop the unanswered user turn's partial tool chain
@@ -65,8 +71,10 @@ func send(text: String) -> void:
 			break
 		var m: Dictionary = res["message"]
 		var calls: Array = m.get("tool_calls", []) if m.get("tool_calls") is Array else []
-		var content := ExaoneClient.clean_content(m.get("content"))
+		var content := LlmClient.clean_content(m.get("content"))
 		var amsg := {"role": "assistant", "content": content}
+		if m.has("_anthropic_content"):
+			amsg["_anthropic_content"] = m["_anthropic_content"]   # Claude: replay content blocks (thinking included) verbatim
 		if not calls.is_empty():
 			for c in calls:
 				if str(c.get("id", "")) == "":
@@ -110,6 +118,8 @@ func _trim_history() -> void:
 	while cut < history.size() and str(history[cut].get("role", "")) != "user":
 		cut += 1
 	history = history.slice(cut)
+	# Claude binds thinking blocks to the full earlier conversation; after dropping old turns, drop them all
+	LlmClient.strip_thinking(history)
 
 static func system_prompt() -> String:
 	var cat: Array[String] = []

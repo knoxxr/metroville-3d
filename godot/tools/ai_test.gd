@@ -71,7 +71,7 @@ func _init() -> void:
 		agent.history.filter(func(m): return m["role"] == "tool").size(), CityAITools.definitions().size()])
 	print("SYSTEM_PROMPT_CHARS ", agent.system_prompt().length())
 	# response parsing
-	print("PARSE ok=", ExaoneClient.parse_response(HTTPRequest.RESULT_SUCCESS, 200, '{"choices":[{"message":{"role":"assistant","content":"hi","reasoning_content":"..."},"finish_reason":"stop"}]}')["ok"],
-		" 401=", ExaoneClient.parse_response(HTTPRequest.RESULT_SUCCESS, 401, '{"error":{"message":"invalid api key"}}')["error"],
-		" net=", ExaoneClient.parse_response(HTTPRequest.RESULT_CANT_CONNECT, 0, "")["error"])
+	print("PARSE ok=", LlmClient.parse_response(HTTPRequest.RESULT_SUCCESS, 200, '{"choices":[{"message":{"role":"assistant","content":"hi","reasoning_content":"..."},"finish_reason":"stop"}]}')["ok"],
+		" 401=", LlmClient.parse_response(HTTPRequest.RESULT_SUCCESS, 401, '{"error":{"message":"invalid api key"}}')["error"],
+		" net=", LlmClient.parse_response(HTTPRequest.RESULT_CANT_CONNECT, 0, "")["error"])
 	quit()
