@@ -99,6 +99,22 @@ static func half_total_width(road_type: int) -> float:
 	var sp: Dictionary = ROAD_SPECS[road_type]
 	return sp["asphalt_w"] * 0.5 + sp["sidewalk_w"]
 
+# Highest ground under a ground-level road's full width at centre point c (right = horizontal unit vector).
+# Roads sit at least 0.16 m above this, so terrain on a cross-slope never pokes through the asphalt edges.
+static func ground_under(road_type: int, c: Vector3, right: Vector3) -> float:
+	var hw := half_total_width(road_type) * 0.95
+	var g := TerrainField.sample_height(c.x, c.z)
+	for s in [-1.0, -0.5, 0.5, 1.0]:
+		var p: Vector3 = c + right * (hw * s)
+		g = maxf(g, TerrainField.sample_height(p.x, p.z))
+	return g
+
+# Centre-line height of a ground-level road deck (asphalt top = this + 0.16)
+static func deck_y(seg: Dictionary, c: Vector3, right: Vector3) -> float:
+	if seg["is_bridge"] or int(seg.get("elev", 0)) != 0:
+		return c.y
+	return maxf(c.y, ground_under(seg["type"], c, right) + 0.16)
+
 func find_nearest_node(pos: Vector3, snap_radius: float) -> Dictionary:
 	var best: Dictionary = {}
 	var best_sq: float = snap_radius * snap_radius
@@ -693,7 +709,7 @@ func _lane_point(seg: Dictionary, eval_t: float, forward: bool, off: float) -> V
 	var right: Vector3 = Vector3(-dir.z, 0.0, dir.x).normalized()
 	var pos := center + right * off + Vector3(0.0, 0.35, 0.0)
 	if not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
-		pos.y = maxf(pos.y, TerrainField.sample_height(pos.x, pos.z) + 0.35)
+		pos.y = maxf(pos.y, ground_under(seg["type"], center, right) + 0.35)   # same deck height the renderer uses
 	return pos
 
 # Position on the lane and the real travel direction (finite difference along the lane, so the body

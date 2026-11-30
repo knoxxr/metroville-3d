@@ -72,6 +72,8 @@ jobs:
             throw "Failed to export godot\builds\windows\Metroville3D.exe"
           }
           Get-Item "godot\builds\windows\Metroville3D.exe" | Format-List Name, Length
+          # MCP stdio bridge for AI apps that launch MCP servers as a command (Claude Desktop, ...)
+          Copy-Item godot\mcp\metroville_mcp_bridge.py godot\builds\windows\
 
       - name: Package Single-File Windows Installer (.exe) & Portable ZIP
         shell: pwsh

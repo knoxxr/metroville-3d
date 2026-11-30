@@ -380,7 +380,7 @@ func _build_top_left() -> void:
 	_btn_map = _icon_btn("map", Vector2(44, 44), "지도 · 토지 매입 (M)")
 	_btn_map.pressed.connect(func(): map_mode_toggled.emit())
 	hb.add_child(_reg(_btn_map))
-	var b_ai := _icon_btn("chat", Vector2(44, 44), "AI 도시계획 비서 · EXAONE (T)", Color(0.32, 0.20, 0.55))
+	var b_ai := _icon_btn("chat", Vector2(44, 44), "AI 도시계획 비서 · EXAONE·Claude·GPT·Gemini (T)", Color(0.32, 0.20, 0.55))
 	b_ai.pressed.connect(func(): ai_chat_toggled.emit())
 	hb.add_child(_reg(b_ai))
 

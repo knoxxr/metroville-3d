@@ -64,6 +64,7 @@ var _shot_frames_left: int = -1
 var loading: LoadingScreen
 var ai_agent: CityAIAgent
 var ai_panel: AiChatPanel
+var mcp: McpServer
 var _busy: bool = true        # startup or a world rebuild in progress: simulation and input paused
 var _booting: bool = true
 var _load_gen: int = 0
@@ -102,7 +103,7 @@ func _ready() -> void:
 	hud = SkylinesHUD.new()
 	add_child(hud)
 	hud.setup(sim)
-	# AI city-planning assistant (EXAONE): agent + chat panel
+	# AI city-planning assistant (EXAONE / Claude / GPT / Gemini): agent + chat panel
 	ai_agent = CityAIAgent.new()
 	add_child(ai_agent)
 	ai_agent.setup(sim, self)
@@ -110,6 +111,16 @@ func _ready() -> void:
 	hud.add_side_panel(ai_panel)
 	ai_panel.setup(hud, ai_agent)
 	hud.ai_chat_toggled.connect(func(): ai_panel.toggle(not ai_panel.visible))
+	# MCP server: lets external AI apps (Claude Code/Desktop, Cursor, ...) use the same city tools
+	mcp = McpServer.new()
+	add_child(mcp)
+	mcp.tools = CityAITools.new(sim, self)
+	mcp.instructions = CityAIAgent.system_prompt()
+	mcp.can_run = func() -> String: return "게임이 로딩 중입니다. 잠시 후 다시 시도하세요." if _busy else ""
+	mcp.load_settings()
+	mcp.apply()
+	mcp.client_connected.connect(func(n): hud.toast("외부 AI 연결됨: %s (MCP)" % n))
+	ai_panel.attach_mcp(mcp)
 	hud.speed_changed.connect(_set_speed)
 	hud.lighting_cycled.connect(_cycle_lighting)
 	hud.new_city_requested.connect(func(): _start_new_city())
@@ -155,6 +166,7 @@ func _ready() -> void:
 		if arg == "--noae": cam_attr.auto_exposure_enabled = false
 		if arg == "--nodof": cam_attr.dof_blur_far_enabled = false
 		if arg == "--noprobe": probe.visible = false
+		if arg == "--noshadow": sun_light.shadow_enabled = false
 	loading.set_progress(0.24, "도시 시뮬레이션 생성 중…")
 	await get_tree().process_frame
 	var t_pre := Time.get_ticks_msec()
@@ -1488,6 +1500,12 @@ func _parse_cli_screenshot_args() -> void:
 				_start_tutorial()
 			"--preset=aichat":
 				_ai_chat_demo()
+			"--preset=mcp":
+				_start_new_city()
+				cam.snap_immediately()
+				ai_panel.toggle(true)
+				ai_panel.show_settings(true)
+				_shot_frames_left = int(OS.get_environment("MV_SHOT_FRAMES")) if OS.has_environment("MV_SHOT_FRAMES") else 300
 			"--preset=flood":
 				sim.trigger_flood(2.6)
 				sim.state["flood_phase"] = "peak"
@@ -1658,7 +1676,7 @@ func _send_click(world: Vector3, button: int = MOUSE_BUTTON_LEFT) -> void:
 		Input.parse_input_event(mb)
 		await get_tree().process_frame
 
-# Scripted AI conversation (pair with a mock or real endpoint via EXAONE_BASE_URL / EXAONE_API_KEY)
+# Scripted AI conversation (pair with a mock or real endpoint via LLM_PROVIDER / LLM_BASE_URL / LLM_API_KEY)
 func _ai_chat_demo() -> void:
 	_shot_frames_left = -1
 	_start_new_city()

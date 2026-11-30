@@ -11,6 +11,32 @@ Metroville 3D (Godot 에디션)의 변경 기록입니다. [Keep a Changelog](ht
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-11-30
+### 추가
+- **AI 선택: EXAONE · Claude · GPT · Gemini · 직접 입력(OpenAI 호환)**: AI 창 위쪽 목록에서 고르면 각자의 주소·모델·키로 바로 대화
+  - Claude는 Anthropic Messages API로 직접 연결(기본 `claude-opus-5-5`, 생각 블록을 다음 요청에 그대로 재전송, 기록 정리 시 생각 블록 제거,
+    불일치 오류 시 한 번 제거 후 재시도, 지원 모델은 서버 측 거절 대체 모델 사용), GPT는 Chat Completions(`max_completion_tokens`),
+    Gemini는 Google의 OpenAI 호환 엔드포인트(도구 호출의 thought signature 보존)
+  - [설정]의 **목록** 버튼으로 각 서버의 사용 가능한 모델을 불러와 선택, AI별 키 발급 주소 안내, 이전 버전 EXAONE 설정 자동 이전
+- MCP 연결 안내에 Gemini CLI·OpenAI Codex CLI 설정 추가 (ChatGPT 웹은 공개 HTTPS 주소만 지원해 게임 안 GPT 선택으로 안내)
+- **MCP 서버 (외부 AI 연결)**: Claude Code·Claude Desktop·Cursor 등 MCP 지원 AI 앱이 게임 속 도시 건설 도구 16종을 사용
+  - Streamable HTTP(JSON 응답) `http://127.0.0.1:8770/mcp`: `initialize`·`ping`·`tools/list`(읽기 전용·파괴적 작업 표시)·`tools/call`,
+    세션 ID, 프로토콜 2024-11-05 ~ 2025-11-25, 이 컴퓨터(127.0.0.1)에서만 접속, Origin 검사, 선택적 Bearer 토큰
+  - AI 창 [설정]에 MCP 켜기·포트·토큰·연결 상태와 Claude Code 연결 명령 표시, 외부 AI의 작업도 대화 기록에 실시간 표시
+  - stdio 브리지 `metroville_mcp_bridge.py`(Python 표준 라이브러리만 사용, Windows 설치 폴더에 포함): Claude Desktop처럼 명령으로 서버를 띄우는 클라이언트용
+  - 공식 MCP Python SDK로 HTTP·stdio 양쪽 연결을 검증하는 `mcp/test_mcp_client.py`
+
+### 변경
+- AI 창 설정을 스크롤 영역으로 옮겨 설정을 열어도 대화 기록이 보이게 함
+
+### 수정 (도로 그래픽)
+- 경사진 땅에서 도로 가장자리가 지형에 묻혀 톱니 모양 검은 얼룩처럼 보이던 문제: 도로 높이를 폭 전체의 지형 최고점 기준으로 잡고
+  옆면을 지면까지 내림(차량·보행자도 같은 노면 높이 사용) — 강변 도시고속화도로의 들쭉날쭉한 가장자리 해결
+- 반투명 방음벽 유리가 불투명한 그림자를 드리우던 문제(그림자 제외)
+- 같은 도로가 꺾이는 2갈래 지점에 생기던 어두운 교차로 판 대신, 차선·방음벽·보도가 이어지는 곡선 도로로 연결
+- 비스듬한(예각) 교차로에서 보도 모서리가 접히고 겹치던 문제: 인접 도로 사이 각도로 필요한 후퇴 거리를 계산
+- 교차로 안 노면 표시 추가: 4차선 이상 진입로의 좌회전 유도선(점선 2줄)과 마주 보는 도로의 직진 차선 연장 점선 — 교차로 노면 높이를 따라 표시
+
 ## [1.6.0] - 2026-11-30
 ### 추가
 - **AI 도시계획 비서 (EXAONE 연동)**: T 키(또는 상단 말풍선 버튼)로 채팅 창을 열고 자연어로 요청하면 EXAONE이 게임 도구를 호출해

@@ -48,6 +48,7 @@ var _ring_mat_cov: ShaderMaterial
 var _ring_mat_brush: ShaderMaterial
 
 var _world_gen: int = 0
+var _paint_mat: StandardMaterial3D   # road paint inside junctions (guide lines)
 # Building shadow proxies: buildings in a SHADOW_CHUNK cell share one merged shadow-only mesh, so the shadow
 # passes cost one draw per cell instead of one per building surface (the shadow pass was ~3/4 of all draws).
 const SHADOW_CHUNK := 192.0
@@ -1151,7 +1152,7 @@ func update_ambient(dt: float, net: RoadNetwork) -> void:
 			var pos: Vector3 = c + r * float(p["side"]) * off
 			p["pos"] = c
 			if not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
-				pos.y = maxf(c.y, TerrainField.sample_height(c.x, c.z) + 0.16)
+				pos.y = RoadNetwork.deck_y(seg, c, r)
 			pos.y += 0.32 + absf(sin(_anim_t * 7.0 + float(p["ph"]))) * 0.05
 			var fwd: Vector3 = tan_v * float(p["dir"])
 			_ped_mm.set_instance_transform(count, Transform3D(Basis(Vector3.UP, atan2(fwd.x, fwd.z)), pos))
@@ -1418,9 +1419,10 @@ func _build_all_roads(net: RoadNetwork) -> void:
 			var max_sw := 0.0
 			for sid in node["segments"]:
 				max_sw = maxf(max_sw, RoadNetwork.ROAD_SPECS[net.segments[sid]["type"]]["sidewalk_w"])
-			node_trim[nid] = max_w * 0.5 + max_sw + 3.0
+			# skewed / acute junctions need a longer setback so neighbouring approaches and their curb fillets don't overlap
+			node_trim[nid] = maxf(max_w * 0.5 + max_sw + 3.0, _acute_trim(net, node))
 		elif deg == 2:
-			node_trim[nid] = max_w * 0.42
+			node_trim[nid] = _bend_trim(net, node) if _is_plain_bend(net, node) else max_w * 0.42
 		else:
 			node_trim[nid] = 0.0
 
@@ -1479,12 +1481,68 @@ func _build_all_roads(net: RoadNetwork) -> void:
 	# Intersections: polygon surface following each road's edges, filleted curb corners with sidewalks,
 	# and per-approach traffic signals (replaces the old round asphalt pads)
 	for node in net.nodes.values():
-		if node["segments"].size() >= 2:
+		if node["segments"].size() == 2 and _is_plain_bend(net, node):
+			_build_bend(net, node, node_trim)   # the road simply continues round the corner
+		elif node["segments"].size() >= 2:
 			_build_junction(net, node, node_trim, node_has_sidewalk[node["id"]])
 
 	B.batch(roads_root, 256.0)
 
 # Same trimming rule as the road ribbons (so junction edges meet the ribbons exactly)
+# Outward approach directions at a node (2D, x/z), sorted by angle, with half the full road width
+func _approach_dirs(net: RoadNetwork, node: Dictionary) -> Array:
+	var out: Array = []
+	for sid in node["segments"]:
+		var seg: Dictionary = net.segments[sid]
+		var at_start: bool = seg["start_id"] == node["id"]
+		var tan := net.sample_tangent(seg, 0.0 if at_start else 1.0) * (1.0 if at_start else -1.0)
+		var d := Vector2(tan.x, tan.z).normalized()
+		var sp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
+		var w: float = float(sp["asphalt_w"]) * 0.5 + (float(sp["sidewalk_w"]) if sp["sidewalks"] else 0.6)
+		out.append({"d": d, "w": w, "ang": atan2(d.y, d.x)})
+	out.sort_custom(func(x, y): return x["ang"] < y["ang"])
+	return out
+
+# Distance from the node centre at which the facing road edges of each pair of neighbouring approaches meet
+func _acute_trim(net: RoadNetwork, node: Dictionary) -> float:
+	var ap := _approach_dirs(net, node)
+	var n := ap.size()
+	var need := 0.0
+	for i in range(n):
+		var a: Dictionary = ap[i]
+		var b: Dictionary = ap[(i + 1) % n]
+		var gap := fposmod(float(b["ang"]) - float(a["ang"]), TAU)
+		if gap >= PI - 0.03:
+			continue
+		var da: Vector2 = a["d"]
+		var db: Vector2 = b["d"]
+		var ra := Vector2(-da.y, da.x)
+		var rb := Vector2(-db.y, db.x)
+		var rhs := -rb * float(b["w"]) - ra * float(a["w"])
+		var det := -da.x * db.y + db.x * da.y
+		if absf(det) < 0.02:
+			continue
+		var s := (-rhs.x * db.y + db.x * rhs.y) / det
+		var u := (da.x * rhs.y - rhs.x * da.y) / det
+		need = maxf(need, maxf(s, u) + 3.0)
+	return minf(need, 48.0)
+
+# A 2-way node where the same ground-level road just changes direction (no real intersection)
+func _is_plain_bend(net: RoadNetwork, node: Dictionary) -> bool:
+	var s: Array = node["segments"]
+	if s.size() != 2:
+		return false
+	var a: Dictionary = net.segments[s[0]]
+	var b: Dictionary = net.segments[s[1]]
+	return a["type"] == b["type"] and int(a.get("elev", 0)) == 0 and int(b.get("elev", 0)) == 0 \
+		and not a["is_bridge"] and not b["is_bridge"] and not a.get("regional", false) and not b.get("regional", false)
+
+func _bend_trim(net: RoadNetwork, node: Dictionary) -> float:
+	var ap := _approach_dirs(net, node)
+	var dev := PI - acos(clampf((ap[0]["d"] as Vector2).dot(ap[1]["d"]), -1.0, 1.0))   # how far the road turns
+	var w := maxf(float(ap[0]["w"]), float(ap[1]["w"])) + 1.0
+	return clampf(w * tan(clampf(dev, 0.0, 2.6) * 0.5) * 1.15 + 0.8, 0.8, 40.0)
+
 func _seg_trim_t(net: RoadNetwork, seg: Dictionary, node_trim: Dictionary) -> Vector2:
 	var seg_len: float = maxf(8.0, seg["length"])
 	var trim_s: float = minf(node_trim.get(seg["start_id"], 0.0), seg_len * 0.32)
@@ -1535,7 +1593,7 @@ func _build_junction(net: RoadNetwork, node: Dictionary, node_trim: Dictionary, 
 		var p := net.sample_pos(seg, t)
 		var ground: bool = not seg["is_bridge"] and int(seg.get("elev", 0)) == 0
 		if ground:
-			p.y = maxf(p.y, TerrainField.sample_height(p.x, p.z) + 0.16)
+			p.y = RoadNetwork.deck_y(seg, p, net.sample_right(seg, t))
 		p.y += 0.16
 		var dir := net.sample_tangent(seg, t) * (1.0 if at_start else -1.0)
 		dir.y = 0.0
@@ -1582,6 +1640,8 @@ func _build_junction(net: RoadNetwork, node: Dictionary, node_trim: Dictionary, 
 			st.set_uv(Vector2(v.x, v.z) * 0.1)
 			st.add_vertex(v)
 	B.add_mesh_node(roads_root, "Junction_%d" % nid, st.commit(), B.mat_junction)
+	if n >= 3:
+		_build_junction_markings(apps, nid, c)
 	# Curb corners: sidewalk strips around each fillet, joining the approaches' sidewalks
 	if any_sw:
 		for i in range(n):
@@ -1623,6 +1683,154 @@ func _build_junction(net: RoadNetwork, node: Dictionary, node_trim: Dictionary, 
 			B.spawn_box(roads_root, base + Vector3(0, 2.9, 0) + a["right"] * 0.25, Vector3(0.36, 0.6, 0.30), yaw, B.mat_granite_dark)
 			B.spawn_box(roads_root, base + Vector3(0, 3.05, 0) + a["right"] * 0.25 + a["dir"] * 0.16, Vector3(0.22, 0.18, 0.04), yaw, B.mat_signal_green)
 
+# Curved continuation of one road round a 2-way corner: asphalt with the road's own lane markings,
+# sidewalks and (on urban expressways) sound walls & median, instead of a plain junction pad
+func _build_bend(net: RoadNetwork, node: Dictionary, node_trim: Dictionary) -> void:
+	var nid: int = node["id"]
+	var sa: Dictionary = net.segments[node["segments"][0]]
+	var sb: Dictionary = net.segments[node["segments"][1]]
+	var spec: Dictionary = RoadNetwork.ROAD_SPECS[sa["type"]]
+	var ends: Array = []
+	for seg in [sa, sb]:
+		var tt := _seg_trim_t(net, seg, node_trim)
+		var t: float = tt.x if seg["start_id"] == nid else tt.y
+		var p := net.sample_pos(seg, t)
+		p.y = RoadNetwork.deck_y(seg, p, net.sample_right(seg, t))
+		ends.append(p)
+	var pa: Vector3 = ends[0]
+	var pb: Vector3 = ends[1]
+	if pa.distance_to(pb) < 0.05:
+		return
+	var ctrl: Vector3 = node["pos"]
+	ctrl.y = (pa.y + pb.y) * 0.5
+	var n := clampi(int(pa.distance_to(pb) / 1.5) + 2, 3, 40)
+	var pts: Array = []
+	var rights: Array = []
+	var length := 0.0
+	for i in range(n + 1):
+		var u := float(i) / float(n)
+		var q: Vector3 = pa * (1.0 - u) * (1.0 - u) + ctrl * 2.0 * u * (1.0 - u) + pb * u * u
+		var dv: Vector3 = (ctrl - pa) * 2.0 * (1.0 - u) + (pb - ctrl) * 2.0 * u
+		if dv.length_squared() < 1e-6:
+			dv = pb - pa
+		var rgt := Vector3(-dv.z, 0.0, dv.x).normalized()
+		q.y = maxf(lerpf(pa.y, pb.y, u), RoadNetwork.ground_under(sa["type"], q, rgt) + 0.16)
+		if i > 0:
+			length += (pts[i - 1] as Vector3).distance_to(q)
+		pts.append(q)
+		rights.append(rgt)
+	var hw: float = spec["asphalt_w"] * 0.5
+	var mat: ShaderMaterial = ([B.mat_road_2, B.mat_road_4, B.mat_road_6, B.mat_road_x][sa["type"]] as ShaderMaterial).duplicate()
+	mat.set_shader_parameter("seg_length", maxf(length, 1.0))
+	mat.set_shader_parameter("has_start_xwalk", 0.0)
+	mat.set_shader_parameter("has_end_xwalk", 0.0)
+	var road := B.add_mesh_node(roads_root, "Bend_%d" % nid, _extrude_path(pts, rights, -hw, hw, 0.16, 0.55), mat)
+	road.set_meta("keep", true)
+	road.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if spec["sidewalks"]:
+		var outer: float = hw + spec["sidewalk_w"]
+		B.add_mesh_node(roads_root, "BendWalkR_%d" % nid, _extrude_path(pts, rights, hw, outer, 0.32, 0.70), B.mat_sidewalk_paver[sa["type"]])
+		B.add_mesh_node(roads_root, "BendWalkL_%d" % nid, _extrude_path(pts, rights, -outer, -hw, 0.32, 0.70), B.mat_sidewalk_paver[sa["type"]])
+	if spec.get("walls", false):
+		var off: float = spec["asphalt_w"] * 0.5 + spec["sidewalk_w"] - 0.2
+		for sgn in [-1.0, 1.0]:
+			var lo := minf(sgn * off, sgn * (off + 0.35))
+			var hi := maxf(sgn * off, sgn * (off + 0.35))
+			B.add_mesh_node(roads_root, "BendWallBase_%d" % nid, _extrude_path(pts, rights, lo, hi, 1.1, 1.3), B.mat_concrete)
+			var panel := B.add_mesh_node(roads_root, "BendWallPanel_%d" % nid, _extrude_path(pts, rights, lo + 0.08, hi - 0.08, 4.4, 3.3), B.mat_sound_wall)
+			panel.set_meta("keep", true)
+			panel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			B.add_mesh_node(roads_root, "BendWallRail_%d" % nid, _extrude_path(pts, rights, lo - 0.05, hi + 0.05, 4.6, 0.25), B.mat_aluminum)
+		B.add_mesh_node(roads_root, "BendMedian_%d" % nid, _extrude_path(pts, rights, -0.35, 0.35, 0.95, 0.8), B.mat_concrete)
+
+# Dashed guide lines inside a signalised junction (교차로 유도선): left-turn paths from each multi-lane approach
+# and straight-ahead lane continuations between opposite approaches, as painted at real Korean intersections
+func _build_junction_markings(apps: Array, nid: int, center: Vector3) -> void:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var any := false
+	for a in apps:
+		if not a["ground"]:
+			continue
+		var lanes_a: int = RoadNetwork.ROAD_SPECS[a["type"]]["lanes"]
+		if lanes_a < 4:
+			continue
+		var lw: float = a["hw"] * 2.0 / float(lanes_a)
+		var h: Vector3 = -a["dir"]                       # heading of traffic entering the junction
+		var left_h := Vector3(h.z, 0.0, -h.x)
+		# Left turn → the approach lying to the left of the entering traffic
+		var best = null
+		var best_dot := 0.55
+		for b in apps:
+			if b == a or not b["ground"]:
+				continue
+			var dd: float = (b["dir"] as Vector3).dot(left_h)
+			if dd > best_dot:
+				best_dot = dd
+				best = b
+		if best != null:
+			var lanes_b: int = RoadNetwork.ROAD_SPECS[best["type"]]["lanes"]
+			var lwb: float = best["hw"] * 2.0 / float(maxi(lanes_b, 2))
+			for off in [[0.3, 0.3], [lw - 0.25, lwb - 0.25]]:
+				var s: Vector3 = a["p"] - a["right"] * float(off[0])
+				var e: Vector3 = best["p"] + best["right"] * float(off[1])
+				_dash_curve(st, s, h, e, best["dir"], 0.3, 2.0, 2.0, center)
+				any = true
+		# Straight ahead → lane dividers continue to the opposite approach
+		var per_dir := lanes_a / 2
+		for b in apps:
+			if b == a or not b["ground"] or int(RoadNetwork.ROAD_SPECS[b["type"]]["lanes"]) != lanes_a:
+				continue
+			if (b["dir"] as Vector3).dot(h) < 0.93:
+				continue
+			for k in range(1, per_dir):
+				var s2: Vector3 = a["p"] - a["right"] * (lw * float(k))
+				var e2: Vector3 = b["p"] + b["right"] * (lw * float(k))
+				_dash_curve(st, s2, h, e2, b["dir"], 0.25, 2.0, 3.0, center)
+				any = true
+	if any:
+		if _paint_mat == null:
+			_paint_mat = StandardMaterial3D.new()
+			_paint_mat.albedo_color = Color(0.90, 0.91, 0.92)
+			_paint_mat.roughness = 0.75
+			_paint_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		var mi := B.add_mesh_node(roads_root, "JunctionMarks_%d" % nid, st.commit(), _paint_mat)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+# Dashed paint line along a cubic curve from s (heading hs) to e (leaving along he)
+func _dash_curve(st: SurfaceTool, s: Vector3, hs: Vector3, e: Vector3, he: Vector3, width: float, dash: float, gap: float, center: Vector3) -> void:
+	var k := s.distance_to(e) * 0.42
+	var c1 := s + hs * k
+	var c2 := e - he * k
+	var pts: Array = []
+	var n := clampi(int(s.distance_to(e) / 0.5), 8, 160)
+	for i in range(n + 1):
+		var u := float(i) / float(n)
+		var iu := 1.0 - u
+		var p: Vector3 = s * iu * iu * iu + c1 * 3.0 * iu * iu * u + c2 * 3.0 * iu * u * u + e * u * u * u
+		# follow the junction surface: a fan from the centre height out to each approach's edge height
+		var ring_y: float = s.y if u < 0.5 else e.y
+		var end_p: Vector3 = s if u < 0.5 else e
+		var rr := maxf(Vector2(end_p.x - center.x, end_p.z - center.z).length(), 0.5)
+		var fr := clampf(Vector2(p.x - center.x, p.z - center.z).length() / rr, 0.0, 1.0)
+		p.y = maxf(lerpf(s.y, e.y, u), lerpf(center.y, ring_y, fr)) + 0.06
+		pts.append(p)
+	var along := 0.0
+	for i in range(pts.size() - 1):
+		var p0: Vector3 = pts[i]
+		var p1: Vector3 = pts[i + 1]
+		var seg_len := p0.distance_to(p1)
+		var mid := along + seg_len * 0.5
+		along += seg_len
+		if fmod(mid, dash + gap) > dash:
+			continue
+		var d := p1 - p0
+		var side := Vector3(-d.z, 0.0, d.x).normalized() * (width * 0.5)
+		for v in [p0 - side, p1 + side, p0 + side, p0 - side, p1 - side, p1 + side]:
+			st.set_normal(Vector3.UP)
+			st.set_uv(Vector2.ZERO)
+			st.add_vertex(v)
+
 func _curb_strip(inner: Array, outer: Array, mat: Material) -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -1652,18 +1860,28 @@ func _curb_strip(inner: Array, outer: Array, mat: Material) -> void:
 	B.add_mesh_node(roads_root, "CurbCorner", st.commit(), mat)
 
 func _extrude_ribbon(net: RoadNetwork, seg: Dictionary, slices: int, off_l: float, off_r: float, top_y: float, skirt_d: float, t_start: float = 0.0, t_end: float = 1.0) -> ArrayMesh:
+	var pts: Array = []
+	var rights: Array = []
+	for i in range(slices + 1):
+		var t: float = lerpf(t_start, t_end, float(i) / float(slices))
+		var c: Vector3 = net.sample_pos(seg, t)
+		var rv := net.sample_right(seg, t)
+		c.y = RoadNetwork.deck_y(seg, c, rv)
+		pts.append(c)
+		rights.append(rv)
+	return _extrude_path(pts, rights, off_l, off_r, top_y, skirt_d)
+
+# Ribbon along an explicit centre line (points + right vectors): top face between two lateral offsets plus side skirts
+func _extrude_path(pts: Array, rights: Array, off_l: float, off_r: float, top_y: float, skirt_d: float) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var dist_acc := 0.0
 	var prev_c := Vector3.ZERO
 	var ring_p: Array[Array] = []
 
-	for i in range(slices + 1):
-		var t: float = lerpf(t_start, t_end, float(i) / float(slices))
-		var c: Vector3 = net.sample_pos(seg, t)
-		if not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
-			c.y = maxf(c.y, TerrainField.sample_height(c.x, c.z) + 0.16)
-		var r: Vector3 = net.sample_right(seg, t)
+	for i in range(pts.size()):
+		var c: Vector3 = pts[i]
+		var r: Vector3 = rights[i]
 		if i > 0:
 			dist_acc += prev_c.distance_to(c)
 		prev_c = c
@@ -1671,6 +1889,13 @@ func _extrude_ribbon(net: RoadNetwork, seg: Dictionary, slices: int, off_l: floa
 		var p_r := c + r * off_r + Vector3(0, top_y, 0)
 		var p_lb := p_l - Vector3(0, skirt_d, 0)
 		var p_rb := p_r - Vector3(0, skirt_d, 0)
+		# near the ground (not bridges/viaducts) the side skirts extend down into the terrain so no gap shows
+		var g_l := TerrainField.sample_height(p_l.x, p_l.z)
+		var g_r := TerrainField.sample_height(p_r.x, p_r.z)
+		if p_l.y - g_l < 3.0:
+			p_lb.y = minf(p_lb.y, g_l - 0.25)
+		if p_r.y - g_r < 3.0:
+			p_rb.y = minf(p_rb.y, g_r - 0.25)
 		ring_p.append([p_l, p_r, p_lb, p_rb, dist_acc * 0.1])
 
 	for i in range(1, ring_p.size()):
@@ -1763,8 +1988,8 @@ func _build_streetlamps(net: RoadNetwork, seg: Dictionary, spec: Dictionary, t_s
 	for i in range(1, count):
 		var t := lerpf(t_start, t_end, float(i) / float(count))
 		var c := net.sample_pos(seg, t)
-		c.y = maxf(c.y, TerrainField.sample_height(c.x, c.z) + 0.16) + 0.32
 		var r := net.sample_right(seg, t)
+		c.y = RoadNetwork.deck_y(seg, c, r) + 0.32
 		var tan_v := net.sample_tangent(seg, t)
 		var yaw := atan2(tan_v.x, tan_v.z)
 
@@ -1961,7 +2186,10 @@ func _build_sound_walls(net: RoadNetwork, seg: Dictionary, spec: Dictionary, sli
 		var lo := minf(a, b)
 		var hi := maxf(a, b)
 		B.add_mesh_node(roads_root, "WallBase_%d" % seg["id"], _extrude_ribbon(net, seg, slices, lo, hi, 1.1, 1.3, t0, t1), B.mat_concrete)
-		B.add_mesh_node(roads_root, "WallPanel_%d" % seg["id"], _extrude_ribbon(net, seg, slices, lo + 0.08, hi - 0.08, 4.4, 3.3, t0, t1), B.mat_sound_wall)
+		var panel := B.add_mesh_node(roads_root, "WallPanel_%d" % seg["id"], _extrude_ribbon(net, seg, slices, lo + 0.08, hi - 0.08, 4.4, 3.3, t0, t1), B.mat_sound_wall)
+		# translucent glass would otherwise drop solid, jagged shadow wedges beside the road
+		panel.set_meta("keep", true)
+		panel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		B.add_mesh_node(roads_root, "WallRail_%d" % seg["id"], _extrude_ribbon(net, seg, slices, lo - 0.05, hi + 0.05, 4.6, 0.25, t0, t1), B.mat_aluminum)
 	# Median barrier
 	B.add_mesh_node(roads_root, "Median_%d" % seg["id"], _extrude_ribbon(net, seg, slices, -0.35, 0.35, 0.95, 0.8, t0, t1), B.mat_concrete)
