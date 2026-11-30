@@ -208,9 +208,63 @@ func segments_near(r: Rect2) -> Array:
 					out.append(segments[sid])
 	return out
 
+const GRADE_MAX: float = 0.06   # 6 % motorway grade
+
+# Graded motorway target height: hug the ground over gentle relief, bridge valleys deeper than ~3 m,
+# tunnel under ridges more than ~8 m above the straight grade line (p.y)
+static func _grade_target(p: Vector3) -> float:
+	var gy := maxf(TerrainField.sample_height(p.x, p.z), TerrainField.WATER_LEVEL + 0.6) + 0.25
+	var dl := gy - p.y
+	var a := smoothstep(8.0, 16.0, dl) if dl > 0.0 else smoothstep(3.0, 8.0, -dl)
+	return lerpf(gy, p.y, a)
+
+# Precomputes the vertical profile of a graded motorway segment with a bounded grade (no steep ramps)
+func _build_grade_profile(seg: Dictionary) -> void:
+	var p0: Vector3 = nodes[seg["start_id"]]["pos"]
+	var p3: Vector3 = nodes[seg["end_id"]]["pos"]
+	var L := estimate_length(p0, seg["p1"], seg["p2"], p3, 16)
+	var n := clampi(int(L / 8.0), 16, 400)
+	var ds := L / float(n)
+	var tgt := PackedFloat32Array()
+	tgt.resize(n + 1)
+	for i in range(n + 1):
+		tgt[i] = _grade_target(eval_cubic(p0, seg["p1"], seg["p2"], p3, float(i) / float(n)))
+	tgt[0] = p0.y
+	tgt[n] = p3.y
+	# Steeper end-to-end climbs than the design grade use the smallest grade that still connects the ends
+	var g := maxf(GRADE_MAX, absf(p3.y - p0.y) / maxf(L, 1.0) * 1.2) * ds
+	var f := tgt.duplicate()
+	for i in range(1, n + 1):
+		f[i] = clampf(tgt[i], f[i - 1] - g, f[i - 1] + g)
+	var b := f.duplicate()
+	b[n] = p3.y
+	for i in range(n - 1, -1, -1):
+		b[i] = clampf(f[i], b[i + 1] - g, b[i + 1] + g)
+	b[0] = p0.y
+	# Never leave the deck just below the surface (it would vanish without a portal): lift shallow cuts onto
+	# the ground, then smooth those lifts with a slightly steeper local grade
+	var gyv := PackedFloat32Array()
+	gyv.resize(n + 1)
+	for i in range(n + 1):
+		var q := eval_cubic(p0, seg["p1"], seg["p2"], p3, float(i) / float(n))
+		gyv[i] = maxf(TerrainField.sample_height(q.x, q.z), TerrainField.WATER_LEVEL + 0.6) + 0.25
+		var cut := gyv[i] - b[i]
+		if cut > 0.0 and cut < 4.0:
+			b[i] = gyv[i]
+	var g2 := g * 1.6
+	for i in range(1, n + 1):
+		b[i] = maxf(b[i], b[i - 1] - g2)
+	for i in range(n - 1, -1, -1):
+		b[i] = maxf(b[i], b[i + 1] - g2)
+	b[0] = p0.y
+	b[n] = p3.y
+	seg["gprof"] = b
+
 func _make_poly(seg: Dictionary) -> void:
 	var p0: Vector3 = nodes[seg["start_id"]]["pos"]
 	var p3: Vector3 = nodes[seg["end_id"]]["pos"]
+	if int(seg.get("elev", 0)) == 2:
+		_build_grade_profile(seg)
 	var poly := PackedVector3Array()
 	var minx := INF; var maxx := -INF; var minz := INF; var maxz := -INF
 	var length := 0.0
@@ -388,7 +442,9 @@ func find_crossings(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, is_bridg
 				var y_new := pts[i].lerp(pts[i + 1], uv.x).y
 				var y_old := poly[j].lerp(poly[j + 1], uv.y).y
 				# Grade-separated (bridge over road) -> no junction
-				if absf(y_new - y_old) > 4.5 or (is_bridge != seg["is_bridge"]) or elev != int(seg.get("elev", 0)) or elev != 0:
+				var se: int = int(seg.get("elev", 0))
+				var at_grade: bool = (elev == 0 or elev == 2) and (se == 0 or se == 2)
+				if absf(y_new - y_old) > 4.5 or (is_bridge != seg["is_bridge"]) or not at_grade:
 					continue
 				res.append({"seg_id": seg["id"], "t_new": t_new, "t_old": t_old})
 	res.sort_custom(func(x, y): return x["t_new"] < y["t_new"])
@@ -402,11 +458,14 @@ func _resolve_endpoint(pos: Vector3, snap_node: float, snap_seg: float, created:
 	# Only join roads on the same level (or surface roads, which become ramps)
 	var excl: Array = []
 	var p2 := Vector2(pos.x, pos.z)
-	for sg in segments_near(Rect2(p2 - Vector2(snap_seg, snap_seg), Vector2(snap_seg, snap_seg) * 2.0)):
-		var se: int = int(sg.get("elev", 0))
-		if se != 0 and se != elev:
+	var reach := snap_seg + 12.0
+	for sg in segments_near(Rect2(p2 - Vector2(reach, reach), Vector2(reach, reach) * 2.0)):
+		if not joinable(int(sg.get("elev", 0)), elev):
 			excl.append(sg["id"])
-	var on := nearest_on_segments(pos, snap_seg, excl)
+	var on := nearest_on_segments(pos, reach, excl)
+	# Clicking anywhere on a wide road (e.g. a 6-lane motorway edge) joins it
+	if not on.is_empty() and on["dist"] > maxf(snap_seg, half_total_width(segments[on["seg_id"]]["type"]) + 3.0):
+		on = {}
 	if not on.is_empty():
 		var seg: Dictionary = segments[on["seg_id"]]
 		var t: float = on["t"]
@@ -518,6 +577,12 @@ func _refresh_ramps(node_ids: Array) -> void:
 				_make_poly(sg)
 				_index_seg(sg, true)
 
+# Surface roads (0) and graded motorways (2) meet at grade; viaducts and tunnels only join their own level or surface roads
+static func joinable(existing: int, new_elev: int) -> bool:
+	var a := 0 if existing == 2 else existing
+	var b := 0 if new_elev == 2 else new_elev
+	return a == 0 or a == b
+
 # True when every segment meeting at the node shares this elevation (an elevated/tunnel junction, no ramp)
 func node_level_full(nid: int, elev: int) -> bool:
 	if not nodes.has(nid):
@@ -547,6 +612,14 @@ func _pos_at(seg: Dictionary, t: float) -> Vector3:
 	if ev == 1:
 		var base := maxf(maxf(p.y, TerrainField.sample_height(p.x, p.z) + 0.25), TerrainField.WATER_LEVEL + 0.25)
 		p.y = base + deck_lift(seg, tc)
+	elif ev == 2:
+		var prof: PackedFloat32Array = seg.get("gprof", PackedFloat32Array())
+		if prof.size() >= 2:
+			var f := tc * float(prof.size() - 1)
+			var i0 := mini(int(f), prof.size() - 2)
+			p.y = lerpf(prof[i0], prof[i0 + 1], f - float(i0))
+		else:
+			p.y = _grade_target(p)
 	elif ev < 0:
 		# Tunnels stay at grade on the approaches and dive to the bored grade line once the hill rises
 		var gy := TerrainField.sample_height(p.x, p.z) + 0.25
