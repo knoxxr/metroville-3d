@@ -828,6 +828,29 @@ func _sig_key(segs: Array) -> int:
 		k = (k * 31 + int(s) * 8 + (int(sg["type"]) if not sg.is_empty() else 7)) % 2147483647
 	return k
 
+# Distance from the junction centre back to the stop line: the junction box (widest crossing street)
+# plus the crosswalk, so waiting cars stand behind the zebra rather than in the junction
+func stop_offset(nid: int) -> float:
+	var node: Dictionary = nodes.get(nid, {})
+	if node.is_empty():
+		return 5.0
+	var cache: Array = node.get("_stop", [])
+	var key := _sig_key(node["segments"])
+	if cache.size() == 2 and int(cache[0]) == key:
+		return float(cache[1])
+	var w := 0.0
+	var walk := false
+	for sid in node["segments"]:
+		var sg: Dictionary = segments.get(sid, {})
+		if sg.is_empty():
+			continue
+		w = maxf(w, half_total_width(sg["type"]))
+		if ROAD_SPECS[sg["type"]]["sidewalks"]:
+			walk = true
+	var off := w + (5.2 if walk else 2.0)
+	node["_stop"] = [key, off]
+	return off
+
 # Which phase group (0/1) an approach belongs to: arms roughly parallel to the first arm share its phase
 func signal_group(nid: int, sid: int) -> int:
 	var node: Dictionary = nodes[nid]

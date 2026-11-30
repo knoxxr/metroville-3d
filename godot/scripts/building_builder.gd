@@ -1094,12 +1094,14 @@ func _init_materials() -> void:
 	mat_road_x = ShaderMaterial.new(); mat_road_x.shader = road_sh; mat_road_x.set_shader_parameter("lane_count", 4)
 	mat_road_x.set_shader_parameter("road_w", RoadNetwork.ROAD_SPECS[3]["asphalt_w"])
 	mat_junction = ShaderMaterial.new(); mat_junction.shader = load("res://shaders/junction_asphalt.gdshader")
-	# Forward+ darkens the recessed road ribbons with SSAO; GL Compatibility has none, so match the plain road tone there
-	if RenderingServer.get_rendering_device() == null:
-		mat_junction.set_shader_parameter("asphalt_base", Color(0.15, 0.155, 0.165))
+	# One asphalt tone for road ribbons and junction pads, always set from code so both get the same colour
+	# conversion (a shader's default value and a parameter set at runtime were converted differently on
+	# Forward+, which left a visible seam where the dark street met the lighter junction)
+	var asphalt := Color(0.15, 0.155, 0.165) if RenderingServer.get_rendering_device() == null else Color(0.29, 0.295, 0.31)
 	var an := TextureKit.asphalt_normal()
 	for rm in [mat_road_2, mat_road_4, mat_road_6, mat_road_x, mat_junction]:
 		rm.set_shader_parameter("asphalt_normal", an)
+		rm.set_shader_parameter("asphalt_base", asphalt)
 
 	var sh: Shader = load("res://shaders/skyscraper_interior.gdshader")
 	mat_glass_blue = _facade(sh, Color(0.80, 0.84, 0.89), Color(0.28, 0.50, 0.72), 0.13, 0.0, 0.42, 0.29)

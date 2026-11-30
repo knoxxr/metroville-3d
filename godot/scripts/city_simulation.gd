@@ -3600,7 +3600,7 @@ func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) ->
 				q = [0, serial]
 			var queued: bool = v.has("qslot") and int(v.get("qserial", -1)) == serial
 			var slot: int = int(v["qslot"]) if queued else int(q[0])
-			var t_stop := 1.0 - (5.0 + 7.5 * float(slot)) / maxf(8.0, float(seg["length"]))
+			var t_stop := maxf(0.05, 1.0 - (roads.stop_offset(end_n) + 7.5 * float(slot)) / maxf(8.0, float(seg["length"])))
 			if t_prev <= t_stop + 0.0001 and float(v["t"]) > t_stop:
 				if not queued:
 					# joins the back of the queue

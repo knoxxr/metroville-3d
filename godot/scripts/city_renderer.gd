@@ -1783,6 +1783,8 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 		seg_mat.set_shader_parameter("seg_length", trimmed_len)
 		seg_mat.set_shader_parameter("has_start_xwalk", 1.0 if (start_deg >= 3 and spec["sidewalks"]) else 0.0)
 		seg_mat.set_shader_parameter("has_end_xwalk", 1.0 if (end_deg >= 3 and spec["sidewalks"]) else 0.0)
+		seg_mat.set_shader_parameter("has_start_stop", 1.0 if net.is_signalized(start_id) else 0.0)
+		seg_mat.set_shader_parameter("has_end_stop", 1.0 if net.is_signalized(end_id) else 0.0)
 		seg_mat.set_shader_parameter("oneway", float(int(seg.get("oneway", 0))))
 
 		var asph_mesh := _extrude_ribbon(net, seg, slices, -spec["asphalt_w"] * 0.5, spec["asphalt_w"] * 0.5, 0.16, 0.55, t_start, t_end)
@@ -2050,7 +2052,7 @@ func _build_junction(net: RoadNetwork, node: Dictionary, node_trim: Dictionary, 
 			st.add_vertex(v)
 	B.add_mesh_node(roads_root, "Junction_%d" % nid, st.commit(), B.mat_junction)
 	if n >= 3:
-		_build_junction_markings(apps, nid, c)
+		_build_junction_markings(apps, nid, c, net.is_signalized(nid))
 	# Curb corners: sidewalk strips around each fillet, joining the approaches' sidewalks
 	if any_sw:
 		for i in range(n):
@@ -2163,7 +2165,9 @@ func _build_bend(net: RoadNetwork, node: Dictionary, node_trim: Dictionary) -> v
 
 # Dashed guide lines inside a signalised junction (교차로 유도선): left-turn paths from each multi-lane approach
 # and straight-ahead lane continuations between opposite approaches, as painted at real Korean intersections
-func _build_junction_markings(apps: Array, nid: int, center: Vector3) -> void:
+# Paint inside the junction, kept sparse like a real crossroads: lane dividers of the through lanes continue as
+# short dashes, and at signalized junctions one dashed guide marks the left-turn path of each avenue approach.
+func _build_junction_markings(apps: Array, nid: int, center: Vector3, signalized: bool) -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var any := false
@@ -2186,17 +2190,18 @@ func _build_junction_markings(apps: Array, nid: int, center: Vector3) -> void:
 			if dd > best_dot:
 				best_dot = dd
 				best = b
-		if best != null:
+		if best != null and signalized:
 			var lanes_b: int = RoadNetwork.ROAD_SPECS[best["type"]]["lanes"]
 			var lwb: float = best["hw"] * 2.0 / float(maxi(lanes_b, 2))
-			for off in [[0.3, 0.3], [lw - 0.25, lwb - 0.25]]:
-				var s: Vector3 = a["p"] - a["right"] * float(off[0])
-				var e: Vector3 = best["p"] + best["right"] * float(off[1])
-				_dash_curve(st, s, h, e, best["dir"], 0.3, 2.0, 2.0, center)
-				any = true
-		# Straight ahead → lane dividers continue to the opposite approach
+			# outer edge of the left-turn path (the inner edge would cross the opposite guide in the middle)
+			var s: Vector3 = a["p"] - a["right"] * (lw - 0.2)
+			var e: Vector3 = best["p"] + best["right"] * (lwb - 0.2)
+			_dash_curve(st, s, h, e, best["dir"], 0.18, 1.0, 1.6, center)
+			any = true
+		# Straight ahead → lane dividers continue to the opposite approach (T-junctions only: on a crossroads
+		# two such grids would cross each other in the middle)
 		var per_dir := lanes_a / 2
-		for b in apps:
+		for b in (apps if apps.size() == 3 else []):
 			if b == a or not b["ground"] or int(RoadNetwork.ROAD_SPECS[b["type"]]["lanes"]) != lanes_a:
 				continue
 			if (b["dir"] as Vector3).dot(h) < 0.93:
@@ -2204,7 +2209,7 @@ func _build_junction_markings(apps: Array, nid: int, center: Vector3) -> void:
 			for k in range(1, per_dir):
 				var s2: Vector3 = a["p"] - a["right"] * (lw * float(k))
 				var e2: Vector3 = b["p"] + b["right"] * (lw * float(k))
-				_dash_curve(st, s2, h, e2, b["dir"], 0.25, 2.0, 3.0, center)
+				_dash_curve(st, s2, h, e2, b["dir"], 0.15, 1.0, 2.0, center)
 				any = true
 	if any:
 		if _paint_mat == null:
