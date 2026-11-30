@@ -12,6 +12,7 @@ uniform float congestion_tint = 0.0;
 uniform float road_w = 8.0;
 uniform float school_zone = 0.0;   // 어린이 보호구역: red anti-skid pavement
 uniform float bus_lane = 0.0;      // 버스전용차로: blue lane line
+uniform float oneway = 0.0;        // 일방통행: 1 = start→end, -1 = end→start (white centre line, arrows in every lane)
 global uniform float city_night;
 
 varying vec3 v_world_pos;
@@ -105,8 +106,10 @@ void fragment() {
 		col = mix(col, lane_color, stripe * margin * 0.86);
 	} else {
 		// Solid white stop bars strictly on approaching right-hand lanes just behind crosswalk
-		bool start_stop = (has_start_xwalk > 0.5) && (dist_start >= 3.85 && dist_start <= 4.35) && (uv.x > 0.04 && uv.x < 0.475);
-		bool end_stop = (has_end_xwalk > 0.5) && (dist_end >= 3.85 && dist_end <= 4.35) && (uv.x > 0.525 && uv.x < 0.96);
+		float sx0 = oneway < -0.5 ? 0.96 : 0.475;
+		float ex0 = oneway > 0.5 ? 0.04 : 0.525;
+		bool start_stop = (has_start_xwalk > 0.5) && (oneway < 0.5) && (dist_start >= 3.85 && dist_start <= 4.35) && (uv.x > 0.04 && uv.x < sx0);
+		bool end_stop = (has_end_xwalk > 0.5) && (oneway > -0.5) && (dist_end >= 3.85 && dist_end <= 4.35) && (uv.x > ex0 && uv.x < 0.96);
 		if (start_stop || end_stop) {
 			col = mix(col, lane_color, 0.88);
 		}
@@ -118,13 +121,16 @@ void fragment() {
 			float edge = (1.0 - step(0.020, uv.x)) + step(0.980, uv.x);
 			col = mix(col, lane_color, clamp(edge, 0.0, 1.0) * 0.62);
 
-			// Double yellow center divider (solid on 4/6-lane, subtle narrow pair on 2-lane)
-			float cd = abs(uv.x - 0.5);
-			float yellow_line = step(0.008, cd) * (1.0 - step(0.022, cd));
-			col = mix(col, center_line_color, yellow_line * 0.90);
-
 			// Realistic 3m dash / 5m gap white lane dividers
 			float dash = step(0.625, fract(dist_start / 8.0));
+			// Double yellow center divider (solid on 4/6-lane, subtle narrow pair on 2-lane); one-way: white dashes
+			float cd = abs(uv.x - 0.5);
+			if (abs(oneway) > 0.5) {
+				col = mix(col, lane_color, (1.0 - step(0.010, cd)) * dash * 0.84);
+			} else {
+				float yellow_line = step(0.008, cd) * (1.0 - step(0.022, cd));
+				col = mix(col, center_line_color, yellow_line * 0.90);
+			}
 			if (lane_count == 4) {
 				float l4 = (1.0 - step(0.010, abs(uv.x - 0.25))) + (1.0 - step(0.010, abs(uv.x - 0.75)));
 				if (bus_lane > 0.5) {
@@ -143,8 +149,10 @@ void fragment() {
 			float lane_w = road_w / float(lane_count);
 			float lane_mid = (floor(across_m / lane_w) + 0.5) * lane_w;
 			float arr = 0.0;
-			if (has_end_xwalk > 0.5 && uv.x > 0.5) arr = lane_arrow(13.5 - dist_end, across_m - lane_mid);
-			if (has_start_xwalk > 0.5 && uv.x < 0.5) arr = max(arr, lane_arrow(13.5 - dist_start, across_m - lane_mid));
+			if (has_end_xwalk > 0.5 && (uv.x > 0.5 || oneway > 0.5) && oneway > -0.5) arr = lane_arrow(13.5 - dist_end, across_m - lane_mid);
+			if (has_start_xwalk > 0.5 && (uv.x < 0.5 || oneway < -0.5) && oneway < 0.5) arr = max(arr, lane_arrow(13.5 - dist_start, across_m - lane_mid));
+			if (oneway > 0.5) arr = max(arr, lane_arrow(mod(dist_start, 42.0) - 18.0, across_m - lane_mid));
+			if (oneway < -0.5) arr = max(arr, lane_arrow(mod(dist_end, 42.0) - 18.0, across_m - lane_mid));
 			col = mix(col, lane_color, arr * 0.85 * detail);
 		} else {
 			// Continuous edge lines & solid center divider between stop-bar and crosswalk

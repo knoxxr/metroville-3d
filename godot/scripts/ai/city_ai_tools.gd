@@ -295,12 +295,32 @@ func get_city_status() -> Dictionary:
 		"bank": {"credit_grade": sim.credit_grade(), "debt": sim.total_debt(), "daily_repayment": int(st["upkeep_loans"]),
 			"loans": (st["loans"] as Array).map(func(l): return {"loan": l["id"], "days_left": int(l["left"]), "daily": int(l["daily"])})},
 		"districts": _district_list(),
+		"traffic": {"flow": snappedf(float(st["traffic_flow"]), 0.01), "signalized_junctions": _count_signals(), "cars_waiting_at_red": sim.signal_waits,
+			"oneway_streets": sim.roads.segments.values().filter(func(s): return int(s.get("oneway", 0)) != 0).size(), "most_congested": _congested(4)},
 		"service_vehicles": {"fire_avg_response_s": int(sim.fleet.avg("fire")), "fires_without_engine": int(sim.fleet.stats["fire_unreached"]),
 			"ambulance_avg_response_s": int(sim.fleet.avg("ems")), "ambulance_failed_calls": int(sim.fleet.stats["ems_failed"]),
 			"cargo_trucks": sim.fleet.count("cargo"), "cargo_terminals": int(sim.state.get("cargo_terminals", 0)),
 			"garbage_reach_m": int(UtilityNet.GARBAGE_REACH)},
 		"utility_networks": {"power_grids_with_plants": int(st["power_grids"]), "buildings_off_grid": int(st["util_nogrid"]), "buildings_low_water_pressure": int(st["util_lowpress"]),
 			"sewage_out_of_plant_reach_m3": int(st["sewage_unserved"]), "lines": sim.util.lines.size(), "water_reach_m": int(UtilityNet.WATER_REACH), "sewer_reach_m": int(UtilityNet.SEWER_REACH)}}
+
+func _count_signals() -> int:
+	var n := 0
+	for nid in sim.roads.nodes.keys():
+		if sim.roads.is_signalized(nid):
+			n += 1
+	return n
+
+func _congested(k: int) -> Array:
+	var segs: Array = sim.roads.segments.values().filter(func(s): return not s.get("regional", false))
+	segs.sort_custom(func(x, y): return float(x["congestion"]) > float(y["congestion"]))
+	var out: Array = []
+	for s in segs.slice(0, k):
+		if float(s["congestion"]) < 0.6:
+			break
+		var m := to_local(sim.roads.sample_pos(s, 0.5))
+		out.append({"x": m[0], "y": m[1], "road": RoadNetwork.ROAD_SPECS[s["type"]]["name"], "congestion": snappedf(float(s["congestion"]), 0.01), "segment_id": s["id"]})
+	return out
 
 func _district_list() -> Array:
 	var out: Array = []

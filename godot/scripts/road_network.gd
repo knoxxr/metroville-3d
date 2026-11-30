@@ -65,7 +65,7 @@ func to_dict() -> Dictionary:
 	var ss: Array = []
 	for g in segments.values():
 		ss.append([g["id"], g["start_id"], g["end_id"], g["p1"].x, g["p1"].y, g["p1"].z, g["p2"].x, g["p2"].y, g["p2"].z,
-			g["type"], g["is_bridge"], g.get("regional", false), int(g.get("elev", 0))])
+			g["type"], g["is_bridge"], g.get("regional", false), int(g.get("elev", 0)), int(g.get("oneway", 0))])
 	return {"next_node": _next_node_id, "next_seg": _next_seg_id, "nodes": ns, "segments": ss}
 
 func from_dict(d: Dictionary) -> void:
@@ -82,6 +82,8 @@ func from_dict(d: Dictionary) -> void:
 		var seg := {"id": sid, "start_id": a, "end_id": b, "p1": Vector3(g[3], g[4], g[5]), "p2": Vector3(g[6], g[7], g[8]),
 			"type": int(g[9]), "is_bridge": bool(g[10]), "length": 0.0, "traffic": 0.0, "congestion": 0.0,
 			"elev": int(g[12]) if g.size() > 12 else 0}
+		if g.size() > 13 and int(g[13]) != 0:
+			seg["oneway"] = int(g[13])
 		if bool(g[11]):
 			seg["regional"] = true
 		segments[sid] = seg
@@ -707,6 +709,8 @@ func t_at_distance(seg: Dictionary, dist: float) -> float:
 
 # Lateral offset of a lane centre from the road centre line. lane < 0 = outermost (curb) lane, e.g. buses
 static func lane_offset(seg_type: int, lane: int) -> float:
+	if lane >= 8:
+		return -lane_offset(seg_type, lane - 8)   # one-way streets also use the other half of the road
 	var spec: Dictionary = ROAD_SPECS[seg_type]
 	var per_dir: int = maxi(1, int(spec["lanes"]) / 2)
 	var lw: float = float(spec["asphalt_w"]) / float(spec["lanes"])
@@ -771,6 +775,90 @@ func sample_lane_pose(seg: Dictionary, t: float, forward: bool, lane: int = 0) -
 		dir = tan_v if forward else -tan_v
 	return {"pos": pos, "dir": dir.normalized()}
 
+# ---------------------------------------------------------------------------
+# One-way streets & traffic signals
+# ---------------------------------------------------------------------------
+const SIGNAL_HALF := 10.0     # seconds each direction pair has green (last AMBER of it amber)
+const SIGNAL_AMBER := 2.0
+const SIGNAL_DELAY := 4.0     # expected wait used by route planning
+
+# oneway: 0 two-way, 1 only start→end, -1 only end→start
+static func can_travel(seg: Dictionary, from_start: bool) -> bool:
+	var ow: int = int(seg.get("oneway", 0))
+	return ow == 0 or (ow == 1 and from_start) or (ow == -1 and not from_start)
+
+func set_oneway(sid: int, ow: int) -> void:
+	if segments.has(sid):
+		if ow == 0:
+			segments[sid].erase("oneway")
+		else:
+			segments[sid]["oneway"] = ow
+
+# Junctions of ground-level streets with sidewalks get traffic lights when they are crossroads (4+ arms)
+# or involve an avenue; small 2-lane T-junctions are yield-controlled. Expressway ramps never have lights.
+func is_signalized(nid: int) -> bool:
+	var node: Dictionary = nodes.get(nid, {})
+	if node.is_empty() or node["hw_conn"]:
+		return false
+	var segs: Array = node["segments"]
+	if segs.size() < 3:
+		return false
+	var cache: Array = node.get("_sig", [])
+	if cache.size() == 2 and int(cache[0]) == _sig_key(segs):
+		return bool(cache[1])
+	var any_walk := false
+	var big := segs.size() >= 4
+	for sid in segs:
+		var sg: Dictionary = segments.get(sid, {})
+		if sg.is_empty():
+			continue
+		if ROAD_SPECS[sg["type"]]["sidewalks"] and not sg["is_bridge"] and int(sg.get("elev", 0)) == 0:
+			any_walk = true
+			if int(ROAD_SPECS[sg["type"]]["lanes"]) >= 4:
+				big = true
+	var on := any_walk and big
+	node["_sig"] = [_sig_key(segs), on]
+	node.erase("_grp")
+	return on
+
+func _sig_key(segs: Array) -> int:
+	var k := segs.size() * 1000003
+	for s in segs:
+		var sg: Dictionary = segments.get(s, {})
+		k = (k * 31 + int(s) * 8 + (int(sg["type"]) if not sg.is_empty() else 7)) % 2147483647
+	return k
+
+# Which phase group (0/1) an approach belongs to: arms roughly parallel to the first arm share its phase
+func signal_group(nid: int, sid: int) -> int:
+	var node: Dictionary = nodes[nid]
+	var grp: Dictionary = node.get("_grp", {})
+	if grp.is_empty() or not grp.has(sid):
+		grp = {}
+		var ref := Vector2.ZERO
+		for s in node["segments"]:
+			var sg: Dictionary = segments.get(s, {})
+			if sg.is_empty():
+				continue
+			var at_start: bool = sg["start_id"] == nid
+			var d := sample_tangent(sg, 0.0 if at_start else 1.0)
+			var v := Vector2(d.x, d.z).normalized()
+			if ref == Vector2.ZERO:
+				ref = v
+			grp[s] = 0 if absf(v.dot(ref)) > 0.6 else 1
+		node["_grp"] = grp
+	return int(grp.get(sid, 0))
+
+# True while vehicles arriving at junction nid from segment sid must wait
+func signal_red(nid: int, sid: int, clock: float, half: float = SIGNAL_HALF) -> bool:
+	if not is_signalized(nid):
+		return false
+	var ph := fposmod(clock + float(nid) * 3.7, half * 2.0)
+	var green_grp := 0 if ph < half else 1
+	var in_ph := fmod(ph, half)
+	if signal_group(nid, sid) != green_grp:
+		return true
+	return in_ph > half - SIGNAL_AMBER
+
 # Speed-limit & congestion-weighted A* pathfinding across Bezier road graph
 func find_route(start_id: int, goal_id: int) -> Dictionary:
 	if start_id == goal_id or not nodes.has(start_id) or not nodes.has(goal_id):
@@ -820,9 +908,14 @@ func find_route(start_id: int, goal_id: int) -> Dictionary:
 			var nb: int = seg["end_id"] if seg["start_id"] == cur_id else seg["start_id"]
 			if closed.has(nb) or not nodes.has(nb):
 				continue
+			if not can_travel(seg, seg["start_id"] == cur_id):
+				continue
 			var spec: Dictionary = ROAD_SPECS[seg["type"]]
 			var penalty: float = 1.0 + maxf(0.0, seg["congestion"]) * 1.4
 			var cost: float = (seg["length"] / maxf(4.0, spec["speed"])) * penalty
+			# waiting at the far junction: signals cost about half a red phase, other junctions a little
+			if nb != goal_id:
+				cost += SIGNAL_DELAY if is_signalized(nb) else (0.8 if nodes[nb]["segments"].size() >= 3 else 0.0)
 			var tent_g: float = g_score[cur_id] + cost
 			if not g_score.has(nb) or tent_g < g_score[nb]:
 				came_node[nb] = cur_id

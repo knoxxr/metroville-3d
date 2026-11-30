@@ -330,6 +330,63 @@ func rebuild_world(sim: CitySimulation) -> void:
 	if OS.has_environment("MV_PROFILE"):
 		print("PROFILE roads=%d forest=%d buildings=%d zones+veh=%d" % [t1 - t0, t2 - t1, t3 - t2, Time.get_ticks_msec() - t3])
 
+# ---------------------------------------------------------------------------
+# Live traffic-signal lamps
+# ---------------------------------------------------------------------------
+var _sig_heads: Dictionary = {}     # node id -> [{sid, lens: [red, amber, green, arrow], yaw, dir}]
+var _sig_dirty: bool = true
+var _sig_mm: MultiMesh
+var _sig_frame: int = 0
+const SIG_COLORS := [Color(1.0, 0.16, 0.12), Color(1.0, 0.70, 0.10), Color(0.20, 1.0, 0.45)]
+
+func _update_signal_lamps(sim: CitySimulation) -> void:
+	_sig_frame += 1
+	if not _sig_dirty and _sig_frame % 6 != 0:
+		return
+	if _sig_mm == null:
+		_sig_mm = MultiMesh.new()
+		_sig_mm.transform_format = MultiMesh.TRANSFORM_3D
+		_sig_mm.use_colors = true
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.34, 0.34, 0.44)
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.vertex_color_use_as_albedo = true
+		bm.material = m
+		_sig_mm.mesh = bm
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "SignalLamps"
+		mmi.multimesh = _sig_mm
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mmi)
+	var net := sim.roads
+	var total := 0
+	for nid in _sig_heads.keys():
+		total += (_sig_heads[nid] as Array).size()
+	if _sig_mm.instance_count < total:
+		_sig_mm.instance_count = total + 64
+	var half := sim.signal_half()
+	var i := 0
+	for nid in _sig_heads.keys():
+		if not net.nodes.has(nid) or not net.is_signalized(nid):
+			continue
+		var ph := fposmod(sim.sig_clock + float(nid) * 3.7, half * 2.0)
+		var green_grp := 0 if ph < half else 1
+		var amber := fmod(ph, half) > half - RoadNetwork.SIGNAL_AMBER
+		for h in _sig_heads[nid]:
+			var sid: int = h["sid"]
+			if not net.segments.has(sid):
+				continue
+			var st := 0
+			if net.signal_group(nid, sid) == green_grp:
+				st = 1 if amber else 2
+			var lp: Vector3 = h["lens"][[0, 1, 2][st]]
+			_sig_mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, float(h["yaw"])), lp))
+			_sig_mm.set_instance_color(i, SIG_COLORS[st])
+			i += 1
+	_sig_mm.visible_instance_count = i
+	_sig_dirty = false
+
 # Same as rebuild_world but spread over frames so a loading screen can animate and report progress.
 # progress(fraction, text). Aborts quietly if another rebuild starts meanwhile.
 func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
@@ -1202,6 +1259,7 @@ var _veh_last_us: int = 0
 var _veh_frame: int = 0
 
 func sync_vehicles(sim: CitySimulation) -> void:
+	_update_signal_lamps(sim)
 	if _veh_mm.is_empty():
 		return
 	var now := Time.get_ticks_usec()
@@ -1647,6 +1705,8 @@ func _clear_trees_circle(pos: Vector3, r: float) -> void:
 func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 	var full := only.is_empty()
 	if full:
+		_sig_heads.clear()
+		_sig_dirty = true
 		_road_chunks.clear()
 		_chunk_lamps.clear()
 		_area_queue.clear()
@@ -1723,6 +1783,7 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 		seg_mat.set_shader_parameter("seg_length", trimmed_len)
 		seg_mat.set_shader_parameter("has_start_xwalk", 1.0 if (start_deg >= 3 and spec["sidewalks"]) else 0.0)
 		seg_mat.set_shader_parameter("has_end_xwalk", 1.0 if (end_deg >= 3 and spec["sidewalks"]) else 0.0)
+		seg_mat.set_shader_parameter("oneway", float(int(seg.get("oneway", 0))))
 
 		var asph_mesh := _extrude_ribbon(net, seg, slices, -spec["asphalt_w"] * 0.5, spec["asphalt_w"] * 0.5, 0.16, 0.55, t_start, t_end)
 		var road_node := B.add_mesh_node(roads_root, "Road_%d" % seg["id"], asph_mesh, seg_mat)
@@ -1808,7 +1869,7 @@ func _chunk_node(base: Node3D, k: Vector2i) -> Node3D:
 func _roads_diff(net: RoadNetwork) -> Dictionary:
 	var new_seg: Dictionary = {}
 	for seg in net.segments.values():
-		new_seg[seg["id"]] = ["%d|%d|%d|%d|%s|%s|%s|%.2f" % [seg["start_id"], seg["end_id"], seg["type"], int(seg.get("elev", 0)), seg["is_bridge"], seg["p1"], seg["p2"], seg["length"]], _seg_home(seg)]
+		new_seg[seg["id"]] = ["%d|%d|%d|%d|%s|%s|%s|%.2f|%d" % [seg["start_id"], seg["end_id"], seg["type"], int(seg.get("elev", 0)), seg["is_bridge"], seg["p1"], seg["p2"], seg["length"], int(seg.get("oneway", 0))], _seg_home(seg)]
 	var new_node: Dictionary = {}
 	for node in net.nodes.values():
 		var parts: Array = []
@@ -1950,7 +2011,7 @@ func _build_junction(net: RoadNetwork, node: Dictionary, node_trim: Dictionary, 
 		var hw: float = sp["asphalt_w"] * 0.5
 		var sw: float = sp["sidewalk_w"] if sp["sidewalks"] else 0.0
 		apps.append({"p": p, "dir": dir, "right": right, "hw": hw, "sw": sw, "ang": atan2(dir.z, dir.x),
-			"type": seg["type"], "ground": ground, "sidewalks": sp["sidewalks"]})
+			"type": seg["type"], "ground": ground, "sidewalks": sp["sidewalks"], "sid": sid})
 	apps.sort_custom(func(x, y): return x["ang"] < y["ang"])
 	var n := apps.size()
 	var cy := 0.0
@@ -2008,8 +2069,12 @@ func _build_junction(net: RoadNetwork, node: Dictionary, node_trim: Dictionary, 
 			if outer.size() != inner.size():
 				continue
 			_curb_strip(inner, outer, B.mat_sidewalk_paver[a["type"] if a["sidewalks"] else b["type"]])
-	# Traffic signals: one horizontal head per approach, on a mast reaching over the approaching lanes
-	if n >= 3 and any_sw:
+	# Traffic signals: one horizontal head per approach, on a mast reaching over the approaching lanes.
+	# The lenses are dark; lit lamps (MultiMesh) follow the simulated phases.
+	_sig_heads.erase(nid)
+	_sig_dirty = true
+	if n >= 3 and any_sw and net.is_signalized(nid):
+		var heads: Array = []
 		for a in apps:
 			if not a["sidewalks"] or not a["ground"]:
 				continue
@@ -2024,12 +2089,17 @@ func _build_junction(net: RoadNetwork, node: Dictionary, node_trim: Dictionary, 
 			var yaw := atan2(a["right"].x, a["right"].z) + PI * 0.5
 			var head: Vector3 = arm_end - a["right"] * 0.9 + Vector3(0, -0.35, 0)
 			B.spawn_box(roads_root, head, Vector3(1.55, 0.42, 0.34), yaw, B.mat_granite_dark)
-			var lens_mats := [B.mat_signal_red, B.mat_signal_amber, B.mat_signal_green, B.mat_signal_green]
+			var lens_pos: Array = []
 			for li in range(4):
-				B.spawn_box(roads_root, head + a["right"] * (-0.56 + float(li) * 0.373) + a["dir"] * 0.03, Vector3(0.24, 0.24, 0.36), yaw, lens_mats[li])
+				var lp: Vector3 = head + a["right"] * (-0.56 + float(li) * 0.373) + a["dir"] * 0.03
+				lens_pos.append(lp)
+				B.spawn_box(roads_root, lp, Vector3(0.24, 0.24, 0.36), yaw, B.mat_roof_dark)
+			heads.append({"sid": a["sid"], "lens": lens_pos, "yaw": yaw, "dir": a["dir"]})
 			# Pedestrian signal & push-button box on the pole
 			B.spawn_box(roads_root, base + Vector3(0, 2.9, 0) + a["right"] * 0.25, Vector3(0.36, 0.6, 0.30), yaw, B.mat_granite_dark)
 			B.spawn_box(roads_root, base + Vector3(0, 3.05, 0) + a["right"] * 0.25 + a["dir"] * 0.16, Vector3(0.22, 0.18, 0.04), yaw, B.mat_signal_green)
+		if not heads.is_empty():
+			_sig_heads[nid] = heads
 
 # Curved continuation of one road round a 2-way corner: asphalt with the road's own lane markings,
 # sidewalks and (on urban expressways) sound walls & median, instead of a plain junction pad

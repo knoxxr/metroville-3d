@@ -117,9 +117,15 @@ func _advance(sim: CitySimulation, u: Dictionary, dt: float, mult: float, weight
 		var spec: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
 		var cong_k := 0.45 if mult < 2.0 else 0.15
 		var spd: float = float(spec["speed"]) * mult * maxf(0.30, 1.0 - float(seg["congestion"]) * cong_k)
+		var t_prev: float = u["t"]
 		u["t"] = float(u["t"]) + spd * dt / maxf(4.0, float(seg["length"]))
+		# everyone but emergency vehicles stops at red lights before driving on to the next street
+		if mult < 2.0 and int(u["idx"]) + 1 < segs.size():
+			var t_stop := 1.0 - 5.0 / maxf(8.0, float(seg["length"]))
+			if t_prev <= t_stop and float(u["t"]) > t_stop and sim.roads.signal_red(int(u["nodes"][int(u["idx"]) + 1]), sid, sim.sig_clock, sim.signal_half()):
+				u["t"] = t_stop
 		if float(u["t"]) < 1.0:
-			var pose := sim.roads.lane_pose_fast(seg, u["t"], u["forward"], int(u["lane"]))
+			var pose := sim.roads.lane_pose_fast(seg, u["t"], u["forward"], int(u["lane"]) + (8 if int(seg.get("oneway", 0)) != 0 and int(u["id"]) % 2 == 1 else 0))
 			u["pos"] = pose["pos"]
 			u["dir"] = pose["dir"]
 			return false

@@ -771,6 +771,26 @@ func _update_hover() -> void:
 			elif ev["snapped"]:
 				tip += "\n도로에 정렬됨 · R 회전"
 			hud.show_tooltip(tip, _mouse_pos)
+		"oneway":
+			var on := sim.roads.nearest_on_segments(_hover_world, 14.0)
+			var sid := -1
+			if not on.is_empty() and on["dist"] < RoadNetwork.half_total_width(sim.roads.segments[on["seg_id"]]["type"]) + 1.5:
+				sid = on["seg_id"]
+			renderer.set_hover(sim, -1, sid)
+			if sid > 0:
+				var sg: Dictionary = sim.roads.segments[sid]
+				var ow := int(sg.get("oneway", 0))
+				var pts: Array[Vector3] = []
+				if ow != 0:
+					# preview arrow along the permitted direction
+					var t0 := 0.2 if ow == 1 else 0.8
+					var t1 := 0.8 if ow == 1 else 0.2
+					pts = [sim.roads.sample_pos(sg, t0), sim.roads.sample_pos(sg, t1)]
+				renderer.update_road_preview(pts, 0.8, true)
+				hud.show_tooltip("%s · 클릭: %s · ₩%d" % [["양방향", "일방통행 (화살표 방향)", "일방통행 (화살표 방향)"][absi(ow)], ["일방통행으로", "반대 방향으로", "양방향으로"][[0, 1, -1].find(ow)], CitySimulation.ONEWAY_COST], _mouse_pos)
+			else:
+				renderer.update_road_preview([])
+				hud.hide_tooltip()
 		"bulldoze", "upgrade":
 			var b := _pick_building(_mouse_pos) if _tool == "bulldoze" else {}
 			var seg_id := -1
@@ -997,6 +1017,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					sim.bulldoze_at(hit["pos"])
 				renderer.clear_hover(sim)
+			"oneway":
+				var on1 := sim.roads.nearest_on_segments(hit["pos"], 14.0)
+				if not on1.is_empty():
+					sim.toggle_oneway(on1["seg_id"])
 			"upgrade":
 				var on := sim.roads.nearest_on_segments(hit["pos"], 14.0)
 				if not on.is_empty():
@@ -1645,6 +1669,24 @@ func _parse_cli_screenshot_args() -> void:
 				renderer.flush_build_queue(true)
 				cam.target = CityAITools.to_world(380, -560) + Vector3(0, 25, 0)
 				cam.yaw_deg = 150.0; cam.pitch_deg = 30.0; cam.distance = 330.0
+			"--preset=traffic":
+				# one-way street + signal queue at a busy crossroads, seen from street level
+				var best := -1
+				var cc := Vector3(TerrainField.WORLD_CENTER, 0, TerrainField.WORLD_CENTER)
+				for nid in sim.roads.nodes.keys():
+					if sim.roads.is_signalized(nid) and (best < 0 or sim.roads.nodes[nid]["pos"].distance_to(cc) < sim.roads.nodes[best]["pos"].distance_to(cc)):
+						best = nid
+				for s in sim.roads.segments.values():
+					if int(s["type"]) == RoadNetwork.RoadType.TWO_LANE and (s["start_id"] == best or s["end_id"] == best):
+						sim.set_oneway(s["id"], 1 if s["end_id"] == best else -1)
+						break
+				for i in range(int(OS.get_environment("MV_SVC_STEPS")) if OS.has_environment("MV_SVC_STEPS") else 120):
+					sim.step_frame(0.1, 1.0)
+				sim.state["time_hours"] = 13.0
+				if best > 0:
+					cam.target = sim.roads.nodes[best]["pos"] + Vector3(0, 2, 0)
+				cam.yaw_deg = float(OS.get_environment("MV_YAW")) if OS.has_environment("MV_YAW") else 35.0; cam.pitch_deg = float(OS.get_environment("MV_PITCH")) if OS.has_environment("MV_PITCH") else 68.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 110.0
+				_speed_mult = 0.0
 			"--preset=factory":
 				var west: Dictionary = {}
 				for b in sim.buildings:

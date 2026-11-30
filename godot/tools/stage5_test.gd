@@ -39,7 +39,62 @@ func _init() -> void:
 	test_districts()
 	test_utility()
 	test_services()
+	test_traffic()
 	quit()
+
+func test_traffic() -> void:
+	sim = CitySimulation.new()
+	sim.reset_and_build_demo()
+	var sig := 0
+	var j3 := 0
+	for nid in sim.roads.nodes.keys():
+		if sim.roads.nodes[nid]["segments"].size() >= 3:
+			j3 += 1
+		if sim.roads.is_signalized(nid):
+			sig += 1
+	print("TRAF junctions=%d signalized=%d" % [j3, sig])
+	var waits_max := 0
+	var waits_sum := 0
+	var n := 0
+	var t0 := Time.get_ticks_usec()
+	for i in range(int(CitySimulation.DAY_SECONDS) * 10):
+		sim.step_frame(0.1, 1.0)
+		waits_max = maxi(waits_max, sim.signal_waits)
+		waits_sum += sim.signal_waits
+		n += 1
+	print("  1 day: cars=%d waiting avg=%.1f max=%d flow=%.2f wall_ms=%d" % [sim.vehicles.size(), float(waits_sum) / n, waits_max, sim.state["traffic_flow"], (Time.get_ticks_usec() - t0) / 1000])
+	# a queue: stopped cars on one approach sit at distinct positions
+	var by_key := {}
+	for v in sim.vehicles:
+		if v.has("qslot"):
+			var k := "%d:%s" % [v["seg_id"], v["forward"]]
+			by_key[k] = (by_key.get(k, []) as Array) + [snappedf(float(v["t"]), 0.001)]
+	var longest: Array = []
+	for k in by_key.keys():
+		if (by_key[k] as Array).size() > longest.size():
+			longest = by_key[k]
+	print("  longest queue t=%s" % [longest])
+	# one-way street
+	var sid := -1
+	for s in sim.roads.segments.values():
+		if int(s["type"]) == RoadNetwork.RoadType.TWO_LANE and float(s["length"]) > 60.0 and not s.get("regional", false):
+			sid = s["id"]
+			break
+	var sg: Dictionary = sim.roads.segments[sid]
+	var a: int = sg["start_id"]
+	var b: int = sg["end_id"]
+	var r0 := sim.roads.find_route(b, a)
+	print("  before: route b→a segs=%d uses_seg=%s" % [(r0["segments"] as Array).size(), (r0["segments"] as Array).has(sid)])
+	print("  toggle → %d" % sim.toggle_oneway(sid))
+	var r1 := sim.roads.find_route(b, a)
+	var r2 := sim.roads.find_route(a, b)
+	print("  after: route b→a found=%s segs=%d uses_seg=%s · route a→b uses_seg=%s" % [r1["found"], (r1.get("segments", []) as Array).size(), (r1.get("segments", []) as Array).has(sid), (r2["segments"] as Array).has(sid)])
+	SaveSystem.save(sim, "slot3", {})
+	var s2 := CitySimulation.new()
+	SaveSystem.load_into(s2, "slot3", {})
+	print("TRAF reload oneway=%d" % int(s2.roads.segments[sid].get("oneway", 0)))
+	var st: Dictionary = CityAITools.new(sim, null).execute("get_city_status", {})
+	print("TRAF status ", JSON.stringify(st.get("traffic", {})))
 
 func fleet_line(s: CitySimulation) -> String:
 	var by := {}

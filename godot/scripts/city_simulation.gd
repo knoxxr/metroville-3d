@@ -15,6 +15,7 @@ signal districts_changed
 
 const DAY_SECONDS: float = 40.0
 const TICK: float = 1.0
+const ONEWAY_COST := 300
 
 # ---- Balance tuning (validated with the headless balance bot) ----
 const TAX_K := {"res": 6.0, "com": 8.0, "ind": 7.0, "off": 9.0}   # daily income per (citizen|job) x level factor x tax rate
@@ -188,6 +189,9 @@ var vehicles: Array[Dictionary] = []
 var districts := Districts.new()
 var util := UtilityNet.new()
 var fleet := ServiceFleet.new()
+var sig_clock: float = 0.0          # drives the traffic-signal phases
+var _sig_q: Dictionary = {}         # approach key -> [stopped cars, red-phase serial]
+var signal_waits: int = 0           # cars currently waiting at red lights
 signal utility_changed
 var district_stats: Dictionary = {}   # district id -> {pop, jobs, buildings, happy, lv}
 # Vehicle poses (lane position + heading) are exact every frame near pose_focus (the camera); farther away
@@ -1281,6 +1285,29 @@ func extinguish_fire(b: Dictionary, resp: float) -> void:
 	b.erase("fire_lost")
 	push_news("소방차가 %d초 만에 도착해 화재를 진압했습니다." % int(resp), b["pos"], b["id"], "info")
 	building_updated.emit(b)
+
+# 일방통행: cycles two-way → one-way (along the road) → one-way (against) → two-way
+func toggle_oneway(sid: int) -> int:
+	if not roads.segments.has(sid):
+		return 0
+	var seg: Dictionary = roads.segments[sid]
+	if seg.get("regional", false) or int(seg["type"]) == RoadNetwork.RoadType.SIX_LANE_HIGHWAY:
+		notify.emit("고속도로는 일방통행으로 바꿀 수 없습니다", "error")
+		return int(seg.get("oneway", 0))
+	var nxt := {0: 1, 1: -1, -1: 0}[int(seg.get("oneway", 0))] as int
+	return set_oneway(sid, nxt)
+
+func set_oneway(sid: int, ow: int) -> int:
+	if not roads.segments.has(sid):
+		return 0
+	if int(state["treasury"]) < ONEWAY_COST:
+		notify.emit("자금이 부족합니다", "error")
+		return int(roads.segments[sid].get("oneway", 0))
+	state["treasury"] -= ONEWAY_COST
+	roads.set_oneway(sid, ow)
+	_revalidate_bus_lines()
+	roads_changed.emit()
+	return ow
 
 func bulldoze_by_id(bid: int) -> bool:
 	if not _b_index.has(bid):
@@ -2672,6 +2699,7 @@ func step_frame(delta: float, speed_mult: float) -> void:
 		mh.append(state["treasury"])
 		if mh.size() > 40: mh.pop_front()
 		_on_new_day()
+	sig_clock += dt
 	_update_vehicles(dt)
 	fleet.update(self, dt)
 	_tick_acc += dt
@@ -3166,7 +3194,11 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var flow_sum := 0.0
 	for seg in roads.segments.values():
 		var rsp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
-		seg["congestion"] = seg["traffic"] / maxf(1.0, rsp["capacity"] * maxf(0.4, seg["length"] / 120.0)) * (0.85 if policy("smart_signal") else 1.0)
+		# one-way streets carry more (no opposing turns), signals at both ends cut capacity a little
+		var cap: float = float(rsp["capacity"]) * (1.35 if int(seg.get("oneway", 0)) != 0 else 1.0)
+		var sigs := int(roads.is_signalized(int(seg["start_id"]))) + int(roads.is_signalized(int(seg["end_id"])))
+		cap *= 1.0 - 0.06 * float(sigs) * (0.6 if policy("smart_signal") else 1.0)
+		seg["congestion"] = seg["traffic"] / maxf(1.0, cap * maxf(0.4, seg["length"] / 120.0)) * (0.85 if policy("smart_signal") else 1.0)
 		flow_sum += clampf(1.0 - seg["congestion"] * 0.55, 0.25, 1.0)
 	state["traffic_flow"] = flow_sum / float(roads.segments.size()) if roads.segments.size() > 0 else 1.0
 
@@ -3523,7 +3555,11 @@ func _fix_vehicles() -> void:
 		if not ok:
 			vehicles.remove_at(i)
 
+func signal_half() -> float:
+	return RoadNetwork.SIGNAL_HALF * (0.75 if policy("smart_signal") else 1.0)   # adaptive signals cycle faster
+
 func _update_vehicles(dt: float) -> void:
+	signal_waits = 0
 	for seg in roads.segments.values():
 		seg["traffic"] = 0.0
 	var share: float = state["transit_share"]
@@ -3550,7 +3586,32 @@ func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) ->
 	var spd: float = spec["speed"] * maxf(0.30, 1.0 - seg["congestion"] * 0.45)
 	if v.has("bus_line"):
 		spd *= 0.7
+	var t_prev: float = v["t"]
 	v["t"] += (spd * dt) / maxf(4.0, seg["length"])
+	# Red light at the junction ahead: queue up behind the stop line (one car length per waiting car)
+	var nidx: int = int(v["idx"]) + 1
+	if float(v["t"]) > 0.6 and nidx < (v["nodes"] as Array).size() and nidx < (v["segs"] as Array).size() + 1:
+		var end_n: int = v["nodes"][nidx]
+		if roads.signal_red(end_n, int(v["seg_id"]), sig_clock, signal_half()):
+			var key := int(v["seg_id"]) * 2 + (1 if v["forward"] else 0)
+			var serial := int((sig_clock + float(end_n) * 3.7) / signal_half())
+			var q: Array = _sig_q.get(key, [0, serial])
+			if int(q[1]) != serial:
+				q = [0, serial]
+			var queued: bool = v.has("qslot") and int(v.get("qserial", -1)) == serial
+			var slot: int = int(v["qslot"]) if queued else int(q[0])
+			var t_stop := 1.0 - (5.0 + 7.5 * float(slot)) / maxf(8.0, float(seg["length"]))
+			if t_prev <= t_stop + 0.0001 and float(v["t"]) > t_stop:
+				if not queued:
+					# joins the back of the queue
+					v["qslot"] = slot
+					v["qserial"] = serial
+					q[0] = slot + 1
+					_sig_q[key] = q
+				v["t"] = maxf(t_prev, t_stop)
+				signal_waits += 1
+		else:
+			v.erase("qslot")
 	var exact := true
 	if pose_near_r2 < INF:
 		var vp: Vector3 = v["pos"]
@@ -3592,6 +3653,9 @@ func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) ->
 			v["forward"] = seg["start_id"] == v["nodes"][v["idx"]]
 	if not exact:
 		return
-	var pose := roads.lane_pose_fast(seg, v["t"], v["forward"], int(v.get("lane", 0)))
+	var ln := int(v.get("lane", 0))
+	if int(seg.get("oneway", 0)) != 0 and int(v["id"]) % 2 == 1:
+		ln += 8
+	var pose := roads.lane_pose_fast(seg, v["t"], v["forward"], ln)
 	v["pos"] = pose["pos"]
 	v["dir"] = pose["dir"]
