@@ -29,6 +29,7 @@ var _autosave_t: float = 0.0
 const AUTOSAVE_SECONDS: float = 300.0
 const REDEVELOP_R: float = 70.0
 const DISTRICT_R: float = 56.0
+var _uline_a: Vector3 = Vector3.INF
 var _district_paint_id: int = 0
 const QUALITY_NAMES := ["낮음", "중간", "높음", "최고"]
 const SETTINGS_PATH := "user://settings.cfg"
@@ -155,6 +156,7 @@ func _ready() -> void:
 	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
 	sim.zones_changed.connect(func(): _zones_dirty = true)   # refreshed once per frame in _process
 	sim.districts_changed.connect(func(): renderer.refresh_districts(sim))
+	sim.utility_changed.connect(func(): renderer.refresh_utility(sim))
 	sim.building_added.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_updated.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_removed.connect(func(bid): if not _busy: renderer.remove_building(bid))
@@ -445,6 +447,7 @@ func _update_line_hover() -> void:
 		renderer.update_road_preview([])
 
 func _cancel_draw() -> void:
+	_uline_a = Vector3.INF
 	_draw_has_start = false
 	_draw_has_mid = false
 	_painting = 0
@@ -700,6 +703,21 @@ func _update_hover() -> void:
 				hud.hide_tooltip()
 			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
 				_paint_at(_hover_world)
+		"uline":
+			var kname: String = UtilityNet.KINDS[_sub]["name"]
+			var col := Color(0.98, 0.82, 0.25, 0.9) if _sub == "power" else Color(0.35, 0.75, 1.0, 0.9)
+			renderer.show_brush(_hover_world, UtilityNet.END_SNAP * 0.5, col)
+			var tgt := sim.util.endpoint_target(sim, _hover_world, _sub)
+			var tname: String = {"road": "도로", "building": "시설", "line": "다른 선 끝", "": "연결 대상 없음"}[tgt]
+			if _uline_a == Vector3.INF:
+				renderer.update_road_preview([])
+				hud.show_tooltip("%s 시작점 클릭 — %s" % [kname, tname], _mouse_pos)
+			else:
+				var ev := sim.evaluate_utility_line(_sub, _uline_a, _hover_world)
+				var pts: Array[Vector3] = [_uline_a, _hover_world]
+				renderer.update_road_preview(pts, 1.4, ev["valid"])
+				hud.show_tooltip("%s %.0fm · ₩%s → %s%s\n오른쪽 클릭: 취소" % [kname, Vector2(_uline_a.x - _hover_world.x, _uline_a.z - _hover_world.z).length(),
+					SkylinesHUD._fmt_num(int(ev["cost"])), tname, "" if ev["valid"] else "\n✖ " + str(ev["reason"])], _mouse_pos)
 		"district":
 			var did := sim.districts.at(_hover_world)
 			var col: Color = Color(0.95, 0.45, 0.45, 0.9) if _sub == "erase" else (Districts.COLORS[int(sim.districts.get_d(did).get("color_idx", 0))] if did > 0 else Color(0.85, 0.75, 1.0))
@@ -899,7 +917,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if hud.is_pointer_over_ui(mb.position):
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
-			if _tool == "road" and mb.pressed:
+			if (_tool == "road" or _tool == "uline") and mb.pressed:
 				_cancel_draw()
 			elif _is_line_tool() and mb.pressed:
 				_finish_line()
@@ -940,6 +958,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				sim.place_complex(_sub, hit["pos"], _build_yaw)
 			"redevelop":
 				sim.redevelop_at(hit["pos"], REDEVELOP_R)
+			"uline":
+				if _uline_a == Vector3.INF:
+					if sim.util.endpoint_target(sim, hit["pos"], _sub) == "":
+						sim.notify.emit("발전·취수 시설, 도로 또는 다른 선의 끝에서 시작하세요", "error")
+					else:
+						_uline_a = hit["pos"]
+				elif sim.build_utility_line(_sub, _uline_a, hit["pos"]) == "":
+					# chain: the next line starts where this one ended
+					_uline_a = hit["pos"]
 			"district":
 				_painting = 1
 				_last_paint_pos = hit["pos"]
@@ -1607,6 +1634,17 @@ func _parse_cli_screenshot_args() -> void:
 				_on_tool_selected("district", "paint")
 				cam.target = centre + Vector3(0, 20, 0)
 				cam.yaw_deg = 200.0; cam.pitch_deg = 34.0; cam.distance = 330.0
+			"--preset=utility":
+				# a reservoir and lines across open land, power info view
+				sim.state["unlock_all"] = true
+				sim.state["treasury"] = 2000000
+				var ut := CityAITools.new(sim, null)
+				ut.execute("place_building", {"type": "reservoir", "x": 330, "y": -300})
+				ut.execute("place_building", {"type": "wind", "x": 520, "y": -620})
+				renderer.refresh_utility(sim)
+				renderer.flush_build_queue(true)
+				cam.target = CityAITools.to_world(380, -560) + Vector3(0, 25, 0)
+				cam.yaw_deg = 150.0; cam.pitch_deg = 30.0; cam.distance = 330.0
 			"--preset=factory":
 				var west: Dictionary = {}
 				for b in sim.buildings:

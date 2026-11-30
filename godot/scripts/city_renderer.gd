@@ -324,6 +324,8 @@ func rebuild_world(sim: CitySimulation) -> void:
 	flush_shadow_proxies(true)
 	_district_ver = -1
 	refresh_districts(sim)
+	_util_ver = -1
+	refresh_utility(sim)
 	if OS.has_environment("MV_PROFILE"):
 		print("PROFILE roads=%d forest=%d buildings=%d zones+veh=%d" % [t1 - t0, t2 - t1, t3 - t2, Time.get_ticks_msec() - t3])
 
@@ -374,6 +376,8 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	flush_shadow_proxies(true)
 	_district_ver = -1
 	refresh_districts(sim)
+	_util_ver = -1
+	refresh_utility(sim)
 	if OS.has_environment("MV_PROFILE"):
 		print("ADDPROF ", prof_add)
 	progress.call(1.0, "")
@@ -622,6 +626,73 @@ func refresh_districts(sim: CitySimulation) -> void:
 	_district_overlay.material_override = m
 	_district_overlay.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_district_root.add_child(_district_overlay)
+
+# ---------------------------------------------------------------------------
+# Utility lines: 송전선 on lattice pylons, 광역 상수도관 as a pipe on low saddles
+# ---------------------------------------------------------------------------
+var _util_root: Node3D
+var _util_ver: int = -1
+
+func refresh_utility(sim: CitySimulation) -> void:
+	if _util_root == null:
+		_util_root = Node3D.new()
+		_util_root.name = "UtilityLines"
+		add_child(_util_root)
+	if sim.util.lines_version == _util_ver:
+		return
+	_util_ver = sim.util.lines_version
+	_clear_children(_util_root)
+	for l in sim.util.lines:
+		var a: Vector3 = l["a"]
+		var b: Vector3 = l["b"]
+		var a2 := Vector2(a.x, a.z)
+		var b2 := Vector2(b.x, b.z)
+		var ln := a2.distance_to(b2)
+		var dir := Vector3(b.x - a.x, 0, b.z - a.z).normalized()
+		var side := Vector3(-dir.z, 0, dir.x)
+		if l["kind"] == "power":
+			# end pylons stand beside a plant, not inside it
+			var ad := (b2 - a2).normalized()
+			for e in range(2):
+				var ep: Vector2 = a2 if e == 0 else b2
+				var bb := sim.find_building_at(Vector3(ep.x, 0, ep.y), 6.0)
+				if not bb.is_empty():
+					var push := minf(maxf(float(bb["w"]), float(bb["d"])) * 0.5 + (26.0 if bb["type"] == "wind" else 12.0), ln * 0.3)
+					if e == 0: a2 += ad * push
+					else: b2 -= ad * push
+			ln = a2.distance_to(b2)
+			var n := maxi(1, int(ceil(ln / 160.0)))
+			var prev: Array = []
+			for i in range(n + 1):
+				var p2 := a2.lerp(b2, float(i) / float(n))
+				var gy := maxf(TerrainField.sample_height(p2.x, p2.y), TerrainField.WATER_LEVEL)
+				var base := Vector3(p2.x, gy, p2.y)
+				var tops: Array = _spawn_pylon(_util_root, base, dir, side, 30.0)
+				if prev.size() == tops.size():
+					for k in range(tops.size()):
+						var p0: Vector3 = prev[k]
+						var p1: Vector3 = tops[k]
+						var last := p0
+						for s in range(1, 6):
+							var u := float(s) / 5.0
+							var cur := p0.lerp(p1, u)
+							cur.y -= 3.0 * 4.0 * u * (1.0 - u)
+							B.spawn_beam(_util_root, last, cur, 0.16, B.mat_granite_dark)
+							last = cur
+				prev = tops
+				_clear_trees_circle(base, 7.0)
+		else:
+			var n := maxi(1, int(ceil(ln / 24.0)))
+			var last := Vector3.INF
+			for i in range(n + 1):
+				var p2 := a2.lerp(b2, float(i) / float(n))
+				var gy := maxf(TerrainField.sample_height(p2.x, p2.y), TerrainField.WATER_LEVEL + 0.4)
+				var cur := Vector3(p2.x, gy + 1.4, p2.y)
+				B.spawn_box(_util_root, Vector3(p2.x, gy + 0.45, p2.y), Vector3(1.6, 0.9, 0.7), atan2(dir.x, dir.z), B.mat_concrete)
+				if last != Vector3.INF:
+					B.spawn_beam(_util_root, last, cur, 1.1, B.mat_bridge_steel)
+				last = cur
+	B.batch(_util_root, 1024.0)
 
 # Everything the building mesh depends on. Updates that only change problems, occupancy or prices keep the mesh.
 static func _vis_sig(b: Dictionary) -> String:
@@ -930,9 +1001,11 @@ func _building_overlay_color(b: Dictionary, mode: String) -> Color:
 	match mode:
 		"power":
 			if spec["pow"] > 0.0: return Color(0.98, 0.86, 0.22)
+			if not b["has_power"] and str(b.get("util_why", "")) == "nogrid": return Color(0.70, 0.30, 0.95)
 			return Color(0.40, 0.84, 0.40) if b["has_power"] else Color(0.95, 0.24, 0.20)
 		"water":
-			if spec["wat"] > 0.0: return Color(0.25, 0.85, 0.95)
+			if spec["wat"] > 0.0 or spec.get("reservoir", false): return Color(0.25, 0.85, 0.95)
+			if not b["has_water"] and str(b.get("util_why", "")) == "pressure": return Color(1.0, 0.58, 0.15)
 			return Color(0.30, 0.58, 1.0) if b["has_water"] else Color(0.95, 0.24, 0.20)
 		"landvalue":
 			return _ramp(float(b["land_value"]) / 80.0) if b["zoned"] else neutral

@@ -41,7 +41,7 @@ const INFOVIEWS := [
 	["school", "학군", "edu"], ["age", "건물 연령", "age"], ["flood", "침수 위험", "water"]
 ]
 const INFO_LEGEND := {
-	"none": "", "power": "초록: 전력 공급 · 빨강: 정전 · 노랑: 발전소", "water": "파랑: 급수 · 빨강: 단수 · 하늘색: 취수장",
+	"none": "", "power": "초록: 전력 공급 · 빨강: 정전 · 보라: 전력망 미연결 · 노랑: 발전소", "water": "파랑: 급수 · 빨강: 단수 · 주황: 수압 부족 · 하늘색: 취수장·배수지",
 	"traffic": "도로 색: 초록 원활 → 빨강 정체", "landvalue": "빨강 낮음 → 초록 높음 (서비스·공원↑ 오염↓)",
 	"happiness": "빨강 불만 → 초록 행복", "pollution": "갈색: 산업 오염 범위 (주거지 근처 금지)",
 	"level": "연보라 Lv.1 → 진보라 최고 레벨", "fire": "주황: 소방서 커버리지", "police": "파랑: 경찰서 커버리지",
@@ -722,12 +722,15 @@ func _select_category(cat: String) -> void:
 			_pick_item("bus")
 			tool_selected.emit("bus", "")
 		"power":
-			_tray_title.text = "전력 — 발전소는 도시 전체 전력망에 공급합니다"
+			_tray_title.text = "전력 — 배전선은 도로를 따라 깔립니다. 도로가 끊긴 곳·외딴 발전소는 송전선으로 이으세요"
 			_add_build_card("wind", "power")
 			_add_build_card("solar", "power")
+			_add_line_card("power")
 		"water":
-			_tray_title.text = "수도 — 취수장은 강·호숫가에 · 빗물펌프장은 장마철 저지대 침수를 막습니다"
+			_tray_title.text = "수도 — 상수도관은 도로를 따라 깔리고 수압은 취수장·배수지에서 %.1fkm까지 · 외딴 취수장은 상수도관으로" % (UtilityNet.WATER_REACH / 1000.0)
 			_add_build_card("water", "water")
+			_add_build_card("reservoir", "water")
+			_add_line_card("water")
 			_add_build_card("drain_pump", "water")
 		"env":
 			_tray_title.text = "환경 — 쓰레기·하수 처리 (기피시설: 주변 지가·행복도 하락, 주거지와 떨어뜨리세요)"
@@ -801,6 +804,15 @@ func _add_build_card(btype: String, icon: String) -> void:
 	if _item_buttons.size() == 1:
 		_pick_item(btype)
 		tool_selected.emit("build", btype)
+
+func _add_line_card(kind: String) -> void:
+	var k: Dictionary = UtilityNet.KINDS[kind]
+	var tip := "%s\n두 지점을 클릭해 연결 (발전소·취수장·도로·다른 선 끝에 붙습니다)\n₩%d/m · 유지비 ₩%d/km·일 · 최대 %.0fkm\n오른쪽 클릭: 취소 · 철거 도구로 선을 지울 수 있습니다" % [k["name"], int(k["cost_m"]), int(k["upkeep_km"]), UtilityNet.MAX_LEN / 1000.0]
+	if kind == "water":
+		tip += "\n관로 길이도 수압 거리에 포함됩니다"
+	var card := _item_card("uline_" + kind, "power" if kind == "power" else "water", k["name"], "₩%d/m" % int(k["cost_m"]), tip, Color(0.98, 0.82, 0.25) if kind == "power" else Color(0.35, 0.75, 1.0))
+	card.pressed.connect(func(): _pick_item("uline_" + kind); tool_selected.emit("uline", kind))
+	_tray_items.add_child(card)
 
 func _pick_item(key: String) -> void:
 	_active_item = key
@@ -1740,6 +1752,14 @@ func _refresh_inspector(b: Dictionary) -> void:
 	if sp.has("radius"):
 		lines.append("커버리지 반경 %dm · 유지비 ₩%d/일" % [int(sp["radius"]), sp["upkeep"]])
 	lines.append("전력 %s · 수도 %s%s" % ["✔" if b["has_power"] else "✖ 부족", "✔" if b["has_water"] else "✖ 부족", (" · 상품 " + ("✔" if b["has_goods"] else "✖ 부족")) if CitySimulation.is_com_type(b["type"]) else ""])
+	match str(b.get("util_why", "")):
+		"nogrid": lines.append("⚠ 전력망 미연결 — 도로가 끊겼거나 발전소와 이어지지 않았습니다 (송전선으로 연결)")
+		"pressure": lines.append("⚠ 수압 부족 — 취수장·배수지에서 관로 %.1fkm 밖 (배수지를 가까이 지으세요)" % (UtilityNet.WATER_REACH / 1000.0))
+		"nowater_net": lines.append("⚠ 상수도망 미연결 — 이 도로망에 연결된 취수장이 없습니다 (상수도관으로 연결)")
+	if sp.get("reservoir", false):
+		lines.append("배수지: 관로 %.1fkm까지 수압 공급 %s" % [UtilityNet.WATER_REACH / 1000.0, "✔" if float(b.get("wd", INF)) <= 0.5 else "✖ 취수장과 이어진 상수도망이 아닙니다"])
+	if float(b.get("sd", 0.0)) > UtilityNet.SEWER_REACH and float(CitySimulation.BUILDING_SPECS[b["type"]]["wat"]) < 0.0:
+		lines.append("하수: 물재생센터 처리 구역 밖 (미처리 방류)")
 	var probs: Array = b["problems"]
 	if probs.has("pollution"):
 		lines.append("⚠ 산업 오염 피해")

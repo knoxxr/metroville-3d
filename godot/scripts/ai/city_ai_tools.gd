@@ -114,6 +114,8 @@ static func definitions() -> Array:
 			"name": {"type": "string", "description": "지구 이름"}, "radius": {"type": "number", "description": "반경 m (30~600, 기본 200)"},
 			"policy": {"type": "string", "enum": Districts.POLICIES.keys()}, "enabled": {"type": "boolean"},
 			"spec": {"type": "string", "enum": ["none", "agri", "logistics", "hightech"]}, "new_name": {"type": "string"}}), ["action"]))
+	defs.append(_fn("build_utility_line", "송전선(power) 또는 광역 상수도관(water)을 points 순서대로 잇습니다. 배전선·상수도관은 도로를 따라 자동으로 깔리므로, 도로와 떨어진 발전소·취수장이나 도로로 이어지지 않은 동네를 연결할 때만 쓰세요. 각 끝점은 발전·취수 시설, 도로, 또는 다른 선의 끝에서 40m 이내여야 합니다.",
+		{"kind": {"type": "string", "enum": ["power", "water"]}, "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}, "description": "[[x,y],[x,y],...] 2개 이상"}}, ["kind", "points"]))
 	defs.append(_fn("set_game_speed", "게임 속도: 0 일시정지 · 1 보통 · 2 빠르게 · 3 매우 빠르게", {"speed": {"type": "integer", "enum": [0, 1, 2, 3]}}, ["speed"]))
 	defs.append(_fn("move_camera", "카메라를 좌표로 이동해 사용자에게 보여 줌.", _merge(_xy(), {"distance": {"type": "number", "description": "카메라 거리 m (80~3000, 기본 450)"}}), ["x", "y"]))
 	return defs
@@ -156,6 +158,7 @@ static func describe(name: String, args: Dictionary) -> String:
 				"specialize": return "[%s] 산업 특화: %s" % [nm, str(args.get("spec", ""))]
 				"rename": return "지구 이름 변경: %s → %s" % [nm, str(args.get("new_name", ""))]
 			return "지구 관리"
+		"build_utility_line": return "%s 설치 · %d개 지점" % ["송전선" if str(args.get("kind", "")) == "power" else "상수도관", _pts(args.get("points", [])).size()]
 		"bank_loan": return "은행 대출 %s: %s" % ["받기" if str(args.get("action", "take")) == "take" else "조기 상환", str(args.get("loan", ""))]
 		"move_camera": return "카메라 이동" + at
 	return name
@@ -185,6 +188,7 @@ func execute(name: String, args: Dictionary) -> Dictionary:
 		"set_game_speed": out = set_game_speed(args)
 		"bank_loan": out = bank_loan(args)
 		"manage_district": out = manage_district(args)
+		"build_utility_line": out = build_utility_line(args)
 		"move_camera": out = move_camera(args)
 		_: out = {"ok": false, "error": "알 수 없는 도구: " + name}
 	sim.end_batch()
@@ -290,7 +294,9 @@ func get_city_status() -> Dictionary:
 		"policies_on": (st["policies"] as Dictionary).keys(), "metro_lines": sim.metro_lines.size(), "bus_lines": sim.bus_lines.size(),
 		"bank": {"credit_grade": sim.credit_grade(), "debt": sim.total_debt(), "daily_repayment": int(st["upkeep_loans"]),
 			"loans": (st["loans"] as Array).map(func(l): return {"loan": l["id"], "days_left": int(l["left"]), "daily": int(l["daily"])})},
-		"districts": _district_list()}
+		"districts": _district_list(),
+		"utility_networks": {"power_grids_with_plants": int(st["power_grids"]), "buildings_off_grid": int(st["util_nogrid"]), "buildings_low_water_pressure": int(st["util_lowpress"]),
+			"sewage_out_of_plant_reach_m3": int(st["sewage_unserved"]), "lines": sim.util.lines.size(), "water_reach_m": int(UtilityNet.WATER_REACH), "sewer_reach_m": int(UtilityNet.SEWER_REACH)}}
 
 func _district_list() -> Array:
 	var out: Array = []
@@ -660,8 +666,17 @@ func place_building(args: Dictionary) -> Dictionary:
 	var b: Dictionary = sim.buildings[sim.buildings.size() - 1] if sim.buildings.size() > n0 else {}
 	var l := to_local(found["pos"])
 	_focus(found["pos"], 260.0)
-	return {"ok": true, "type": t, "name": spec["name"], "x": l[0], "y": l[1], "cost": spec["cost"], "building_id": b.get("id", -1),
+	var out := {"ok": true, "type": t, "name": spec["name"], "x": l[0], "y": l[1], "cost": spec["cost"], "building_id": b.get("id", -1),
 		"coverage_radius_m": int(spec.get("radius", 0)), "summary": "%s 건설 (%d, %d) · ₩%d" % [spec["name"], l[0], l[1], spec["cost"]]}
+	if not b.is_empty() and sim.util.access_of(sim, b).is_empty():
+		var on := sim.roads.nearest_on_segments(b["pos"], UtilityNet.MAX_LEN)
+		var hint := ""
+		if not on.is_empty():
+			var rl := to_local(on["pos"])
+			hint = " build_utility_line로 [[%d,%d],[%d,%d]]를 이으세요." % [l[0], l[1], rl[0], rl[1]]
+		out["warning"] = "도로에서 %dm 넘게 떨어져 전력·상수도망에 연결되지 않았습니다.%s" % [int(UtilityNet.LINK_R), hint]
+		out["summary"] += " · ⚠ 망 미연결"
+	return out
 
 func place_complex(args: Dictionary) -> Dictionary:
 	var size := str(args.get("size", "M")).to_upper()
@@ -838,6 +853,29 @@ func bank_loan(args: Dictionary) -> Dictionary:
 		return {"ok": false, "error": e2}
 	return {"ok": true, "amount": o["amount"], "rate_percent": snappedf(float(o["rate"]) * 100.0, 0.1), "days": o["days"], "daily_payment": o["daily"],
 		"summary": "대출 ₩%d 실행 · 하루 ₩%d × %d일" % [int(o["amount"]), int(o["daily"]), int(o["days"])]}
+
+func build_utility_line(args: Dictionary) -> Dictionary:
+	var kind := str(args.get("kind", "power"))
+	if not UtilityNet.KINDS.has(kind):
+		return {"ok": false, "error": "kind는 power 또는 water입니다"}
+	var pts := _pts(args.get("points", []))
+	if pts.size() < 2:
+		return {"ok": false, "error": "points에 2개 이상의 지점이 필요합니다"}
+	var cost := 0
+	var n := 0
+	for i in range(pts.size() - 1):
+		var a := to_world(pts[i].x, pts[i].y)
+		var b := to_world(pts[i + 1].x, pts[i + 1].y)
+		var ev := sim.evaluate_utility_line(kind, a, b)
+		if not ev["valid"]:
+			return {"ok": n > 0, "error": "%d번째 구간: %s" % [i + 1, ev["reason"]], "built": n, "cost": cost,
+				"summary": "%d구간 설치 후 중단: %s" % [n, ev["reason"]]}
+		sim.build_utility_line(kind, a, b)
+		cost += int(ev["cost"])
+		n += 1
+	_focus(to_world((pts[0].x + pts[pts.size() - 1].x) * 0.5, (pts[0].y + pts[pts.size() - 1].y) * 0.5), 700.0)
+	return {"ok": true, "built": n, "cost": cost, "power_grids": int(sim.state["power_grids"]), "buildings_off_grid": int(sim.state["util_nogrid"]),
+		"summary": "%s %d구간 · ₩%d" % [UtilityNet.KINDS[kind]["name"], n, cost]}
 
 func manage_district(args: Dictionary) -> Dictionary:
 	var act := str(args.get("action", ""))

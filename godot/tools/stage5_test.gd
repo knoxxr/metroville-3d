@@ -37,7 +37,99 @@ func _init() -> void:
 			b.step_frame(1.0, 1.0)
 	print("BANK broke credit=", b.credit_grade(), " missed=", b.state["missed"], " offer mid why=", b.loan_offer("mid")["why"])
 	test_districts()
+	test_utility()
 	quit()
+
+func util_line(s: CitySimulation) -> String:
+	return "grids=%d nogrid=%d lowpress=%d sew_out=%d lines=%d upkeep_lines=%d power=%d/%d water=%d/%d" % [s.state["power_grids"], s.state["util_nogrid"], s.state["util_lowpress"],
+		int(s.state["sewage_unserved"]), s.util.lines.size(), s.state["upkeep_lines"], int(s.state["power_prod"]), int(s.state["power_use"]), int(s.state["water_prod"]), int(s.state["water_use"])]
+
+func test_utility() -> void:
+	sim = CitySimulation.new()
+	sim.reset_and_build_demo()
+	run_days(1)
+	print("UTIL demo ", util_line(sim), " pop=", sim.state["population"])
+	var t0 := Time.get_ticks_usec()
+	sim.util._sig = ""
+	sim.util.update(sim)
+	print("  solve_ms=%.1f nodes=%d segs=%d" % [(Time.get_ticks_usec() - t0) / 1000.0, sim.roads.nodes.size(), sim.roads.segments.size()])
+	sim.state["unlock_all"] = true
+	sim.state["treasury"] = 5000000
+	var cx := TerrainField.WORLD_CENTER
+	var cz := TerrainField.WORLD_CENTER
+	for tx in range(-6, 7):
+		for tz in range(-6, 7):
+			sim.owned_tiles[CitySimulation.tile_of(Vector3(cx + tx * CitySimulation.TILE, 0, cz + tz * CitySimulation.TILE))] = true
+	# find dry land far from the existing roads for an isolated street
+	var far := Vector3.INF
+	for k in range(200):
+		var ang := TAU * float(k) / 50.0
+		var rad := 2700.0 + float(k / 50) * 300.0
+		var p := Vector3(cx + cos(ang) * rad, 0, cz + sin(ang) * rad)
+		var ok := true
+		for dx in [-160.0, 0.0, 160.0]:
+			if TerrainField.is_water(p.x + dx, p.z) or TerrainField.is_water(p.x + dx, p.z + 40.0):
+				ok = false
+		if ok and sim.roads.distance_to_roads(p, 1500.0) >= 1500.0:
+			far = p
+			break
+	print("  isolated site ", far)
+	var a := far + Vector3(-150, 0, 0)
+	var b := far + Vector3(150, 0, 0)
+	var res := sim.build_road(a, b, RoadNetwork.RoadType.TWO_LANE)
+	print("  isolated road segs=", (res.get("created", []) as Array).size())
+	var ok_park := sim.place_service("park", far + Vector3(0, 0, 30), 0.0)
+	run_days(1)
+	var park: Dictionary = sim.buildings[sim.buildings.size() - 1]
+	print("  park placed=%s type=%s power=%s water=%s why=%s pg=%d wd=%.0f" % [ok_park, park["type"], park["has_power"], park["has_water"], park.get("util_why", ""), int(park["pg"]), float(park["wd"])])
+	print("  ", util_line(sim))
+	# tie the island to the main grid with a power line
+	var on := sim.roads.nearest_on_segments(far, 6000.0)
+	var near_main: Dictionary = {}
+	var best := INF
+	for sg in sim.roads.segments.values():
+		if (res.get("created", []) as Array).has(sg["id"]):
+			continue
+		var d := Vector2(sg["p1"].x - far.x, sg["p1"].z - far.z).length()
+		if d < best:
+			best = d
+			near_main = sg
+	var tgt: Vector3 = near_main["p1"]
+	print("  main road at %.0fm" % best)
+	var tools := CityAITools.new(sim, null)
+	var la := CityAITools.to_local(a)
+	var lt := CityAITools.to_local(tgt)
+	var pts: Array = [la]
+	var segs := int(ceil(best / 3500.0))
+	for i in range(1, segs + 1):
+		var q := a.lerp(tgt, float(i) / float(segs))
+		pts.append(CityAITools.to_local(q))
+	var o1: Dictionary = tools.execute("build_utility_line", {"kind": "power", "points": pts})
+	print("  power line: ", CityAITools.summarize(o1))
+	run_days(1)
+	print("  park after power line power=%s water=%s why=%s" % [park["has_power"], park["has_water"], park.get("util_why", "")])
+	var o2: Dictionary = tools.execute("build_utility_line", {"kind": "water", "points": pts})
+	print("  water line: ", CityAITools.summarize(o2))
+	run_days(1)
+	print("  park after water line water=%s why=%s wd=%.0f" % [park["has_water"], park.get("util_why", ""), float(park["wd"])])
+	if not park["has_water"]:
+		var rv := sim.place_service("reservoir", far + Vector3(-90, 0, 30), 0.0)
+		run_days(1)
+		print("  reservoir placed=%s → park water=%s why=%s wd=%.0f" % [rv, park["has_water"], park.get("util_why", ""), float(park["wd"])])
+	print("  ", util_line(sim))
+	# bulldoze a line
+	var lid: int = sim.util.lines[sim.util.lines.size() - 1]["id"]
+	print("  remove line=", sim.remove_utility_line(lid), " lines=", sim.util.lines.size())
+	SaveSystem.save(sim, "slot3", {})
+	var s2 := CitySimulation.new()
+	SaveSystem.load_into(s2, "slot3", {})
+	print("UTIL reload ", util_line(s2))
+	# old save without the utility block: remote plants get auto-linked
+	var dd := sim.to_dict()
+	dd.erase("utility")
+	var s3 := CitySimulation.new()
+	s3.load_dict(dd)
+	print("UTIL legacy autolink lines=%d %s" % [s3.util.lines.size(), util_line(s3)])
 
 func ind_poll() -> float:
 	var s := 0.0

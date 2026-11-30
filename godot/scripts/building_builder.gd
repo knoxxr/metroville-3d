@@ -126,6 +126,7 @@ func build_building(b: Dictionary) -> Node3D:
 			"wind": _build_wind_turbine_detail(root)
 			"solar": _build_solar_farm_detail(root, w, d)
 			"water": _build_water_station_detail(root, w, d)
+			"reservoir": _build_reservoir(root, w, d)
 			"hospital": _build_hospital_detail(root, w, d, h)
 			"fire": _build_fire_station_detail(root, w, d, h)
 			"police": _build_police_hq_detail(root, w, d, h)
@@ -863,6 +864,22 @@ func _build_ind_yard(root: Node3D, w: float, d: float, rng: RandomNumberGenerato
 # ---------------------------------------------------------------------------
 # Specialised industry (district specialisation)
 # ---------------------------------------------------------------------------
+# 배수지: half-buried round concrete tank with a lawn roof, valve house and vent stacks
+func _build_reservoir(root: Node3D, w: float, d: float) -> void:
+	var rr := minf(w, d) * 0.40
+	var tank := add_mesh_node(root, "Tank", make_cyl(rr, rr + 0.4, 4.2), mat_concrete)
+	tank.position = Vector3(-w * 0.05, 0.3 + 2.1, 0)
+	var top := add_mesh_node(root, "TankTop", make_cyl(rr - 0.3, rr - 0.3, 0.3), mat_lawn)
+	top.position = Vector3(-w * 0.05, 0.3 + 4.35, 0)
+	for k in range(3):
+		var v := add_mesh_node(root, "Vent", make_cyl(0.35, 0.35, 1.6), mat_aluminum)
+		v.position = Vector3(-w * 0.05 + (float(k) - 1.0) * rr * 0.5, 0.3 + 5.2, rr * 0.3)
+	spawn_box(root, Vector3(w * 0.38, 0.3 + 1.8, d * 0.34), Vector3(4.5, 3.6, 4.0), 0.0, mat_white_mark)
+	spawn_box(root, Vector3(w * 0.38, 0.3 + 3.75, d * 0.34), Vector3(5.0, 0.3, 4.5), 0.0, mat_roof_dark)
+	var pipe := add_mesh_node(root, "Pipe", make_cyl(0.45, 0.45, w * 0.36), mat_bridge_steel)
+	pipe.rotation.z = PI * 0.5
+	pipe.position = Vector3(w * 0.22, 0.3 + 0.9, d * 0.34)
+
 # 스마트팜: rows of low glass greenhouses with green crop beds between them
 func _build_smart_farm(root: Node3D, w: float, d: float, rng: RandomNumberGenerator) -> void:
 	var n := clampi(int(w / 9.0), 2, 5)

@@ -155,6 +155,7 @@ static func system_prompt() -> String:
 - 도로가 먼저입니다. 2·4·6차선 도로 양옆에 용도지역 격자(약 32m 깊이)가 생기고, 용도지역을 지정하면 수요에 따라 시민이 건물을 짓습니다. 도시고속도로(expressway)에는 격자가 없습니다.
 - 새 도로는 반드시 기존 도로망(road_connection_points, 특히 고속도로 나들목)과 이어져야 사람과 물자가 들어옵니다.
 - 전력(wind/solar)과 수도(water: 강가 가까이)가 없으면 건물이 비고 버려집니다. production이 use보다 넉넉하게 유지하세요.
+- 기반시설망: 배전선·상수도관·하수관은 도로를 따라 깔립니다. 도로망이 서로 떨어져 있으면 전력·수도도 따로 계산되므로 동네는 도로로 잇거나 build_utility_line으로 연결하세요. 수압은 취수장·배수지(reservoir)에서 관로 2.4km까지만 닿고, 하수는 물재생센터에서 3.2km까지 처리됩니다. get_city_status의 utility_networks를 확인하세요.
 - 수요(demand)가 높은 용도를 늘리세요: residential→주거, commercial→상업, industrial→공업(준공업), office→업무.
 - 공업지역과 기피시설(landfill, incinerator, sewage)은 주거지에서 멀리. 학교·병원·경찰·소방·공원은 주거지 가까이(서비스 반경 고려).
 - 세율은 9~12%가 적정. 자금(money)과 하루 순수입(daily_net_income)을 보며 무리한 지출을 피하세요.
