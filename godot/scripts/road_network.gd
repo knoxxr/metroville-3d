@@ -103,7 +103,7 @@ static func half_total_width(road_type: int) -> float:
 # Roads sit at least 0.16 m above this, so terrain on a cross-slope never pokes through the asphalt edges.
 static func ground_under(road_type: int, c: Vector3, right: Vector3) -> float:
 	var hw := half_total_width(road_type) * 0.95
-	var g := TerrainField.sample_height(c.x, c.z)
+	var g := maxf(TerrainField.sample_height(c.x, c.z), TerrainField.WATER_LEVEL)   # never below the water surface
 	for s in [-1.0, -0.5, 0.5, 1.0]:
 		var p: Vector3 = c + right * (hw * s)
 		g = maxf(g, TerrainField.sample_height(p.x, p.z))
@@ -173,24 +173,35 @@ static func _finalize_controls(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector
 		# Viaduct: base line follows the terrain/water surface, the deck is lifted in sample_pos()
 		return {"p1": Vector3(p1.x, maxf(TerrainField.sample_height(p1.x, p1.z), TerrainField.WATER_LEVEL) + 0.25, p1.z),
 			"p2": Vector3(p2.x, maxf(TerrainField.sample_height(p2.x, p2.z), TerrainField.WATER_LEVEL) + 0.25, p2.z), "is_bridge": false}
-	# Auto-detect river crossings and arch the bridge deck gracefully above water
-	var crosses_water := false
-	for i in range(1, 12):
-		var t: float = float(i) / 12.0
-		var sp: Vector3 = eval_cubic(p0, p1, p2, p3, t)
-		if TerrainField.sample_height(sp.x, sp.z) < TerrainField.WATER_LEVEL + 0.6:
-			crosses_water = true
-			break
+	# Auto-detect river crossings and arch the bridge deck gracefully above water. Only a real crossing
+	# (18 m+ of open water) becomes a bridge; a road that just clips the bank stays on the ground.
+	var span := water_span(p0, p1, p2, p3)
+	var crosses_water := span >= 18.0
 	var q1 := p1
 	var q2 := p2
 	if crosses_water:
-		var peak_y: float = maxf(maxf(p0.y, p3.y), TerrainField.WATER_LEVEL) + TerrainField.BRIDGE_CLEARANCE
+		var clear: float = clampf(span * 0.08, 5.0, TerrainField.BRIDGE_CLEARANCE)   # short bridges: lower deck, gentler ramps
+		var peak_y: float = maxf(maxf(p0.y, p3.y), TerrainField.WATER_LEVEL) + clear
 		q1.y = maxf(q1.y, peak_y)
 		q2.y = maxf(q2.y, peak_y)
 	else:
-		q1.y = TerrainField.sample_height(q1.x, q1.z) + 0.25
-		q2.y = TerrainField.sample_height(q2.x, q2.z) + 0.25
+		q1.y = maxf(TerrainField.sample_height(q1.x, q1.z), TerrainField.WATER_LEVEL) + 0.25
+		q2.y = maxf(TerrainField.sample_height(q2.x, q2.z), TerrainField.WATER_LEVEL) + 0.25
 	return {"p1": q1, "p2": q2, "is_bridge": crosses_water}
+
+# Metres of open water under a Bezier road (sampled every ~4 m)
+static func water_span(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3) -> float:
+	var chord := Vector2(p3.x - p0.x, p3.z - p0.z).length()
+	var n := clampi(int(chord / 4.0), 12, 400)
+	var wet := 0
+	for i in range(1, n):
+		var sp: Vector3 = eval_cubic(p0, p1, p2, p3, float(i) / float(n))
+		if TerrainField.sample_height(sp.x, sp.z) < TerrainField.WATER_LEVEL + 0.6:
+			wet += 1
+	return chord * float(wet) / float(n)
+
+static func is_water(p: Vector3) -> bool:
+	return TerrainField.sample_height(p.x, p.z) < TerrainField.WATER_LEVEL + 0.3
 
 func _bucket_range(r: Rect2) -> Array:
 	return [Vector2i(int(floor(r.position.x / SEG_BUCKET)), int(floor(r.position.y / SEG_BUCKET))),

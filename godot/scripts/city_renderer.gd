@@ -264,12 +264,15 @@ func refresh_road_flags(sim: CitySimulation) -> void:
 		if not sim.roads.segments.has(sid):
 			continue
 		var seg: Dictionary = sim.roads.segments[sid]
-		var mid: Vector3 = seg["poly"][seg["poly"].size() / 2]
 		var sz := 0.0
-		if RoadNetwork.ROAD_SPECS[seg["type"]]["sidewalks"]:
+		# 어린이 보호구역: only roads passing right by a school get the red pavement
+		if RoadNetwork.ROAD_SPECS[seg["type"]]["sidewalks"] and not seg["is_bridge"]:
 			for sp in schools:
-				if Vector2(mid.x - sp.x, mid.z - sp.z).length() < 130.0:
-					sz = 1.0
+				for pp in seg["poly"]:
+					if Vector2(pp.x - sp.x, pp.z - sp.z).length() < 70.0:
+						sz = 1.0
+						break
+				if sz > 0.0:
 					break
 		var mat: ShaderMaterial = entry["mat"]
 		mat.set_shader_parameter("school_zone", sz)
@@ -1474,7 +1477,11 @@ func _build_all_roads(net: RoadNetwork) -> void:
 		if spec.get("walls", false) and not seg["is_bridge"] and elev >= 0:
 			_build_sound_walls(net, seg, spec, slices, t_start, t_end)
 		if seg["is_bridge"]:
-			_build_suspension_bridge(net, seg, spec)
+			var span := RoadNetwork.water_span(net.nodes[seg["start_id"]]["pos"], seg["p1"], seg["p2"], net.nodes[seg["end_id"]]["pos"])
+			if span >= 140.0:
+				_build_suspension_bridge(net, seg, spec)
+			else:
+				_build_girder_bridge(net, seg, spec, slices, t_start, t_end)   # short crossings: plain beam bridge
 		elif spec["sidewalks"] and elev >= 0:
 			_build_streetlamps(net, seg, spec, t_start, t_end)
 
@@ -1960,6 +1967,28 @@ func _build_suspension_bridge(net: RoadNetwork, seg: Dictionary, spec: Dictionar
 	if tops_l.size() == 2:
 		_build_cable_span(tops_l[0], tops_l[1], 8.2, net, seg, -hw + 0.65)
 		_build_cable_span(tops_r[0], tops_r[1], 8.2, net, seg, hw - 0.65)
+
+# Short river crossing: concrete box girder under the deck, round piers in the water, parapets on both sides
+func _build_girder_bridge(net: RoadNetwork, seg: Dictionary, spec: Dictionary, slices: int, t0: float, t1: float) -> void:
+	var total_hw: float = spec["asphalt_w"] * 0.5 + spec["sidewalk_w"]
+	B.add_mesh_node(roads_root, "Girder_%d" % seg["id"], _extrude_ribbon(net, seg, slices, -total_hw * 0.8, total_hw * 0.8, -0.3, 1.6, t0, t1), B.mat_concrete)
+	for sgn in [-1.0, 1.0]:
+		var lo := minf(sgn * total_hw, sgn * (total_hw - 0.35))
+		var hi := maxf(sgn * total_hw, sgn * (total_hw - 0.35))
+		B.add_mesh_node(roads_root, "Parapet_%d" % seg["id"], _extrude_ribbon(net, seg, slices, lo, hi, 1.25, 0.95, t0, t1), B.mat_concrete)
+	var L: float = seg["length"]
+	var n := maxi(1, int(L / 32.0))
+	for i in range(1, n):
+		var t := lerpf(t0, t1, float(i) / float(n))
+		var c := net.sample_pos(seg, t)
+		var gy := TerrainField.sample_height(c.x, c.z)
+		if gy > TerrainField.WATER_LEVEL + 0.6 or c.y - gy < 3.0:
+			continue
+		var h := c.y - 1.9 - gy + 1.5
+		var pier := B.add_mesh_node(roads_root, "Pier", B.make_cyl(1.1, 1.3, h), B.mat_concrete)
+		pier.position = Vector3(c.x, gy - 1.5 + h * 0.5, c.z)
+		var tan_v := net.sample_tangent(seg, t)
+		B.spawn_box(roads_root, Vector3(c.x, c.y - 2.0, c.z), Vector3(total_hw * 1.5, 0.9, 2.2), atan2(tan_v.x, tan_v.z), B.mat_concrete)
 
 func _build_cable_span(a: Vector3, b: Vector3, sag: float, net: RoadNetwork, seg: Dictionary, lat_off: float) -> void:
 	var steps := 12

@@ -637,6 +637,10 @@ func build_road(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid 
 	if not is_road_unlocked(road_type):
 		notify.emit("이 도로는 아직 잠겨 있습니다", "error")
 		return {}
+	var why := road_end_problem(start_pos, end_pos)
+	if why != "":
+		notify.emit(why, "error")
+		return {}
 	if not _curve_owned(start_pos, end_pos, curve_mid):
 		notify.emit("소유하지 않은 토지입니다. 지도에서 토지를 매입하세요", "error")
 		return {}
@@ -650,6 +654,13 @@ func build_road(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid 
 	state["treasury"] -= cost
 	_after_road_change(res["created"], res["removed"])
 	return res
+
+# A road may not end out on the river (a dead-end bridge); it must reach the far bank or an existing road
+func road_end_problem(start_pos: Vector3, end_pos: Vector3) -> String:
+	for p in [start_pos, end_pos]:
+		if RoadNetwork.is_water(p) and roads.find_nearest_node(p, 12.0).is_empty() and roads.nearest_on_segments(p, 10.0).is_empty():
+			return "강 위에서 도로를 끝낼 수 없습니다. 반대편 강변까지 이어 다리를 놓으세요"
+	return ""
 
 func upgrade_cost(seg: Dictionary, road_type: int) -> int:
 	return int(seg["length"] / 10.0 * RoadNetwork.ROAD_SPECS[road_type]["cost_10m"] * 0.6 * float(RoadNetwork.ELEV_COST_MUL[int(seg.get("elev", 0))]))
