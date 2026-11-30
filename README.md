@@ -95,3 +95,20 @@ npm run build    # TypeScript 검사 + Vite 프로덕션 빌드 (dist/)
   아파트 단지, 지하철·버스 노선, 세율·정책, 토지 매입, 철거, 신도시 택지개발, 게임 속도·카메라 이동
 - 좌표는 지도 중심 기준 미터(x 동쪽+, y 북쪽+). 게임 규칙(소유 토지·해금·자금)은 플레이어와 똑같이 적용되고, 실패하면 이유를 AI에게 돌려줘 스스로 고치게 합니다.
 - 검증: `godot --headless --path godot -s res://tools/ai_test.gd` (도구로 새 도시 건설 + 가짜 모델로 대화 루프 점검)
+
+### 외부 AI 연결 — MCP 서버 (Claude·Cursor 등)
+게임을 [Model Context Protocol](https://modelcontextprotocol.io) 서버로 열어, MCP를 지원하는 AI 앱이 위와 같은 도구 16종으로 도시를 짓게 할 수 있습니다.
+1. 게임 실행 → T(AI 창) → [설정] → **MCP 서버 켜기** 체크 → **MCP 적용**. 주소: `http://127.0.0.1:8770/mcp` (이 컴퓨터에서만 접속, 포트·토큰 변경 가능)
+2. 클라이언트 연결
+   - **Claude Code** (HTTP): `claude mcp add --transport http metroville http://127.0.0.1:8770/mcp`
+     (토큰을 정했다면 `--header "Authorization: Bearer <토큰>"` 추가)
+   - **Claude Desktop 등 명령 실행형(stdio) 클라이언트**: 설치 폴더의 `metroville_mcp_bridge.py`(Python 3.8+, 표준 라이브러리만 사용)를 등록
+     ```json
+     {"mcpServers": {"metroville": {"command": "python", "args": ["C:\\Program Files\\Metroville3D\\metroville_mcp_bridge.py"]}}}
+     ```
+     토큰을 쓰면 `"args"`에 `"--token", "<토큰>"`을 추가하세요.
+   - **Cursor·VS Code 등 URL 입력형**: 위 주소를 Streamable HTTP 서버로 추가
+3. AI에게 "Metroville에서 강 서쪽에 주택가를 만들어 줘"처럼 요청하면 게임 화면에서 바로 건설되고, AI 창 대화 기록에 `[클라이언트 이름] ▸ 작업`으로 표시됩니다.
+- 지원: Streamable HTTP(JSON 응답) · `initialize`/`ping`/`tools/list`/`tools/call` · 프로토콜 2024-11-05 ~ 2025-11-25
+  (최신 클라이언트는 `server/discover` 확인 후 자동으로 이 방식으로 접속). 브라우저 Origin 검사로 외부 웹페이지의 접근을 막습니다.
+- 검증: 공식 MCP Python SDK로 HTTP·stdio 브리지 양쪽 연결 테스트 — `godot/mcp/test_mcp_client.py` (`pip install mcp` 필요, 실행 중인 도시에 실제로 건설합니다)

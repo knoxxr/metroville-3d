@@ -11,6 +11,18 @@ Metroville 3D (Godot 에디션)의 변경 기록입니다. [Keep a Changelog](ht
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-11-30
+### 추가
+- **MCP 서버 (외부 AI 연결)**: Claude Code·Claude Desktop·Cursor 등 MCP 지원 AI 앱이 게임 속 도시 건설 도구 16종을 사용
+  - Streamable HTTP(JSON 응답) `http://127.0.0.1:8770/mcp`: `initialize`·`ping`·`tools/list`(읽기 전용·파괴적 작업 표시)·`tools/call`,
+    세션 ID, 프로토콜 2024-11-05 ~ 2025-11-25, 이 컴퓨터(127.0.0.1)에서만 접속, Origin 검사, 선택적 Bearer 토큰
+  - AI 창 [설정]에 MCP 켜기·포트·토큰·연결 상태와 Claude Code 연결 명령 표시, 외부 AI의 작업도 대화 기록에 실시간 표시
+  - stdio 브리지 `metroville_mcp_bridge.py`(Python 표준 라이브러리만 사용, Windows 설치 폴더에 포함): Claude Desktop처럼 명령으로 서버를 띄우는 클라이언트용
+  - 공식 MCP Python SDK로 HTTP·stdio 양쪽 연결을 검증하는 `mcp/test_mcp_client.py`
+
+### 변경
+- AI 창 설정을 스크롤 영역으로 옮겨 설정을 열어도 대화 기록이 보이게 함
+
 ## [1.6.0] - 2026-11-30
 ### 추가
 - **AI 도시계획 비서 (EXAONE 연동)**: T 키(또는 상단 말풍선 버튼)로 채팅 창을 열고 자연어로 요청하면 EXAONE이 게임 도구를 호출해

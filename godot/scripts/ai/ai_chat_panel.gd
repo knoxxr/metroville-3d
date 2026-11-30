@@ -12,12 +12,19 @@ var _send: Button
 var _stop: Button
 var _status: Label
 var _settings: VBoxContainer
+var _settings_box: ScrollContainer
 var _suggest: HFlowContainer
 var _f_url: LineEdit
 var _f_model: LineEdit
 var _f_key: LineEdit
 var _f_follow: CheckBox
 var _dots_t: float = 0.0
+var mcp: McpServer
+var _m_on: CheckBox
+var _m_port: LineEdit
+var _m_token: LineEdit
+var _m_status: Label
+var _m_cmd: LineEdit
 
 const SUGGESTIONS := ["도시 현황을 요약해 줘", "고속도로 근처에 주택가를 만들어 줘", "전력과 수도 부족을 해결해 줘", "상업·공업 지역도 균형 있게 넣어 줘", "학교·병원·공원을 배치해 줘"]
 const COLORS := {"user": "#9fd8ff", "assistant": "#ffffff", "action": "#ffd27a", "result": "#8fe39a", "error": "#ff8a80", "info": "#b0bccc"}
@@ -49,7 +56,7 @@ func setup(p_hud: SkylinesHUD, p_agent: CityAIAgent) -> void:
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(title)
 	var b_set := _btn("설정", "API 주소·모델·키 설정")
-	b_set.pressed.connect(func(): _settings.visible = not _settings.visible)
+	b_set.pressed.connect(func(): show_settings(not _settings_box.visible))
 	head.add_child(b_set)
 	var b_new := _btn("새 대화", "대화 기록을 지웁니다")
 	b_new.pressed.connect(_new_conversation)
@@ -62,10 +69,17 @@ func setup(p_hud: SkylinesHUD, p_agent: CityAIAgent) -> void:
 	vb.add_child(sub)
 
 	# Settings (hidden by default)
+	# Settings live in a scroll area that shares the height with the conversation log
+	_settings_box = ScrollContainer.new()
+	_settings_box.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_settings_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_settings_box.size_flags_stretch_ratio = 1.3
+	_settings_box.visible = false
+	vb.add_child(_settings_box)
 	_settings = VBoxContainer.new()
-	_settings.visible = false
+	_settings.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_settings.add_theme_constant_override("separation", 4)
-	vb.add_child(_settings)
+	_settings_box.add_child(_settings)
 	_f_url = _field("API 주소", agent.client.base_url, false)
 	_f_model = _field("모델", agent.client.model, false)
 	_f_key = _field("API 키", agent.client.api_key, true)
@@ -96,6 +110,7 @@ func setup(p_hud: SkylinesHUD, p_agent: CityAIAgent) -> void:
 	_log.scroll_following = true
 	_log.selection_enabled = true
 	_log.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_log.custom_minimum_size = Vector2(0, 120)
 	_log.add_theme_font_size_override("normal_font_size", 13)
 	_log.add_theme_font_size_override("bold_font_size", 13)
 	var lsb := StyleBoxFlat.new()
@@ -143,6 +158,69 @@ func setup(p_hud: SkylinesHUD, p_agent: CityAIAgent) -> void:
 	agent.busy_changed.connect(_on_busy)
 	_welcome()
 
+# External AI apps over MCP: settings block + their actions shown in this log
+func attach_mcp(p_mcp: McpServer) -> void:
+	mcp = p_mcp
+	var sep := HSeparator.new()
+	_settings.add_child(sep)
+	_settings.add_child(hud._label("외부 AI 연결 (MCP 서버)", 13, Color.WHITE))
+	var desc := hud._label("Claude·Cursor 같은 MCP 지원 앱이 이 게임의 도시 건설 도구를 쓸 수 있게 합니다. 이 컴퓨터(127.0.0.1)에서만 접속됩니다.", 11, SkylinesHUD.TEXT_DIM)
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_settings.add_child(desc)
+	_m_on = CheckBox.new()
+	_m_on.text = "MCP 서버 켜기"
+	_m_on.button_pressed = mcp.enabled
+	_m_on.add_theme_font_size_override("font_size", 12)
+	_settings.add_child(_m_on)
+	_m_port = _field("포트", str(mcp.port), false)
+	_m_token = _field("토큰(선택)", mcp.token, true)
+	_m_token.placeholder_text = "비워 두면 인증 없음"
+	_m_status = hud._label("", 11, SkylinesHUD.TEXT_DIM)
+	_m_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_settings.add_child(_m_status)
+	_m_cmd = LineEdit.new()
+	_m_cmd.editable = false
+	_m_cmd.select_all_on_focus = true
+	_m_cmd.add_theme_font_size_override("font_size", 11)
+	_m_cmd.tooltip_text = "Claude Code에서 이 명령으로 연결 (클릭 후 Ctrl+C)"
+	_settings.add_child(_m_cmd)
+	var row := HBoxContainer.new()
+	_settings.add_child(row)
+	var sp := Control.new()
+	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(sp)
+	var b := _btn("MCP 적용", "MCP 서버 설정을 저장하고 적용", SkylinesHUD.ACCENT)
+	b.pressed.connect(_apply_mcp)
+	row.add_child(b)
+	mcp.status_changed.connect(_refresh_mcp)
+	mcp.tool_called.connect(func(cn: String, name: String, args: Dictionary, out: Dictionary):
+		_append("action", "[%s] %s" % [cn, CityAITools.describe(name, args)])
+		_append("result" if out.get("ok", false) else "error", CityAITools.summarize(out)))
+	mcp.client_connected.connect(func(cn: String): _append("info", "외부 AI가 MCP로 연결했습니다: %s" % cn))
+	_refresh_mcp()
+
+func _apply_mcp() -> void:
+	mcp.enabled = _m_on.button_pressed
+	mcp.port = clampi(int(_m_port.text), 1024, 65535) if _m_port.text.is_valid_int() else McpServer.DEFAULT_PORT
+	mcp.token = _m_token.text.strip_edges()
+	mcp.save_settings()
+	var e := mcp.apply()
+	_append("error" if e != "" else "info", e if e != "" else ("MCP 서버 %s" % (("실행 중: " + mcp.url()) if mcp.enabled else "꺼짐")))
+
+func _refresh_mcp() -> void:
+	if mcp == null or _m_status == null:
+		return
+	_m_port.text = str(mcp.port)
+	if mcp.is_running():
+		var names := mcp.client_names()
+		_m_status.text = "실행 중 · %s%s" % [mcp.url(), (" · 연결: " + ", ".join(names)) if not names.is_empty() else ""]
+	elif mcp.last_error != "":
+		_m_status.text = "오류: " + mcp.last_error
+	else:
+		_m_status.text = "꺼져 있음"
+	var auth := (" --header \"Authorization: Bearer %s\"" % mcp.token) if mcp.token != "" else ""
+	_m_cmd.text = "claude mcp add --transport http metroville %s%s" % [mcp.url(), auth]
+
 func _btn(text: String, tip: String, bg: Color = SkylinesHUD.BTN_BG) -> Button:
 	var b := Button.new()
 	b.text = text
@@ -184,8 +262,13 @@ func _save_settings() -> void:
 	agent.client.model = _f_model.text.strip_edges()
 	agent.client.api_key = _f_key.text.strip_edges()
 	agent.client.save_settings()
-	_settings.visible = false
+	show_settings(false)
 	_append("info", "설정을 저장했습니다. (%s · %s)" % [agent.client.base_url, agent.client.model])
+
+func show_settings(on: bool) -> void:
+	_settings_box.visible = on
+	if on:
+		_suggest.visible = false
 
 func toggle(on: bool) -> void:
 	visible = on

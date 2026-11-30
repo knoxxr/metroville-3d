@@ -111,7 +111,7 @@ func _trim_history() -> void:
 		cut += 1
 	history = history.slice(cut)
 
-func system_prompt() -> String:
+static func system_prompt() -> String:
 	var cat: Array[String] = []
 	for k in CitySimulation.BUILDING_SPECS.keys():
 		if CitySimulation.ZONED_TYPES.has(k) or k == "metro_station":

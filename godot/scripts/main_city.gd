@@ -64,6 +64,7 @@ var _shot_frames_left: int = -1
 var loading: LoadingScreen
 var ai_agent: CityAIAgent
 var ai_panel: AiChatPanel
+var mcp: McpServer
 var _busy: bool = true        # startup or a world rebuild in progress: simulation and input paused
 var _booting: bool = true
 var _load_gen: int = 0
@@ -110,6 +111,16 @@ func _ready() -> void:
 	hud.add_side_panel(ai_panel)
 	ai_panel.setup(hud, ai_agent)
 	hud.ai_chat_toggled.connect(func(): ai_panel.toggle(not ai_panel.visible))
+	# MCP server: lets external AI apps (Claude Code/Desktop, Cursor, ...) use the same city tools
+	mcp = McpServer.new()
+	add_child(mcp)
+	mcp.tools = CityAITools.new(sim, self)
+	mcp.instructions = CityAIAgent.system_prompt()
+	mcp.can_run = func() -> String: return "게임이 로딩 중입니다. 잠시 후 다시 시도하세요." if _busy else ""
+	mcp.load_settings()
+	mcp.apply()
+	mcp.client_connected.connect(func(n): hud.toast("외부 AI 연결됨: %s (MCP)" % n))
+	ai_panel.attach_mcp(mcp)
 	hud.speed_changed.connect(_set_speed)
 	hud.lighting_cycled.connect(_cycle_lighting)
 	hud.new_city_requested.connect(func(): _start_new_city())
@@ -1488,6 +1499,12 @@ func _parse_cli_screenshot_args() -> void:
 				_start_tutorial()
 			"--preset=aichat":
 				_ai_chat_demo()
+			"--preset=mcp":
+				_start_new_city()
+				cam.snap_immediately()
+				ai_panel.toggle(true)
+				ai_panel.show_settings(true)
+				_shot_frames_left = int(OS.get_environment("MV_SHOT_FRAMES")) if OS.has_environment("MV_SHOT_FRAMES") else 300
 			"--preset=flood":
 				sim.trigger_flood(2.6)
 				sim.state["flood_phase"] = "peak"
