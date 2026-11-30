@@ -192,6 +192,10 @@ static func draw_icon(ci: CanvasItem, key: String, c: Vector2, r: float, col: Co
 		"chart":
 			ci.draw_line(c + Vector2(-0.85, 0.85) * r, c + Vector2(0.85, 0.85) * r, dim, lw)
 			ci.draw_polyline(_p(c, r, [[-0.8, 0.5], [-0.35, 0.1], [0.05, 0.3], [0.75, -0.65]]), col, lw * 1.2)
+		"chat":
+			ci.draw_colored_polygon(_p(c, r, [[-0.9, -0.75], [0.9, -0.75], [0.9, 0.4], [-0.1, 0.4], [-0.55, 0.9], [-0.5, 0.4], [-0.9, 0.4]]), col)
+			for k in range(3):
+				ci.draw_circle(c + Vector2(-0.45 + float(k) * 0.45, -0.17) * r, r * 0.12, Color(0.32, 0.20, 0.55))
 		"policy":
 			ci.draw_rect(Rect2(c + Vector2(-0.65, -0.85) * r, Vector2(1.3, 1.7) * r), col)
 			for j in range(4):

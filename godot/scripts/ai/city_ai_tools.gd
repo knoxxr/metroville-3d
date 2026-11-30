@@ -1,0 +1,724 @@
+class_name CityAITools
+extends RefCounted
+
+# Game actions exposed to the language model as OpenAI-style function tools.
+# Coordinates are metres relative to the map centre: x = east(+)/west(-), y = north(+)/south(-).
+
+var sim: CitySimulation
+var main: Node            # MainCity (camera, speed); null in headless tests
+var follow_camera: bool = true
+var _last_error: String = ""
+
+const ZONE_KEYS := {
+	"res_low": ZoneGrid.Zone.RES_LOW, "res_mid": ZoneGrid.Zone.RES_MID, "res_high": ZoneGrid.Zone.RES_HIGH,
+	"mixed": ZoneGrid.Zone.MIXED, "com_low": ZoneGrid.Zone.COM_LOW, "com_high": ZoneGrid.Zone.COM_HIGH,
+	"office": ZoneGrid.Zone.OFFICE, "ind": ZoneGrid.Zone.IND, "none": ZoneGrid.Zone.NONE
+}
+const ZONE_LABELS := {"res_low": "1종 일반주거(단독·다가구)", "res_mid": "2종 일반주거(빌라)", "res_high": "3종 일반주거(아파트)",
+	"mixed": "준주거(주상복합)", "com_low": "근린상업", "com_high": "일반상업", "office": "업무", "ind": "준공업", "none": "용도 해제"}
+const ROAD_KEYS := {"two_lane": RoadNetwork.RoadType.TWO_LANE, "four_lane": RoadNetwork.RoadType.FOUR_LANE,
+	"six_lane": RoadNetwork.RoadType.SIX_LANE_HIGHWAY, "expressway": RoadNetwork.RoadType.EXPRESSWAY}
+const ELEV_KEYS := {"ground": RoadNetwork.Elev.GROUND, "elevated": RoadNetwork.Elev.ELEVATED, "tunnel": RoadNetwork.Elev.TUNNEL}
+const TAX_KEYS := {"res": "tax_res", "com": "tax_com", "ind": "tax_ind", "office": "tax_off"}
+const SPEEDS := [0.0, 1.0, 2.5, 5.0]
+
+func _init(p_sim: CitySimulation, p_main: Node = null) -> void:
+	sim = p_sim
+	main = p_main
+	sim.notify.connect(func(text: String, kind: String): if kind == "error": _last_error = text)
+
+# ---------------------------------------------------------------------------
+# Coordinates
+# ---------------------------------------------------------------------------
+static func to_world(x: float, y: float) -> Vector3:
+	var wx := TerrainField.WORLD_CENTER + x
+	var wz := TerrainField.WORLD_CENTER - y
+	return Vector3(wx, TerrainField.sample_height(wx, wz) + 0.22, wz)
+
+static func to_local(p: Vector3) -> Array:
+	return [int(round(p.x - TerrainField.WORLD_CENTER)), int(round(TerrainField.WORLD_CENTER - p.z))]
+
+static func _num(args: Dictionary, k: String, def: float) -> float:
+	var v = args.get(k, def)
+	if v == null:
+		return def
+	return float(v)
+
+static func _pts(v) -> Array:
+	var out: Array = []
+	if v is Array:
+		for p in v:
+			if p is Array and p.size() >= 2:
+				out.append(Vector2(float(p[0]), float(p[1])))
+			elif p is Dictionary and p.has("x") and p.has("y"):
+				out.append(Vector2(float(p["x"]), float(p["y"])))
+	return out
+
+func _focus(world: Vector3, dist: float = 420.0) -> void:
+	if follow_camera and main != null and main.get("cam") != null:
+		main.cam.focus_on(world, dist)
+
+func _money() -> int:
+	return int(sim.state["treasury"])
+
+# ---------------------------------------------------------------------------
+# Tool definitions (OpenAI "tools" format)
+# ---------------------------------------------------------------------------
+static func _fn(name: String, desc: String, props: Dictionary, required: Array = []) -> Dictionary:
+	return {"type": "function", "function": {"name": name, "description": desc,
+		"parameters": {"type": "object", "properties": props, "required": required}}}
+
+static func _xy(desc: String = "") -> Dictionary:
+	return {"x": {"type": "number", "description": "동(+)/서(-) 방향 좌표, 미터. " + desc}, "y": {"type": "number", "description": "북(+)/남(-) 방향 좌표, 미터"}}
+
+static func definitions() -> Array:
+	var pts := {"type": "array", "description": "[[x, y], ...] 좌표 목록 (미터)", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}}
+	var road_enum := {"type": "string", "enum": ROAD_KEYS.keys(), "description": "two_lane 2차선(용도지역 생김) · four_lane 4차선 대로 · six_lane 6차선 · expressway 도시고속도로(용도지역 없음)"}
+	var defs: Array = []
+	defs.append(_fn("get_city_status", "도시 현황: 날짜·인구·자금·수요(RCI)·전력/수도·세율·해금 항목·소유 토지 범위·강 위치·도로 연결 지점·건물 수. 계획 전에 먼저 호출하세요.", {}))
+	defs.append(_fn("inspect_area", "특정 지점 주변 조사: 소유 여부, 지형 높이, 강(물) 포함 여부, 주변 도로·건물·용도지역, 지가·오염.",
+		_merge(_xy(), {"radius": {"type": "number", "description": "조사 반경 (m, 50~800, 기본 250)"}}), ["x", "y"]))
+	defs.append(_fn("build_road", "점들을 차례로 잇는 도로를 건설. 기존 도로와 만나면 교차로가 자동 생성되고 강을 건너면 교량이 됩니다.",
+		{"points": pts, "road_type": road_enum, "elevation": {"type": "string", "enum": ELEV_KEYS.keys(), "description": "ground 지상(기본) · elevated 고가 · tunnel 터널"}}, ["points"]))
+	defs.append(_fn("build_road_grid", "사각형 구역에 바둑판 도로망을 건설하고 가장 가까운 기존 도로와 자동 연결. 새 동네를 만들 때 가장 편리합니다.",
+		_merge(_xy("구역 중심"), {"width": {"type": "number", "description": "동서 폭 m (100~1600)"}, "height": {"type": "number", "description": "남북 길이 m (100~1600)"},
+			"spacing": {"type": "number", "description": "도로 간격 m (64~300, 기본 96)"}, "road_type": road_enum,
+			"avenue_type": {"type": "string", "enum": ROAD_KEYS.keys(), "description": "외곽 도로 종류 (기본 four_lane, 잠겨 있으면 road_type)"},
+			"rotation": {"type": "number", "description": "회전 각도(도), 기본 0"}}), ["x", "y", "width", "height"]))
+	defs.append(_fn("zone_area", "원 안의 도로변 격자에 용도지역을 지정. 건물은 수요에 따라 시민이 자동으로 짓습니다.",
+		_merge(_xy(), {"radius": {"type": "number", "description": "반경 m (20~600)"}, "zone": {"type": "string", "enum": ZONE_KEYS.keys(), "description": "res_low 1종주거 · res_mid 2종주거 · res_high 3종주거(아파트) · mixed 준주거 · com_low 근린상업 · com_high 일반상업 · office 업무 · ind 준공업 · none 해제"}}),
+		["x", "y", "radius", "zone"]))
+	defs.append(_fn("place_building", "공공시설·발전소 등 건물을 지정 위치 근처의 건설 가능한 곳에 배치 (도로변에 자동 정렬, 반경 250m 안에서 자리 탐색).",
+		_merge(_xy(), {"type": {"type": "string", "description": "건물 종류 키 (예: wind, water, school, park, hospital, fire, police, landfill, solar ...)"},
+			"rotation": {"type": "number", "description": "회전 각도(도), 기본 0"}}), ["type", "x", "y"]))
+	defs.append(_fn("place_apartment_complex", "아파트 단지 부지를 지정 (주거 수요가 높으면 시장이 착공). 인구 2,800명 이후 해금.",
+		_merge(_xy(), {"size": {"type": "string", "enum": ["S", "M", "L"], "description": "S 소단지 · M 중단지 · L 대단지"}}), ["x", "y", "size"]))
+	defs.append(_fn("build_metro_line", "지하철 노선 건설: 좌표마다 역을 짓고(기존 역이 있으면 재사용) 순서대로 연결. 역 간격 최소 180m. 인구 6,000명 이후 해금.",
+		{"stations": pts}, ["stations"]))
+	defs.append(_fn("build_bus_line", "버스 노선: 좌표에서 가장 가까운 보도 있는 도로에 정류장을 만들고 순환 노선 개설. 정류장 간격 최소 100m.",
+		{"stops": pts}, ["stops"]))
+	defs.append(_fn("set_tax", "세율 설정 (%). 9~12%가 적정, 12% 초과 시 수요·행복도 급감.",
+		{"category": {"type": "string", "enum": TAX_KEYS.keys()}, "percent": {"type": "number", "description": "0~29"}}, ["category", "percent"]))
+	defs.append(_fn("set_policy", "도시 정책 시행/폐지.", {"policy": {"type": "string", "enum": CitySimulation.POLICIES.keys()}, "enabled": {"type": "boolean"}}, ["policy", "enabled"]))
+	defs.append(_fn("buy_land", "좌표가 속한 1km×1km 토지 구역을 매입 (소유 토지와 맞닿아야 함). 소유하지 않은 땅에는 아무것도 지을 수 없습니다.", _xy(), ["x", "y"]))
+	defs.append(_fn("bulldoze", "반경 안의 건물 또는 도로를 철거. 사용자가 철거를 원할 때만 사용하세요.",
+		_merge(_xy(), {"radius": {"type": "number", "description": "반경 m (10~200)"}, "target": {"type": "string", "enum": ["buildings", "roads"]}}), ["x", "y", "radius", "target"]))
+	defs.append(_fn("build_new_town", "660m×660m 신도시 택지개발: 간선도로·아파트 단지 4곳·중심상업지·학교·공원을 한 번에 조성 (비싼 사업).",
+		_merge(_xy("신도시 중심"), {"rotation": {"type": "number", "description": "회전 각도(도)"}}), ["x", "y"]))
+	defs.append(_fn("set_game_speed", "게임 속도: 0 일시정지 · 1 보통 · 2 빠르게 · 3 매우 빠르게", {"speed": {"type": "integer", "enum": [0, 1, 2, 3]}}, ["speed"]))
+	defs.append(_fn("move_camera", "카메라를 좌표로 이동해 사용자에게 보여 줌.", _merge(_xy(), {"distance": {"type": "number", "description": "카메라 거리 m (80~3000, 기본 450)"}}), ["x", "y"]))
+	return defs
+
+static func _merge(a: Dictionary, b: Dictionary) -> Dictionary:
+	var o := a.duplicate()
+	o.merge(b, true)
+	return o
+
+# Short Korean label for the chat log
+static func describe(name: String, args: Dictionary) -> String:
+	var at := ""
+	if args.has("x") and args.has("y"):
+		at = " (%d, %d)" % [int(_num(args, "x", 0)), int(_num(args, "y", 0))]
+	match name:
+		"get_city_status": return "도시 현황 확인"
+		"inspect_area": return "지역 조사" + at
+		"build_road": return "도로 건설 · %d개 지점" % _pts(args.get("points", [])).size()
+		"build_road_grid": return "바둑판 도로망 %dx%dm%s" % [int(_num(args, "width", 0)), int(_num(args, "height", 0)), at]
+		"zone_area": return "용도지역 지정: %s%s" % [ZONE_LABELS.get(str(args.get("zone", "")), str(args.get("zone", ""))), at]
+		"place_building":
+			var t := str(args.get("type", ""))
+			return "건설: %s%s" % [CitySimulation.BUILDING_SPECS[t]["name"] if CitySimulation.BUILDING_SPECS.has(t) else t, at]
+		"place_apartment_complex": return "아파트 단지 부지 지정%s" % at
+		"build_metro_line": return "지하철 노선 건설 · 역 %d곳" % _pts(args.get("stations", [])).size()
+		"build_bus_line": return "버스 노선 개설 · 정류장 %d곳" % _pts(args.get("stops", [])).size()
+		"set_tax": return "세율 조정: %s %s%%" % [str(args.get("category", "")), str(args.get("percent", ""))]
+		"set_policy": return "정책 %s: %s" % ["시행" if args.get("enabled", true) else "폐지", CitySimulation.POLICIES.get(str(args.get("policy", "")), {}).get("name", str(args.get("policy", "")))]
+		"buy_land": return "토지 매입" + at
+		"bulldoze": return "철거 (%s)%s" % ["건물" if str(args.get("target", "")) == "buildings" else "도로", at]
+		"build_new_town": return "신도시 택지개발" + at
+		"set_game_speed": return "게임 속도 %s" % str(args.get("speed", ""))
+		"move_camera": return "카메라 이동" + at
+	return name
+
+# ---------------------------------------------------------------------------
+# Dispatch
+# ---------------------------------------------------------------------------
+func execute(name: String, args: Dictionary) -> Dictionary:
+	_last_error = ""
+	var out: Dictionary
+	match name:
+		"get_city_status": out = get_city_status()
+		"inspect_area": out = inspect_area(args)
+		"build_road": out = build_road(args)
+		"build_road_grid": out = build_road_grid(args)
+		"zone_area": out = zone_area(args)
+		"place_building": out = place_building(args)
+		"place_apartment_complex": out = place_complex(args)
+		"build_metro_line": out = build_metro_line(args)
+		"build_bus_line": out = build_bus_line(args)
+		"set_tax": out = set_tax(args)
+		"set_policy": out = set_policy(args)
+		"buy_land": out = buy_land(args)
+		"bulldoze": out = bulldoze(args)
+		"build_new_town": out = build_new_town(args)
+		"set_game_speed": out = set_game_speed(args)
+		"move_camera": out = move_camera(args)
+		_: out = {"ok": false, "error": "알 수 없는 도구: " + name}
+	if not out.has("money"):
+		out["money"] = _money()
+	return out
+
+# One-line Korean result for the chat log
+static func summarize(out: Dictionary) -> String:
+	if not out.get("ok", false):
+		return "실패: " + str(out.get("error", "알 수 없는 오류"))
+	return str(out.get("summary", "완료"))
+
+# ---------------------------------------------------------------------------
+# Read-only tools
+# ---------------------------------------------------------------------------
+func get_city_status() -> Dictionary:
+	var st := sim.state
+	var ms: int = st["milestone"]
+	var next_ms := {}
+	if ms + 1 < CitySimulation.MILESTONES.size():
+		next_ms = {"name": CitySimulation.MILESTONES[ms + 1]["name"], "population": CitySimulation.MILESTONES[ms + 1]["pop"]}
+	# Owned land as rectangles in local coordinates
+	var owned: Array = []
+	var bmin := Vector2(INF, INF)
+	var bmax := Vector2(-INF, -INF)
+	for t in sim.owned_tiles.keys():
+		var a := to_local(Vector3(t.x * CitySimulation.TILE, 0, (t.y + 1) * CitySimulation.TILE))
+		var b := to_local(Vector3((t.x + 1) * CitySimulation.TILE, 0, t.y * CitySimulation.TILE))
+		owned.append([a[0], a[1], b[0], b[1]])
+		bmin = Vector2(minf(bmin.x, a[0]), minf(bmin.y, a[1]))
+		bmax = Vector2(maxf(bmax.x, b[0]), maxf(bmax.y, b[1]))
+	# River centre line across the owned area
+	var river: Array = []
+	if bmin.x < INF:
+		var y := bmin.y
+		while y <= bmax.y + 1.0:
+			var wz := TerrainField.WORLD_CENTER - y
+			river.append({"y": int(y), "center_x": int(round(TerrainField.river_center_x(wz) - TerrainField.WORLD_CENTER)), "half_width": int(TerrainField.river_half_width(wz))})
+			y += 256.0
+	# Road ends to connect new roads to (dead ends and regional highway interchanges inside owned land)
+	var conn: Array = []
+	for n in sim.roads.nodes.values():
+		var deg: int = (n["segments"] as Array).size()
+		if (deg == 1 or n.get("hw_conn", false)) and sim.is_owned(n["pos"]):
+			var l := to_local(n["pos"])
+			conn.append({"x": l[0], "y": l[1], "kind": "고속도로 나들목" if n.get("hw_conn", false) else "막다른 도로 끝"})
+	conn.sort_custom(func(a, b): return Vector2(a["x"], a["y"]).length() < Vector2(b["x"], b["y"]).length())
+	if conn.size() > 16:
+		conn.resize(16)
+	var counts := {}
+	var probs := {}
+	for b in sim.buildings:
+		counts[b["type"]] = int(counts.get(b["type"], 0)) + 1
+		for p in b.get("problems", []):
+			probs[p] = int(probs.get(p, 0)) + 1
+	var zc := {}
+	var empty_cells := 0
+	for c in sim.zones.cells.values():
+		var zk := _zone_key(int(c["zone"]))
+		zc[zk] = int(zc.get(zk, 0)) + 1
+		if int(c["zone"]) != 0 and int(c["bid"]) < 0:
+			empty_cells += 1
+	var unl_z: Array = []
+	for k in ZONE_KEYS.keys():
+		if k != "none" and sim.is_zone_unlocked(ZONE_KEYS[k]):
+			unl_z.append(k)
+	var unl_r: Array = []
+	for k in ROAD_KEYS.keys():
+		if sim.is_road_unlocked(ROAD_KEYS[k]):
+			unl_r.append(k)
+	var unl_b: Array = []
+	for k in CitySimulation.BUILDING_SPECS.keys():
+		if not CitySimulation.ZONED_TYPES.has(k) and sim.is_building_unlocked(k):
+			unl_b.append(k)
+	var road_len := 0.0
+	for s in sim.roads.segments.values():
+		if not s.get("regional", false):
+			road_len += float(s["length"])
+	return {"ok": true, "summary": "인구 %d명 · 자금 ₩%d" % [st["population"], _money()],
+		"date": sim.date_string(), "city_name": st["city_name"], "population": st["population"], "money": _money(),
+		"daily_net_income": st["daily_net"], "happiness": snappedf(float(st["happiness"]), 0.01), "unemployment": snappedf(float(st["unemployment"]), 0.01),
+		"milestone": CitySimulation.MILESTONES[ms]["name"], "next_milestone": next_ms,
+		"demand": {"residential": snappedf(float(st["demand_r"]), 0.01), "commercial": snappedf(float(st["demand_c"]), 0.01), "industrial": snappedf(float(st["demand_i"]), 0.01), "office": snappedf(float(st["demand_o"]), 0.01)},
+		"power": {"production": int(st["power_prod"]), "use": int(st["power_use"])}, "water": {"production": int(st["water_prod"]), "use": int(st["water_use"])},
+		"garbage_handled_ratio": snappedf(float(st["garbage_ratio"]), 0.01), "sewage_untreated_ratio": snappedf(float(st["sewage_untreated"]), 0.01),
+		"pm25": int(st["pm25"]), "traffic_flow": snappedf(float(st["traffic_flow"]), 0.01),
+		"tax_percent": {"res": int(round(float(st["tax_res"]) * 100.0)), "com": int(round(float(st["tax_com"]) * 100.0)), "ind": int(round(float(st["tax_ind"]) * 100.0)), "office": int(round(float(st["tax_off"]) * 100.0))},
+		"owned_land_rects_xy": owned, "owned_bounds": [int(bmin.x), int(bmin.y), int(bmax.x), int(bmax.y)] if bmin.x < INF else [],
+		"land_tiles": {"owned": sim.owned_tiles.size(), "max": sim.max_tiles()},
+		"river": river, "road_connection_points": conn, "road_length_m": int(road_len),
+		"buildings": counts, "building_problems": probs, "zone_cells": zc, "zoned_cells_without_building": empty_cells,
+		"unlocked": {"zones": unl_z, "roads": unl_r, "buildings": unl_b},
+		"policies_on": (st["policies"] as Dictionary).keys(), "metro_lines": sim.metro_lines.size(), "bus_lines": sim.bus_lines.size()}
+
+static func _zone_key(z: int) -> String:
+	for k in ZONE_KEYS.keys():
+		if int(ZONE_KEYS[k]) == z:
+			return k
+	return str(z)
+
+func inspect_area(args: Dictionary) -> Dictionary:
+	var x := _num(args, "x", 0.0)
+	var y := _num(args, "y", 0.0)
+	var r := clampf(_num(args, "radius", 250.0), 50.0, 800.0)
+	var c := to_world(x, y)
+	var hmin := INF
+	var hmax := -INF
+	var water := 0
+	var owned := 0
+	var n := 0
+	for i in range(-4, 5):
+		for j in range(-4, 5):
+			var off := Vector2(i, j) * (r / 4.0)
+			if off.length() > r:
+				continue
+			var wx := c.x + off.x
+			var wz := c.z + off.y
+			var h := TerrainField.sample_height(wx, wz)
+			hmin = minf(hmin, h)
+			hmax = maxf(hmax, h)
+			if h < TerrainField.WATER_LEVEL + 0.5:
+				water += 1
+			if sim.is_owned(Vector3(wx, 0, wz)):
+				owned += 1
+			n += 1
+	var segs := sim.roads.segments_near(Rect2(c.x - r, c.z - r, r * 2.0, r * 2.0))
+	var road_types := {}
+	for sg in segs:
+		var nm: String = RoadNetwork.ROAD_SPECS[sg["type"]]["name"]
+		road_types[nm] = int(road_types.get(nm, 0)) + 1
+	var near := sim.roads.nearest_on_segments(c, 1500.0)
+	var nearest := {}
+	if not near.is_empty():
+		var l := to_local(near["pos"])
+		nearest = {"x": l[0], "y": l[1], "distance": int(near["dist"])}
+	var bcount := {}
+	for b in sim.buildings:
+		if Vector2(b["pos"].x - c.x, b["pos"].z - c.z).length() <= r:
+			bcount[b["type"]] = int(bcount.get(b["type"], 0)) + 1
+	var zc := {}
+	for cell in sim.zones.cells.values():
+		if Vector2(cell["pos"].x - c.x, cell["pos"].z - c.z).length() <= r:
+			var zk := _zone_key(int(cell["zone"]))
+			zc[zk] = int(zc.get(zk, 0)) + 1
+	var res := {"ok": true, "center": [int(x), int(y)], "radius": int(r),
+		"owned_ratio": snappedf(float(owned) / float(maxi(n, 1)), 0.01), "water_ratio": snappedf(float(water) / float(maxi(n, 1)), 0.01),
+		"height_min": int(hmin), "height_max": int(hmax), "roads": road_types, "nearest_road": nearest,
+		"buildings": bcount, "zone_cells": zc,
+		"land_value": int(sim.sample_map("lv", c)), "pollution": snappedf(sim.sample_map("poll", c), 0.01), "nimby": snappedf(sim.sample_map("nimby", c), 0.01)}
+	res["summary"] = "소유 %d%% · 물 %d%% · 도로 %d개 · 건물 %d동" % [int(res["owned_ratio"] * 100), int(res["water_ratio"] * 100), segs.size(), _sum(bcount)]
+	return res
+
+static func _sum(d: Dictionary) -> int:
+	var s := 0
+	for v in d.values():
+		s += int(v)
+	return s
+
+# ---------------------------------------------------------------------------
+# Roads
+# ---------------------------------------------------------------------------
+func _road_type(args: Dictionary, key: String, def: String) -> int:
+	return int(ROAD_KEYS.get(str(args.get(key, def)), ROAD_KEYS[def]))
+
+func _build_piece(a: Vector3, b: Vector3, rt: int, elev: int) -> Dictionary:
+	if not sim.is_road_unlocked(rt):
+		return {"ok": false, "error": "이 도로 종류는 아직 잠겨 있습니다"}
+	for p in [a, b, (a + b) * 0.5]:
+		if not sim.is_owned(p):
+			var l := to_local(p)
+			return {"ok": false, "error": "소유하지 않은 토지입니다 (%d, %d). buy_land로 먼저 매입하세요" % [l[0], l[1]]}
+	var cost := sim.road_cost(a, b, rt, null, elev)
+	if _money() < cost:
+		return {"ok": false, "error": "자금 부족 (₩%d 필요, 보유 ₩%d)" % [cost, _money()]}
+	_last_error = ""
+	var res := sim.build_road(a, b, rt, null, elev)
+	if res.is_empty() or (res.get("created", []) as Array).is_empty():
+		return {"ok": false, "error": _last_error if _last_error != "" else "도로를 만들 수 없습니다 (너무 짧거나 이미 있는 도로)"}
+	return {"ok": true, "cost": cost, "segments": (res["created"] as Array).size()}
+
+func build_road(args: Dictionary) -> Dictionary:
+	var pts := _pts(args.get("points", []))
+	if pts.size() < 2:
+		return {"ok": false, "error": "points에 좌표가 2개 이상 필요합니다"}
+	if pts.size() > 40:
+		return {"ok": false, "error": "한 번에 40개 지점까지 가능합니다"}
+	var rt := _road_type(args, "road_type", "two_lane")
+	var elev := int(ELEV_KEYS.get(str(args.get("elevation", "ground")), 0))
+	var built := 0
+	var cost := 0
+	var errors: Array = []
+	for i in range(pts.size() - 1):
+		var a: Vector2 = pts[i]
+		var b: Vector2 = pts[i + 1]
+		# Very long legs are split so the road follows the terrain
+		var pieces := maxi(1, int(ceil(a.distance_to(b) / 400.0)))
+		for k in range(pieces):
+			var pa := a.lerp(b, float(k) / float(pieces))
+			var pb := a.lerp(b, float(k + 1) / float(pieces))
+			var r := _build_piece(to_world(pa.x, pa.y), to_world(pb.x, pb.y), rt, elev)
+			if r["ok"]:
+				built += 1
+				cost += int(r["cost"])
+			else:
+				errors.append("구간 %d: %s" % [i + 1, r["error"]])
+	if built > 0:
+		var mid: Vector2 = (pts[0] + pts[pts.size() - 1]) * 0.5
+		_focus(to_world(mid.x, mid.y), clampf(pts[0].distance_to(pts[pts.size() - 1]) * 1.1, 250.0, 2200.0))
+	var out := {"ok": built > 0, "pieces_built": built, "cost": cost, "errors": errors}
+	if built == 0:
+		out["error"] = errors[0] if not errors.is_empty() else "건설 실패"
+	out["summary"] = "도로 %d구간 · ₩%d%s" % [built, cost, (" · 실패 %d" % errors.size()) if not errors.is_empty() else ""]
+	return out
+
+func build_road_grid(args: Dictionary) -> Dictionary:
+	var cx := _num(args, "x", 0.0)
+	var cy := _num(args, "y", 0.0)
+	var w := clampf(_num(args, "width", 400.0), 100.0, 1600.0)
+	var h := clampf(_num(args, "height", 300.0), 100.0, 1600.0)
+	var sp := clampf(_num(args, "spacing", 96.0), 64.0, 300.0)
+	var rot := deg_to_rad(_num(args, "rotation", 0.0))
+	var rt := _road_type(args, "road_type", "two_lane")
+	var at := _road_type(args, "avenue_type", "four_lane")
+	if not sim.is_road_unlocked(at):
+		at = rt
+	if not sim.is_road_unlocked(rt):
+		return {"ok": false, "error": "이 도로 종류는 아직 잠겨 있습니다"}
+	var nx := maxi(1, int(round(w / sp)))
+	var ny := maxi(1, int(round(h / sp)))
+	var stepx := w / float(nx)
+	var stepy := h / float(ny)
+	var xf := func(u: float, v: float) -> Vector2:
+		return Vector2(cx, cy) + Vector2(u, v).rotated(rot)
+	var lines: Array = []   # [Vector2 a, Vector2 b, type]
+	for j in range(ny + 1):
+		var v := -h * 0.5 + float(j) * stepy
+		lines.append([xf.call(-w * 0.5, v), xf.call(w * 0.5, v), at if (j == 0 or j == ny) else rt])
+	for i in range(nx + 1):
+		var u := -w * 0.5 + float(i) * stepx
+		lines.append([xf.call(u, -h * 0.5), xf.call(u, h * 0.5), at if (i == 0 or i == nx) else rt])
+	# Land & budget check before building anything
+	var est := 0
+	for ln in lines:
+		var a: Vector2 = ln[0]
+		var b: Vector2 = ln[1]
+		for p in [a, b, (a + b) * 0.5]:
+			if not sim.is_owned(to_world(p.x, p.y)):
+				return {"ok": false, "error": "구역 일부가 소유하지 않은 토지입니다 (%d, %d). 범위를 줄이거나 buy_land로 매입하세요" % [int(p.x), int(p.y)]}
+		est += sim.road_cost(to_world(a.x, a.y), to_world(b.x, b.y), ln[2], null, 0)
+	if est > _money():
+		return {"ok": false, "error": "예상 비용 ₩%d가 보유 자금 ₩%d보다 많습니다. 범위를 줄이거나 간격을 넓히세요" % [est, _money()]}
+	var old_nodes: Array = []
+	for nd in sim.roads.nodes.values():
+		old_nodes.append(nd["pos"])
+	var built := 0
+	var cost := 0
+	var errors: Array = []
+	for ln in lines:
+		var a: Vector2 = ln[0]
+		var b: Vector2 = ln[1]
+		var r := _build_piece(to_world(a.x, a.y), to_world(b.x, b.y), ln[2], 0)
+		if r["ok"]:
+			built += 1
+			cost += int(r["cost"])
+		else:
+			errors.append(r["error"])
+	# Connect the grid to the existing network (nearest old node outside the grid to the nearest grid corner/edge point)
+	var connected := false
+	var link_len := 0.0
+	if built > 0 and not old_nodes.is_empty():
+		var edge_pts: Array = []
+		for t in range(9):
+			var f := float(t) / 8.0
+			edge_pts.append(xf.call(-w * 0.5 + w * f, -h * 0.5))
+			edge_pts.append(xf.call(-w * 0.5 + w * f, h * 0.5))
+			edge_pts.append(xf.call(-w * 0.5, -h * 0.5 + h * f))
+			edge_pts.append(xf.call(w * 0.5, -h * 0.5 + h * f))
+		var best_d := INF
+		var best_a := Vector3.ZERO
+		var best_b := Vector3.ZERO
+		for op in old_nodes:
+			var ol: Array = to_local(op)
+			var ov := Vector2(ol[0], ol[1])
+			var inside := (ov - Vector2(cx, cy)).rotated(-rot)
+			if absf(inside.x) <= w * 0.5 + 4.0 and absf(inside.y) <= h * 0.5 + 4.0:
+				continue
+			for ep in edge_pts:
+				var d: float = ov.distance_to(ep)
+				if d < best_d:
+					best_d = d
+					best_a = to_world(ep.x, ep.y)
+					best_b = op
+		if best_d < 900.0 and best_d > 6.0:
+			var r2 := _build_piece(best_a, best_b, rt, 0)
+			if r2["ok"]:
+				connected = true
+				link_len = best_d
+				cost += int(r2["cost"])
+		elif best_d <= 6.0:
+			connected = true
+	_focus(to_world(cx, cy), clampf(maxf(w, h) * 1.3, 300.0, 2400.0))
+	var out := {"ok": built > 0, "lines_built": built, "lines_planned": lines.size(), "cost": cost, "connected_to_existing_roads": connected,
+		"connector_length_m": int(link_len), "errors": errors}
+	if built == 0:
+		out["error"] = errors[0] if not errors.is_empty() else "건설 실패"
+	out["summary"] = "도로망 %d/%d줄 · ₩%d · %s" % [built, lines.size(), cost, "기존 도로와 연결됨" if connected else "기존 도로와 연결 안 됨"]
+	return out
+
+# ---------------------------------------------------------------------------
+# Zoning & buildings
+# ---------------------------------------------------------------------------
+func zone_area(args: Dictionary) -> Dictionary:
+	var zk := str(args.get("zone", ""))
+	if not ZONE_KEYS.has(zk):
+		return {"ok": false, "error": "알 수 없는 용도지역: " + zk}
+	var z: int = ZONE_KEYS[zk]
+	if not sim.is_zone_unlocked(z):
+		return {"ok": false, "error": "%s 용도는 아직 잠겨 있습니다 (마일스톤 필요)" % ZONE_LABELS[zk]}
+	var c := to_world(_num(args, "x", 0.0), _num(args, "y", 0.0))
+	var r := clampf(_num(args, "radius", 100.0), 20.0, 600.0)
+	if not sim.is_owned(c):
+		return {"ok": false, "error": "소유하지 않은 토지입니다"}
+	var before := 0
+	var inside := 0
+	for cell in sim.zones.cells.values():
+		if Vector2(cell["pos"].x - c.x, cell["pos"].z - c.z).length() <= r:
+			inside += 1
+			if int(cell["zone"]) == z:
+				before += 1
+	if inside == 0:
+		return {"ok": false, "error": "이 범위에 도로변 격자가 없습니다. 먼저 2·4·6차선 도로를 건설하세요"}
+	sim.paint_zone(c, r, z)
+	var after := 0
+	for cell in sim.zones.cells.values():
+		if int(cell["zone"]) == z and Vector2(cell["pos"].x - c.x, cell["pos"].z - c.z).length() <= r:
+			after += 1
+	_focus(c, clampf(r * 3.0, 250.0, 1800.0))
+	return {"ok": true, "cells_in_area": inside, "cells_zoned": after, "newly_zoned": after - before,
+		"summary": "%s %d칸 지정 (신규 %d)" % [ZONE_LABELS[zk], after, after - before]}
+
+func _spiral(center: Vector3, max_r: float, try_fn: Callable) -> Dictionary:
+	var radii := [0.0, 18.0, 36.0, 60.0, 90.0, 125.0, 165.0, 210.0, 260.0]
+	for rr in radii:
+		if rr > max_r:
+			break
+		var steps := 1 if rr == 0.0 else 10
+		for k in range(steps):
+			var a := TAU * float(k) / float(steps)
+			var p: Vector3 = center + Vector3(cos(a), 0.0, sin(a)) * rr
+			p.y = TerrainField.sample_height(p.x, p.z)
+			var r: Dictionary = try_fn.call(p)
+			if r.get("valid", false):
+				return r
+	return {}
+
+func place_building(args: Dictionary) -> Dictionary:
+	var t := str(args.get("type", ""))
+	if not CitySimulation.BUILDING_SPECS.has(t):
+		return {"ok": false, "error": "알 수 없는 건물 종류: %s" % t}
+	if CitySimulation.ZONED_TYPES.has(t):
+		return {"ok": false, "error": "%s은(는) 용도지역을 지정하면 시민이 짓습니다 (zone_area 사용)" % CitySimulation.BUILDING_SPECS[t]["name"]}
+	if t == "metro_station":
+		return {"ok": false, "error": "지하철역은 build_metro_line으로 노선과 함께 지으세요"}
+	var spec: Dictionary = CitySimulation.BUILDING_SPECS[t]
+	if not sim.is_building_unlocked(t):
+		return {"ok": false, "error": "%s은(는) 인구 %s명 달성 시 해금됩니다" % [spec["name"], CitySimulation.MILESTONES[spec.get("ms", 0)]["pop"]]}
+	if _money() < int(spec["cost"]):
+		return {"ok": false, "error": "자금 부족 (₩%d 필요, 보유 ₩%d)" % [spec["cost"], _money()]}
+	var yaw := deg_to_rad(_num(args, "rotation", 0.0))
+	var c := to_world(_num(args, "x", 0.0), _num(args, "y", 0.0))
+	var first_reason := ""
+	var found := _spiral(c, 260.0, func(p: Vector3) -> Dictionary:
+		var ev := sim.evaluate_placement(t, p, yaw)
+		if not ev["valid"] and first_reason == "":
+			first_reason = str(ev.get("reason", ""))
+		return ev)
+	if found.is_empty():
+		return {"ok": false, "error": "반경 260m 안에 지을 곳이 없습니다: %s" % first_reason}
+	var n0 := sim.buildings.size()
+	_last_error = ""
+	if not sim.place_service(t, found["pos"], found["yaw"]):
+		return {"ok": false, "error": _last_error if _last_error != "" else "배치 실패"}
+	var b: Dictionary = sim.buildings[sim.buildings.size() - 1] if sim.buildings.size() > n0 else {}
+	var l := to_local(found["pos"])
+	_focus(found["pos"], 260.0)
+	return {"ok": true, "type": t, "name": spec["name"], "x": l[0], "y": l[1], "cost": spec["cost"], "building_id": b.get("id", -1),
+		"coverage_radius_m": int(spec.get("radius", 0)), "summary": "%s 건설 (%d, %d) · ₩%d" % [spec["name"], l[0], l[1], spec["cost"]]}
+
+func place_complex(args: Dictionary) -> Dictionary:
+	var size := str(args.get("size", "M")).to_upper()
+	if not CitySimulation.COMPLEX_SIZES.has(size):
+		size = "M"
+	var c := to_world(_num(args, "x", 0.0), _num(args, "y", 0.0))
+	var first_reason := ""
+	var found := _spiral(c, 260.0, func(p: Vector3) -> Dictionary:
+		var ev := sim.evaluate_complex(size, p, 0.0)
+		if not ev["valid"] and first_reason == "":
+			first_reason = str(ev.get("reason", ""))
+		return ev)
+	if found.is_empty():
+		return {"ok": false, "error": "단지를 놓을 곳이 없습니다: %s" % first_reason}
+	if not sim.place_complex(size, found["pos"], found["yaw"]):
+		return {"ok": false, "error": _last_error if _last_error != "" else "배치 실패"}
+	var l := to_local(found["pos"])
+	_focus(found["pos"], 420.0)
+	return {"ok": true, "x": l[0], "y": l[1], "size": size, "summary": "아파트 %s 부지 지정 (%d, %d) — 주거 수요가 높으면 착공" % [CitySimulation.COMPLEX_SIZES[size]["name"], l[0], l[1]]}
+
+# ---------------------------------------------------------------------------
+# Transit
+# ---------------------------------------------------------------------------
+func build_metro_line(args: Dictionary) -> Dictionary:
+	var pts := _pts(args.get("stations", []))
+	if pts.size() < 2:
+		return {"ok": false, "error": "역 좌표가 2개 이상 필요합니다"}
+	if not sim.is_building_unlocked("metro_station"):
+		return {"ok": false, "error": "지하철은 인구 %s명 달성 시 해금됩니다" % CitySimulation.MILESTONES[CitySimulation.BUILDING_SPECS["metro_station"]["ms"]]["pop"]}
+	var lid := sim.metro_begin_line()
+	var placed := 0
+	var errors: Array = []
+	for i in range(pts.size()):
+		var c := to_world(pts[i].x, pts[i].y)
+		var ok := false
+		var reason := ""
+		for rr in [0.0, 25.0, 50.0, 80.0, 120.0]:
+			for k in range(1 if rr == 0.0 else 8):
+				var a := TAU * float(k) / 8.0
+				var p: Vector3 = c + Vector3(cos(a), 0.0, sin(a)) * rr
+				_last_error = ""
+				if sim.metro_extend(lid, p, 0.0):
+					ok = true
+					break
+				if reason == "":
+					reason = _last_error
+				if _last_error.begins_with("자금") or _last_error.begins_with("역 간격"):
+					break
+			if ok:
+				break
+		if ok:
+			placed += 1
+		else:
+			errors.append("역 %d (%d, %d): %s" % [i + 1, int(pts[i].x), int(pts[i].y), reason])
+	sim.metro_finish_line(lid)
+	var line := sim.find_line(sim.metro_lines, lid)
+	if line.is_empty() or placed < 2:
+		return {"ok": false, "error": "노선을 만들지 못했습니다 — " + ("; ".join(errors) if not errors.is_empty() else "역이 2곳 미만"), "errors": errors}
+	_focus(to_world((pts[0].x + pts[pts.size() - 1].x) * 0.5, (pts[0].y + pts[pts.size() - 1].y) * 0.5), 1400.0)
+	return {"ok": true, "line": line["name"], "stations": placed, "errors": errors, "summary": "%s 개통 · 역 %d곳" % [line["name"], placed]}
+
+func build_bus_line(args: Dictionary) -> Dictionary:
+	var pts := _pts(args.get("stops", []))
+	if pts.size() < 2:
+		return {"ok": false, "error": "정류장 좌표가 2개 이상 필요합니다"}
+	var lid := sim.bus_begin_line()
+	var placed := 0
+	var errors: Array = []
+	for i in range(pts.size()):
+		var c := to_world(pts[i].x, pts[i].y)
+		var on := sim.roads.nearest_on_segments(c, 200.0)
+		if on.is_empty():
+			errors.append("정류장 %d: 200m 안에 도로가 없습니다" % (i + 1))
+			continue
+		var e := sim.bus_add_stop(lid, on["pos"])
+		if e == "":
+			placed += 1
+		else:
+			errors.append("정류장 %d: %s" % [i + 1, e])
+	sim.bus_finish_line(lid)
+	var line := sim.find_line(sim.bus_lines, lid)
+	if line.is_empty():
+		return {"ok": false, "error": "버스 노선을 만들지 못했습니다 — " + "; ".join(errors), "errors": errors}
+	return {"ok": true, "line": line["name"], "stops": placed, "errors": errors, "summary": "버스 %s 개통 · 정류장 %d곳" % [line["name"], placed]}
+
+# ---------------------------------------------------------------------------
+# Budget, policy, land, demolition, misc
+# ---------------------------------------------------------------------------
+func set_tax(args: Dictionary) -> Dictionary:
+	var k := str(args.get("category", ""))
+	if not TAX_KEYS.has(k):
+		return {"ok": false, "error": "category는 res/com/ind/office 중 하나입니다"}
+	var p := clampf(_num(args, "percent", 9.0), 0.0, 29.0)
+	sim.state[TAX_KEYS[k]] = p / 100.0
+	sim.run_tick(0.0)
+	return {"ok": true, "category": k, "percent": p, "summary": "%s 세율 %d%%" % [{"res": "주거", "com": "상업", "ind": "산업", "office": "업무"}[k], int(p)]}
+
+func set_policy(args: Dictionary) -> Dictionary:
+	var k := str(args.get("policy", ""))
+	if not CitySimulation.POLICIES.has(k):
+		return {"ok": false, "error": "알 수 없는 정책: " + k}
+	var on := bool(args.get("enabled", true))
+	_last_error = ""
+	if not sim.set_policy(k, on):
+		return {"ok": false, "error": _last_error if _last_error != "" else "정책을 바꿀 수 없습니다"}
+	return {"ok": true, "policy": k, "enabled": on, "daily_cost": sim.policy_cost(k) if on else 0,
+		"summary": "%s %s" % [CitySimulation.POLICIES[k]["name"], "시행" if on else "폐지"]}
+
+func buy_land(args: Dictionary) -> Dictionary:
+	var c := to_world(_num(args, "x", 0.0), _num(args, "y", 0.0))
+	var t := CitySimulation.tile_of(c)
+	var why := sim.can_buy_tile(t)
+	if why != "":
+		return {"ok": false, "error": why}
+	var cost := sim.tile_cost(t)
+	if not sim.buy_tile(t):
+		return {"ok": false, "error": _last_error if _last_error != "" else "매입 실패"}
+	var a := to_local(Vector3(t.x * CitySimulation.TILE, 0, (t.y + 1) * CitySimulation.TILE))
+	var b := to_local(Vector3((t.x + 1) * CitySimulation.TILE, 0, t.y * CitySimulation.TILE))
+	return {"ok": true, "cost": cost, "tile_rect_xy": [a[0], a[1], b[0], b[1]], "summary": "토지 매입 [%d,%d ~ %d,%d] · ₩%d" % [a[0], a[1], b[0], b[1], cost]}
+
+func bulldoze(args: Dictionary) -> Dictionary:
+	var c := to_world(_num(args, "x", 0.0), _num(args, "y", 0.0))
+	var r := clampf(_num(args, "radius", 30.0), 10.0, 200.0)
+	var target := str(args.get("target", "buildings"))
+	var n := 0
+	if target == "roads":
+		var ids: Array = []
+		for sg in sim.roads.segments.values():
+			if sg.get("regional", false):
+				continue
+			for pp in sg["poly"]:
+				if Vector2(pp.x - c.x, pp.z - c.z).length() <= r:
+					ids.append(sg["id"])
+					break
+		for sid in ids:
+			if sim.bulldoze_road(sid):
+				n += 1
+	else:
+		var ids: Array = []
+		for b in sim.buildings:
+			if Vector2(b["pos"].x - c.x, b["pos"].z - c.z).length() <= r and not b["historical"]:
+				ids.append(b["id"])
+		for bid in ids:
+			if sim.bulldoze_by_id(bid):
+				n += 1
+	_focus(c, clampf(r * 4.0, 200.0, 900.0))
+	return {"ok": true, "removed": n, "summary": "%s %d개 철거" % ["도로" if target == "roads" else "건물", n]}
+
+func build_new_town(args: Dictionary) -> Dictionary:
+	var c := to_world(_num(args, "x", 0.0), _num(args, "y", 0.0))
+	var yaw := deg_to_rad(_num(args, "rotation", 0.0))
+	var plan := sim.plan_new_town(c, yaw)
+	if not plan["valid"]:
+		return {"ok": false, "error": str(plan["reason"]), "cost": plan["cost"]}
+	if not sim.build_new_town(c, yaw):
+		return {"ok": false, "error": _last_error if _last_error != "" else "신도시 조성 실패"}
+	_focus(c, 1300.0)
+	return {"ok": true, "cost": plan["cost"], "summary": "신도시 택지개발 착공 · ₩%d" % int(plan["cost"])}
+
+func set_game_speed(args: Dictionary) -> Dictionary:
+	var s := clampi(int(_num(args, "speed", 1.0)), 0, 3)
+	if main != null and main.has_method("_set_speed"):
+		main._set_speed(SPEEDS[s])
+	return {"ok": true, "speed": s, "summary": ["일시정지", "보통 속도", "빠르게", "매우 빠르게"][s]}
+
+func move_camera(args: Dictionary) -> Dictionary:
+	var c := to_world(_num(args, "x", 0.0), _num(args, "y", 0.0))
+	var was := follow_camera
+	follow_camera = true
+	_focus(c, clampf(_num(args, "distance", 450.0), 80.0, 3000.0))
+	follow_camera = was
+	return {"ok": true, "summary": "카메라 이동"}

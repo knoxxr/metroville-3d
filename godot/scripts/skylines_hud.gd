@@ -21,6 +21,7 @@ signal scenario_requested(id: String)
 signal tutorial_requested
 signal tutorial_skip
 signal tutorial_quit
+signal ai_chat_toggled
 
 const ACCENT := Color(0.18, 0.66, 0.92)
 const PANEL_BG := Color(0.07, 0.10, 0.15, 0.93)
@@ -297,6 +298,11 @@ func _label(text: String, size_px: int = 13, col: Color = Color.WHITE) -> Label:
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return l
 
+# Extra full-height panels owned by other systems (e.g. the AI chat) join the HUD theme and pointer test
+func add_side_panel(p: Control) -> void:
+	_root.add_child(p)
+	_ui_panels.append(p)
+
 func _reg(p: Control) -> Control:
 	_ui_panels.append(p)
 	return p
@@ -374,6 +380,9 @@ func _build_top_left() -> void:
 	_btn_map = _icon_btn("map", Vector2(44, 44), "지도 · 토지 매입 (M)")
 	_btn_map.pressed.connect(func(): map_mode_toggled.emit())
 	hb.add_child(_reg(_btn_map))
+	var b_ai := _icon_btn("chat", Vector2(44, 44), "AI 도시계획 비서 · EXAONE (T)", Color(0.32, 0.20, 0.55))
+	b_ai.pressed.connect(func(): ai_chat_toggled.emit())
+	hb.add_child(_reg(b_ai))
 
 func _build_news() -> void:
 	var cc := CenterContainer.new()
