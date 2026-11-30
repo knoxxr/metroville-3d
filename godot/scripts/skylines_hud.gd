@@ -896,7 +896,7 @@ func set_active_infoview(key: String) -> void:
 func _build_econ_panel() -> void:
 	_econ_panel = _panel()
 	_econ_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_econ_panel.offset_left = -330; _econ_panel.offset_right = 330; _econ_panel.offset_top = -270; _econ_panel.offset_bottom = 200
+	_econ_panel.offset_left = -340; _econ_panel.offset_right = 340; _econ_panel.offset_top = -330; _econ_panel.offset_bottom = 300
 	_econ_panel.visible = false
 	_root.add_child(_reg(_econ_panel))
 	var vb := VBoxContainer.new()
@@ -921,7 +921,7 @@ func _build_econ_panel() -> void:
 	for k in [["income_res", "주거세"], ["income_com", "상업세"], ["income_ind", "산업세"], ["income_off", "업무세"], ["income_transit", "대중교통 운임"]]:
 		_econ_labels[k[0]] = _econ_row(left, k[1])
 	right.add_child(_label("지출 (일)", 13, Color(1.0, 0.5, 0.48)))
-	for k in [["upkeep_roads", "도로 유지비"], ["upkeep_services", "공공시설·발전소·역 유지비"], ["upkeep_transit", "선로·버스 운영비"], ["upkeep_policy", "정책 비용"], ["upkeep_import", "상품 수입 비용"]]:
+	for k in [["upkeep_roads", "도로 유지비"], ["upkeep_services", "공공시설·발전소·역 유지비"], ["upkeep_transit", "선로·버스 운영비"], ["upkeep_policy", "정책 비용"], ["upkeep_import", "상품 수입 비용"], ["upkeep_loans", "대출 상환"]]:
 		_econ_labels[k[0]] = _econ_row(right, k[1])
 	_econ_labels["daily_net"] = _econ_row(right, "순이익")
 
@@ -958,6 +958,39 @@ func _build_econ_panel() -> void:
 	_econ_graph.custom_minimum_size = Vector2(620, 70)
 	_econ_graph.draw.connect(_draw_econ_graph)
 	vb.add_child(_econ_graph)
+	# Bank (은행): credit grade and the three loan products
+	var bh := HBoxContainer.new()
+	vb.add_child(bh)
+	var bt := _label("은행 · 대출", 13, Color(0.70, 0.88, 1.0))
+	bt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bh.add_child(bt)
+	_econ_labels["credit"] = _label("", 12, TEXT_DIM)
+	bh.add_child(_econ_labels["credit"])
+	for d in CitySimulation.LOANS:
+		var row := HBoxContainer.new()
+		vb.add_child(row)
+		var lab := _label("", 12, Color.WHITE)
+		lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.add_child(lab)
+		var btn := Button.new()
+		btn.custom_minimum_size = Vector2(88, 26)
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.add_theme_font_size_override("font_size", 12)
+		_style_btn(btn, BTN_BG, 6)
+		var lid: String = d["id"]
+		btn.pressed.connect(func():
+			if _sim == null:
+				return
+			if _sim.active_loan(lid).is_empty():
+				if _sim.take_loan(lid) == "":
+					toast("%s 실행: ₩%s 입금" % [d["name"], _fmt_num(d["amount"])])
+			else:
+				if _sim.repay_loan(lid) == "":
+					toast("%s 조기 상환 완료" % d["name"])
+			_refresh_econ(_sim.state))
+		row.add_child(btn)
+		_econ_labels["loan_" + lid] = [lab, btn]
 
 func _econ_row(parent: VBoxContainer, name_s: String) -> Label:
 	var h := HBoxContainer.new()
@@ -972,7 +1005,7 @@ func _econ_row(parent: VBoxContainer, name_s: String) -> Label:
 func _refresh_econ(s: Dictionary) -> void:
 	for k in ["income_res", "income_com", "income_ind", "income_off", "income_transit"]:
 		(_econ_labels[k] as Label).text = "+₩" + _fmt_num(s[k])
-	for k in ["upkeep_roads", "upkeep_services", "upkeep_transit", "upkeep_policy", "upkeep_import"]:
+	for k in ["upkeep_roads", "upkeep_services", "upkeep_transit", "upkeep_policy", "upkeep_import", "upkeep_loans"]:
 		(_econ_labels[k] as Label).text = "-₩" + _fmt_num(s[k])
 	var net: int = s["daily_net"]
 	var nl: Label = _econ_labels["daily_net"]
@@ -982,6 +1015,22 @@ func _refresh_econ(s: Dictionary) -> void:
 	(_econ_labels["edu"] as Label).text = "교육: 미교육 %d%% · 초등 %d%% · 고등 %d%% · 대졸 %d%%  |  고용 %s / 노동력 %s / 일자리 %s · 실업률 %d%%" % [
 		int(s["edu_unedu"] * 100.0), int(s["edu_basic"] * 100.0), int(s["edu_well"] * 100.0), int(s["edu_high"] * 100.0),
 		_fmt_num(s["employed"]), _fmt_num(s["workforce"]), _fmt_num(s["total_jobs"]), int(s["unemployment"] * 100.0)]
+	if _sim != null:
+		(_econ_labels["credit"] as Label).text = "신용등급 %s · 대출 잔액 ₩%s%s" % [_sim.credit_grade(), _fmt_num(_sim.total_debt()), (" · 연체 %d일" % int(s["missed"])) if int(s["missed"]) > 0 else ""]
+		for d in CitySimulation.LOANS:
+			var pair: Array = _econ_labels["loan_" + d["id"]]
+			var lab: Label = pair[0]
+			var btn: Button = pair[1]
+			var ln := _sim.active_loan(d["id"])
+			if ln.is_empty():
+				var o := _sim.loan_offer(d["id"])
+				lab.text = "%s (%s) ₩%s · 연 %.1f%% · %d일 · 하루 ₩%s%s" % [d["name"], d["bank"], _fmt_num(d["amount"]), float(o["rate"]) * 100.0, int(o["days"]), _fmt_num(int(o["daily"])), ("\n  " + str(o["why"])) if str(o["why"]) != "" else ""]
+				btn.text = "대출 받기"
+				btn.disabled = str(o["why"]) != ""
+			else:
+				lab.text = "%s 이용 중 · 남은 %d일 · 하루 ₩%s · 잔액 ₩%s" % [d["name"], int(ln["left"]), _fmt_num(int(ln["daily"])), _fmt_num(int(ln["remain"]))]
+				btn.text = "조기 상환 ₩%s" % _fmt_num(_sim.payoff_amount(d["id"]))
+				btn.disabled = int(s["treasury"]) < _sim.payoff_amount(d["id"])
 	(_econ_labels["util"] as Label).text = "전력 %d / %d MW · 수도 %d / %d ㎥ · 평균 지가 %d · 교통 흐름 %d%%\n대중교통 분담률 %d%% · 하루 이용객 %s명 · 지하철 %d개 노선 · 버스 %d개 노선" % [
 		int(s["power_use"]), int(s["power_prod"]), int(s["water_use"]), int(s["water_prod"]), int(s["avg_land_value"]), int(s["traffic_flow"] * 100.0),
 		int(s["transit_share"] * 100.0), _fmt_num(s["transit_riders"]), _sim.metro_lines.size() if _sim != null else 0, _sim.bus_lines.size() if _sim != null else 0]

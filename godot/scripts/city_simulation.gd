@@ -124,6 +124,14 @@ const POLICIES := {
 	"redevelop_ease": {"name": "재건축 규제 완화", "desc": "재건축 기준 60일·행정비 면제 · 집값 +5%", "cost": 5, "ms": 4}
 }
 
+# ---- Bank (은행): loans repaid in equal daily instalments; the city's credit grade sets rates and limits ----
+const LOANS := [
+	{"id": "small", "name": "소액 운영자금 대출", "bank": "시민은행", "amount": 30000, "rate": 0.05, "days": 48, "ms": 0},
+	{"id": "mid", "name": "기반시설 투자 대출", "bank": "도시개발은행", "amount": 120000, "rate": 0.07, "days": 96, "ms": 2},
+	{"id": "large", "name": "대규모 도시개발 대출", "bank": "국가정책금융", "amount": 400000, "rate": 0.09, "days": 144, "ms": 4}
+]
+const CREDIT_GRADES := ["AAA", "AA", "A", "BBB", "BB", "B", "CCC"]
+
 # ---- Scenarios (시나리오): goals are reach (>=, <=), keep (keep>=, keep<=: lose if broken) or end (checked when time is up) ----
 const SCENARIOS := [
 	{"id": "newtown", "name": "1기 신도시 건설", "base": "new", "days": 44, "money": 160000,
@@ -273,6 +281,7 @@ func _reset_state() -> void:
 		"env_grace": 0,
 		"policies": {},
 		"upkeep_policy": 0,
+		"loans": [], "upkeep_loans": 0, "credit": 2, "missed": 0, "loans_taken": 0,
 		"scenario": "", "sc_start": 0, "sc_bad": 0, "sc_done": {}, "sc_result": "", "sc_flooded": 0, "sc_pm_sum": 0.0, "sc_pm_n": 0,
 		"transit_riders": 0,
 		"income_transit": 0,
@@ -661,6 +670,122 @@ func road_end_problem(start_pos: Vector3, end_pos: Vector3) -> String:
 		if RoadNetwork.is_water(p) and roads.find_nearest_node(p, 12.0).is_empty() and roads.nearest_on_segments(p, 10.0).is_empty():
 			return "강 위에서 도로를 끝낼 수 없습니다. 반대편 강변까지 이어 다리를 놓으세요"
 	return ""
+
+# ---------------------------------------------------------------------------
+# Bank
+# ---------------------------------------------------------------------------
+static func loan_def(id: String) -> Dictionary:
+	for l in LOANS:
+		if l["id"] == id:
+			return l
+	return {}
+
+func credit_grade() -> String:
+	return CREDIT_GRADES[clampi(int(state["credit"]), 0, CREDIT_GRADES.size() - 1)]
+
+func active_loan(id: String) -> Dictionary:
+	for ln in state["loans"]:
+		if str(ln["id"]) == id:
+			return ln
+	return {}
+
+# Terms offered now (rate grows as the credit grade falls); "why" is non-empty if it can't be taken
+func loan_offer(id: String) -> Dictionary:
+	var d := loan_def(id)
+	if d.is_empty():
+		return {"why": "알 수 없는 대출 상품입니다"}
+	var credit := int(state["credit"])
+	var rate: float = float(d["rate"]) + 0.015 * float(maxi(0, credit - 2))
+	var days: int = d["days"]
+	var total := int(round(float(d["amount"]) * (1.0 + rate * float(days) / float(DAYS_PER_YEAR))))
+	var why := ""
+	if not active_loan(id).is_empty():
+		why = "이미 이용 중인 상품입니다"
+	elif not is_unlocked_ms(int(d["ms"])):
+		why = "인구 %s명 달성 시 이용 가능" % MILESTONES[int(d["ms"])]["pop"]
+	elif credit >= 5:
+		why = "신용등급(%s)이 낮아 대출이 거절되었습니다" % credit_grade()
+	elif credit >= 4 and id == "large":
+		why = "신용등급 BBB 이상만 이용할 수 있습니다"
+	return {"id": id, "name": d["name"], "bank": d["bank"], "amount": d["amount"], "rate": rate, "days": days,
+		"total": total, "daily": int(ceil(float(total) / float(days))), "why": why}
+
+func take_loan(id: String) -> String:
+	var o := loan_offer(id)
+	if o.get("why", "") != "":
+		notify.emit(o["why"], "error")
+		return o["why"]
+	var loans: Array = state["loans"]
+	loans.append({"id": id, "name": o["name"], "amount": o["amount"], "rate": o["rate"], "left": o["days"], "daily": o["daily"], "remain": o["total"]})
+	state["treasury"] += int(o["amount"])
+	state["loans_taken"] = int(state["loans_taken"]) + 1
+	push_news("[은행] %s ₩%s 실행 · 연 %.1f%% · %d일 분할상환" % [o["name"], _fmt(int(o["amount"])), float(o["rate"]) * 100.0, int(o["days"])], state["event_pos"], -1, "info")
+	_instant_tick()
+	return ""
+
+# Early repayment: the outstanding balance minus the interest not yet accrued (1% fee)
+func payoff_amount(id: String) -> int:
+	var ln := active_loan(id)
+	if ln.is_empty():
+		return 0
+	var principal_left := float(ln["amount"]) * float(ln["left"]) / float(maxi(1, int(loan_def(id).get("days", 1))))
+	return int(ceil(principal_left * 1.01))
+
+func repay_loan(id: String) -> String:
+	var ln := active_loan(id)
+	if ln.is_empty():
+		return "이용 중인 대출이 아닙니다"
+	var cost := payoff_amount(id)
+	if int(state["treasury"]) < cost:
+		notify.emit("상환 자금이 부족합니다 (₩%s 필요)" % _fmt(cost), "error")
+		return "상환 자금이 부족합니다 (₩%s 필요)" % _fmt(cost)
+	state["treasury"] -= cost
+	(state["loans"] as Array).erase(ln)
+	push_news("[은행] %s 조기 상환 완료 (₩%s)" % [ln["name"], _fmt(cost)], state["event_pos"], -1, "info")
+	_instant_tick()
+	return ""
+
+func total_debt() -> int:
+	var s := 0
+	for ln in state["loans"]:
+		s += int(ln["remain"])
+	return s
+
+# Daily: instalments were paid with the day's budget; count down terms and track missed payments / credit
+func _bank_day() -> void:
+	var loans: Array = state["loans"]
+	for ln in loans.duplicate():
+		ln["left"] = int(ln["left"]) - 1
+		ln["remain"] = maxi(0, int(ln["remain"]) - int(ln["daily"]))
+		if int(ln["left"]) <= 0:
+			loans.erase(ln)
+			push_news("[은행] %s 상환을 모두 마쳤습니다" % ln["name"], state["event_pos"], -1, "milestone")
+	if not loans.is_empty() and int(state["treasury"]) < 0:
+		state["missed"] = int(state["missed"]) + 1
+		if int(state["missed"]) % 4 == 1:
+			push_news("[은행] 대출 상환이 연체되고 있습니다. 신용등급이 떨어질 수 있습니다.", state["event_pos"], -1, "warn")
+	if week() == 1:   # monthly credit review
+		_update_credit()
+
+func _update_credit() -> void:
+	var score := 2.0
+	var tr := float(state["treasury"])
+	var net := float(state["daily_net"])
+	var debt := float(total_debt())
+	var income := maxf(1.0, float(state["daily_income"]))
+	score += clampf(debt / (income * 60.0), 0.0, 2.0)          # heavy debt relative to income
+	score += 1.0 if net < 0.0 else -0.5                          # running a deficit
+	score += 1.0 if tr < 0.0 else (-0.5 if tr > 150000.0 else 0.0)
+	score += minf(float(state["missed"]) * 0.25, 2.0)
+	var grade := clampi(int(round(score)), 0, CREDIT_GRADES.size() - 1)
+	var old := int(state["credit"])
+	# move at most one step per month
+	grade = clampi(grade, old - 1, old + 1)
+	if grade != old:
+		state["credit"] = grade
+		push_news("[은행] 도시 신용등급이 %s(으)로 %s" % [credit_grade(), "상향되었습니다" if grade < old else "하향되었습니다"], state["event_pos"], -1, "info" if grade < old else "warn")
+	if int(state["missed"]) > 0 and tr >= 0.0:
+		state["missed"] = maxi(0, int(state["missed"]) - 2)
 
 func upgrade_cost(seg: Dictionary, road_type: int) -> int:
 	return int(seg["length"] / 10.0 * RoadNetwork.ROAD_SPECS[road_type]["cost_10m"] * 0.6 * float(RoadNetwork.ELEV_COST_MUL[int(seg.get("elev", 0))]))
@@ -1965,6 +2090,7 @@ func season_factors() -> Vector4:
 
 func _on_new_day() -> void:
 	var m := month()
+	_bank_day()
 	# Seasonal headlines
 	if week() == 1:
 		match m:
@@ -2851,7 +2977,11 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	for k in (state["policies"] as Dictionary).keys():
 		pol_up += policy_cost(k)
 	state["upkeep_policy"] = pol_up
-	state["daily_upkeep"] = road_upkeep + svc_upkeep + import_cost + int(state["upkeep_transit"]) + pol_up
+	var loan_up := 0
+	for ln in state["loans"]:
+		loan_up += int(ln["daily"])
+	state["upkeep_loans"] = loan_up
+	state["daily_upkeep"] = road_upkeep + svc_upkeep + import_cost + int(state["upkeep_transit"]) + pol_up + loan_up
 	state["daily_net"] = state["daily_income"] - state["daily_upkeep"]
 
 	var flow_sum := 0.0
