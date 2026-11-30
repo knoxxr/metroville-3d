@@ -61,12 +61,31 @@ var _hover_valid: bool = false
 # Optional screenshot capture: -- --screenshot=/path.png --preset=day|closeup|sunset|satellite|night|newcity|zoning|infoview
 var _shot_path: String = ""
 var _shot_frames_left: int = -1
+var loading: LoadingScreen
+var _busy: bool = true        # startup or a world rebuild in progress: simulation and input paused
+var _booting: bool = true
+var _load_gen: int = 0
+# MV_PROFILE=1: per-section frame cost report every 5 s (--speed=N also sets the sim speed for profiling)
+var _prof: bool = OS.has_environment("MV_PROFILE")
+var _prof_acc: Dictionary = {}
+var _prof_frames: int = 0
+var _prof_t: float = 0.0
 
 func _ready() -> void:
 	var t_start := Time.get_ticks_msec()
+	# Loading screen takes over from the engine boot splash (same artwork); 3D is off until the world exists.
+	loading = LoadingScreen.new()
+	add_child(loading)
+	loading.set_progress(0.02, "환경 설정 중…")
+	get_viewport().disable_3d = true
+	await get_tree().process_frame
 	_setup_environment_and_sun()
+	loading.set_progress(0.06, "지형 생성 중… (16 km × 16 km)")
+	await get_tree().process_frame
 	_setup_terrain_and_water()
 	var t_terrain := Time.get_ticks_msec()
+	loading.set_progress(0.2, "인터페이스 준비 중…")
+	await get_tree().process_frame
 
 	renderer = CityRenderer.new()
 	add_child(renderer)
@@ -97,8 +116,8 @@ func _ready() -> void:
 		else: cam.set_downtown_view()
 	)
 
-	sim.world_changed.connect(func(): renderer.rebuild_world(sim); _probe_dirty = true; _probe_timer = 0.5)
-	sim.roads_changed.connect(func(): renderer.rebuild_roads(sim); _probe_dirty = true)
+	sim.world_changed.connect(_on_world_changed)
+	sim.roads_changed.connect(func(): if not _busy: renderer.rebuild_roads(sim); _probe_dirty = true)
 	sim.building_added.connect(func(_b): _probe_dirty = true)
 	hud.quality_changed.connect(func(q): _apply_quality(q, true))
 	hud.save_requested.connect(_save_slot)
@@ -111,9 +130,9 @@ func _ready() -> void:
 	sim.scenario_finished.connect(func(won, text): hud.show_scenario_result(won, text))
 	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
 	sim.zones_changed.connect(func(): renderer.refresh_zones(sim))
-	sim.building_added.connect(func(b): renderer.add_building(b))
-	sim.building_updated.connect(func(b): renderer.update_building(b))
-	sim.building_removed.connect(func(bid): renderer.remove_building(bid))
+	sim.building_added.connect(func(b): if not _busy: renderer.add_building(b))
+	sim.building_updated.connect(func(b): if not _busy: renderer.update_building(b))
+	sim.building_removed.connect(func(bid): if not _busy: renderer.remove_building(bid))
 
 	_quality = _load_quality()
 	for arg in OS.get_cmdline_user_args():
@@ -126,14 +145,54 @@ func _ready() -> void:
 		if arg == "--noae": cam_attr.auto_exposure_enabled = false
 		if arg == "--nodof": cam_attr.dof_blur_far_enabled = false
 		if arg == "--noprobe": probe.visible = false
+	loading.set_progress(0.24, "도시 시뮬레이션 생성 중…")
+	await get_tree().process_frame
 	var t_pre := Time.get_ticks_msec()
 	sim.reset_and_build_demo()
+	var t_sim := Time.get_ticks_msec()
+	await renderer.rebuild_world_async(sim, func(f: float, t: String): loading.set_progress(0.28 + 0.66 * f, t))
 	if OS.has_environment("MV_PROFILE"):
-		print("PROFILE pre_demo=%d demo+world=%d" % [t_pre - t_start, Time.get_ticks_msec() - t_pre])
+		print("PROFILE pre_demo=%d sim=%d world=%d" % [t_pre - t_start, t_sim - t_pre, Time.get_ticks_msec() - t_sim])
 	_apply_lighting()
-	print("STARTUP_MS terrain=%d total=%d (%s)" % [t_terrain - t_start, Time.get_ticks_msec() - t_start, GameVersion.display()])
 	hud.refresh_telemetry(sim)
+	_booting = false
+	await _end_loading(_load_gen)
+	print("STARTUP_MS terrain=%d total=%d (%s)" % [t_terrain - t_start, Time.get_ticks_msec() - t_start, GameVersion.display()])
 	_parse_cli_screenshot_args()
+
+func _on_world_changed() -> void:
+	_probe_dirty = true
+	_probe_timer = 0.5
+	if _booting:
+		return   # startup builds the world itself, in slices
+	if sim.buildings.size() < 250:
+		renderer.rebuild_world(sim)
+		return
+	# Big city (load, demo, scenario): rebuild behind the loading screen so the window stays responsive
+	_load_gen += 1
+	var g := _load_gen
+	_busy = true
+	loading.reset("도시 불러오는 중…")
+	get_viewport().disable_3d = true
+	await renderer.rebuild_world_async(sim, func(f: float, t: String): loading.set_progress(0.05 + 0.9 * f, t))
+	if g != _load_gen:
+		return
+	hud.refresh_telemetry(sim)
+	await _end_loading(g)
+
+# Turn 3D back on, let a few frames compile pipelines under the opaque overlay, then fade out.
+func _end_loading(g: int) -> void:
+	get_viewport().disable_3d = false
+	loading.set_progress(0.97, "그래픽 준비 중…")
+	for i in range(3):
+		await get_tree().process_frame
+	if g != _load_gen:
+		return
+	_busy = false
+	if OS.get_cmdline_user_args().size() > 0:
+		loading.visible = false   # scripted runs / screenshots: no fade
+	else:
+		loading.finish()
 
 func _setup_rain() -> void:
 	rain_fx = CPUParticles3D.new()
@@ -368,9 +427,16 @@ func _cancel_draw() -> void:
 		renderer.show_snap_marker(Vector3.ZERO, false)
 
 func _process(delta: float) -> void:
+	if _busy:
+		return
+	var pt := Time.get_ticks_usec()
+	var p_start := pt
 	sim.step_frame(delta, _speed_mult)
+	pt = _pmark("sim", pt)
 	renderer.sync_vehicles(sim)
+	pt = _pmark("vehicles", pt)
 	renderer.update_ambient(delta * maxf(_speed_mult, 0.0), sim.roads)
+	pt = _pmark("ambient", pt)
 	_vis_hours = fmod(_vis_hours + delta * _speed_mult * 24.0 / 480.0, 24.0)
 	_cloud_t += delta * 0.004 * (0.5 + _speed_mult)
 	if sky_mat != null:
@@ -397,20 +463,33 @@ func _process(delta: float) -> void:
 	cam_attr.dof_blur_far_distance = cd * 2.4 + 260.0
 	cam_attr.dof_blur_far_transition = cd * 1.8 + 200.0
 
+	pt = _pmark("env", pt)
 	_hud_timer += delta
 	if _hud_timer >= 0.2:
 		_hud_timer = 0.0
 		hud.refresh_telemetry(sim)
+	pt = _pmark("hud", pt)
 	_icon_timer += delta
 	if _icon_timer >= 1.0:
 		_icon_timer = 0.0
 		renderer.rebuild_transit(sim)
+		pt = _pmark("1s_transit", pt)
 		renderer.refresh_road_flags(sim)
+		pt = _pmark("1s_roadflags", pt)
 		renderer.refresh_icons(sim)
+		pt = _pmark("1s_icons", pt)
 		renderer.refresh_infoview(sim)
+		pt = _pmark("1s_infoview", pt)
 		renderer.refresh_zones(sim)
+		pt = _pmark("1s_zones", pt)
 
 	_update_hover()
+	pt = _pmark("hover", pt)
+	if _prof:
+		_prof_acc["~max_frame"] = maxi(int(_prof_acc.get("~max_frame", 0)), Time.get_ticks_usec() - p_start)
+		_prof_acc["~max_sim"] = maxi(int(_prof_acc.get("~max_sim", 0)), int(_prof_acc.get("sim", 0)) - int(_prof_acc.get("~sim_prev", 0)))
+		_prof_acc["~sim_prev"] = int(_prof_acc.get("sim", 0))
+		_prof_report(delta)
 	if tutorial != null:
 		_tut_t += delta
 		if _tut_t > 0.3:
@@ -433,6 +512,63 @@ func _process(delta: float) -> void:
 			var st: Dictionary = sim.state
 			print("STATS pop=%d jobs=%d bld=%d power=%.0f/%.0f water=%.0f/%.0f dR=%.2f dC=%.2f dI=%.2f dO=%.2f net=%d happy=%.2f cells=%d veh=%d" % [st["population"], st["total_jobs"], sim.buildings.size(), st["power_use"], st["power_prod"], st["water_use"], st["water_prod"], st["demand_r"], st["demand_c"], st["demand_i"], st["demand_o"], st["daily_net"], st["happiness"], sim.zones.cells.size(), sim.vehicles.size()])
 			get_tree().quit(0)
+
+func _pmark(key: String, t0: int) -> int:
+	if not _prof:
+		return t0
+	var now := Time.get_ticks_usec()
+	_prof_acc[key] = int(_prof_acc.get(key, 0)) + (now - t0)
+	return now
+
+func _prof_report(delta: float) -> void:
+	_prof_frames += 1
+	_prof_t += delta
+	if _prof_t < 5.0:
+		return
+	var parts: Array[String] = []
+	var total := 0
+	for k in _prof_acc.keys():
+		if String(k).begins_with("~"):
+			continue
+		total += int(_prof_acc[k])
+		parts.append("%s=%.2f" % [k, float(_prof_acc[k]) / 1000.0 / float(_prof_frames)])
+	parts.append("MAXframe=%.0f MAXsim=%.0f" % [float(_prof_acc.get("~max_frame", 0)) / 1000.0, float(_prof_acc.get("~max_sim", 0)) / 1000.0])
+	print("PERF fps=%.1f script_ms/frame=%.2f [%s] | draws=%d objs=%d prims=%dk nodes=%d proc_ms=%.1f vram=%dMB veh=%d bld=%d pop=%d" % [
+		float(_prof_frames) / _prof_t, float(total) / 1000.0 / float(_prof_frames), " ".join(parts),
+		RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
+		RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_OBJECTS_IN_FRAME),
+		RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME) / 1000,
+		int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)), Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
+		int(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576), sim.vehicles.size(), sim.buildings.size(), int(sim.state["population"])])
+	_prof_acc.clear()
+	_prof_frames = 0
+	_prof_t = 0.0
+	if not has_meta("prof_geo"):
+		set_meta("prof_geo", true)
+		var rep: Array[String] = []
+		for child in renderer.get_children():
+			var c := {"gi": 0, "surf": 0, "shadow_surf": 0, "mm_inst": 0, "label": 0}
+			_prof_geo(child, c)
+			if c["gi"] > 0:
+				rep.append("%s: gi=%d surf=%d shadow_surf=%d mm_inst=%d label3d=%d" % [child.name, c["gi"], c["surf"], c["shadow_surf"], c["mm_inst"], c["label"]])
+		print("GEO ", " | ".join(rep))
+
+func _prof_geo(n: Node, c: Dictionary) -> void:
+	if n is GeometryInstance3D and (n as Node3D).is_visible_in_tree():
+		c["gi"] += 1
+		var s := 1
+		if n is MeshInstance3D and (n as MeshInstance3D).mesh != null:
+			s = (n as MeshInstance3D).mesh.get_surface_count()
+		elif n is MultiMeshInstance3D and (n as MultiMeshInstance3D).multimesh != null and (n as MultiMeshInstance3D).multimesh.mesh != null:
+			s = (n as MultiMeshInstance3D).multimesh.mesh.get_surface_count()
+			c["mm_inst"] += (n as MultiMeshInstance3D).multimesh.visible_instance_count if (n as MultiMeshInstance3D).multimesh.visible_instance_count >= 0 else (n as MultiMeshInstance3D).multimesh.instance_count
+		if n is Label3D:
+			c["label"] += 1
+		c["surf"] += s
+		if (n as GeometryInstance3D).cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+			c["shadow_surf"] += s
+	for ch in n.get_children():
+		_prof_geo(ch, c)
 
 func _update_hover() -> void:
 	_mouse_pos = get_viewport().get_mouse_position()
@@ -622,6 +758,8 @@ func _update_road_hover() -> void:
 	hud.show_tooltip("%s%s · 길이 %dm · ₩%s%s\n%s" % [RoadNetwork.ROAD_SPECS[_road_type]["name"], lvl_s, int(length), SkylinesHUD._fmt_num(cost), "" if ok else " (자금 부족)", hint], _mouse_pos)
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _busy:
+		return
 	if event is InputEventMouseMotion:
 		_mouse_pos = event.position
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -1204,6 +1342,8 @@ func _parse_cli_screenshot_args() -> void:
 				var tz := TerrainField.WORLD_CENTER + float(v[1])
 				cam.target = Vector3(tx, TerrainField.sample_height(tx, tz), tz)
 				cam.yaw_deg = float(v[2]); cam.pitch_deg = float(v[3]); cam.distance = float(v[4])
+		if arg.begins_with("--speed="):
+			_set_speed(float(arg.substr(8)))
 		if arg.begins_with("--month="):
 			var mo := clampi(int(arg.substr(8)), 1, 12)
 			var base := (int(sim.state["day"]) - 1) / CitySimulation.DAYS_PER_YEAR * CitySimulation.DAYS_PER_YEAR

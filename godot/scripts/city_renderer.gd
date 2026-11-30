@@ -47,6 +47,7 @@ var brush_ring: MeshInstance3D
 var _ring_mat_cov: ShaderMaterial
 var _ring_mat_brush: ShaderMaterial
 
+var _world_gen: int = 0
 var _bnodes: Dictionary = {}     # bid -> Node3D
 var _icons: Dictionary = {}      # bid -> Sprite3D
 var _rotors: Dictionary = {}     # bid -> Node3D
@@ -270,6 +271,7 @@ func set_traffic_overlay(enabled: bool, sim: CitySimulation) -> void:
 # World (re)building
 # ---------------------------------------------------------------------------
 func rebuild_world(sim: CitySimulation) -> void:
+	_world_gen += 1
 	_clear_children(roads_root)
 	_clear_children(buildings_root)
 	_clear_children(icons_root)
@@ -295,6 +297,49 @@ func rebuild_world(sim: CitySimulation) -> void:
 	sync_vehicles(sim)
 	if OS.has_environment("MV_PROFILE"):
 		print("PROFILE roads=%d forest=%d buildings=%d zones+veh=%d" % [t1 - t0, t2 - t1, t3 - t2, Time.get_ticks_msec() - t3])
+
+# Same as rebuild_world but spread over frames so a loading screen can animate and report progress.
+# progress(fraction, text). Aborts quietly if another rebuild starts meanwhile.
+func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
+	_world_gen += 1
+	var gen := _world_gen
+	_clear_children(roads_root)
+	_clear_children(buildings_root)
+	_clear_children(icons_root)
+	_clear_children(forest_root)
+	_bnodes.clear()
+	_icons.clear()
+	_rotors.clear()
+	_road_mesh_entries.clear()
+	_hover_target = null
+	progress.call(0.0, "도로망 생성 중…")
+	await get_tree().process_frame
+	if gen != _world_gen: return
+	_build_all_roads(sim.roads)
+	progress.call(0.2, "가로수·숲·송전선 배치 중…")
+	await get_tree().process_frame
+	if gen != _world_gen: return
+	respawn_pedestrians(sim.roads)
+	_build_valley_forest(sim)
+	_build_power_lines()
+	_road_flags_key = ""
+	var list: Array = sim.buildings.duplicate()
+	var n := list.size()
+	var slice_t := Time.get_ticks_msec()
+	for i in range(n):
+		if Time.get_ticks_msec() - slice_t > 100:
+			progress.call(0.4 + 0.55 * float(i) / float(maxi(n, 1)), "건물 짓는 중… (%d / %d)" % [i, n])
+			await get_tree().process_frame
+			if gen != _world_gen: return
+			slice_t = Time.get_ticks_msec()
+		add_building(list[i])
+	progress.call(0.96, "용도지역·교통 정리 중…")
+	await get_tree().process_frame
+	if gen != _world_gen: return
+	_zones_version = -1
+	refresh_zones(sim)
+	sync_vehicles(sim)
+	progress.call(1.0, "")
 
 func rebuild_roads(sim: CitySimulation) -> void:
 	_road_flags_key = ""
