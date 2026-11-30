@@ -155,35 +155,17 @@ func build_building(b: Dictionary) -> Node3D:
 		_add_smoke(root, Vector3(w * 0.25, h * 0.6, d * 0.3), 1.0, true)
 		_add_flames(root, Vector3(0, h + 0.5, 0), w)
 		_add_flames(root, Vector3(w * 0.25, h * 0.6, d * 0.3), w * 0.6)
-	batch(root)
-	var mi: MeshInstance3D = (root.get_meta("merged") if root.has_meta("merged") else null)
-	if mi != null:
-		var tints: Array = HOUSE_TINTS if btype == "res_low" or btype == "com_low" or btype == "res_mid" else TOWER_TINTS
-		var tint: Color = tints[rng.randi_range(0, tints.size() - 1)]
-		var abandoned: bool = b["status"] == "abandoned" or b["status"] == "burning" or b["status"] == "flooded"
-		if abandoned:
-			tint = tint * Color(0.78, 0.74, 0.70)
-		var shop: bool = btype == "com_low" or btype == "com_high" or btype == "mixed"
-		var code := (128 if shop else 0) + (64 if abandoned else 0) + (int(b["id"]) * 37) % 64
-		var attr := Color(clampf(tint.r, 0.0, 1.0), clampf(tint.g, 0.0, 1.0), clampf(tint.b, 0.0, 1.0), 1.0 - float(code) / 255.0)
-		mi.mesh = _bake_facade_attr(mi.mesh, attr)
+	# Facade surfaces carry a constant vertex colour with the per-building tint & flags (baked while merging)
+	var tints: Array = HOUSE_TINTS if btype == "res_low" or btype == "com_low" or btype == "res_mid" else TOWER_TINTS
+	var tint: Color = tints[rng.randi_range(0, tints.size() - 1)]
+	var abandoned: bool = b["status"] == "abandoned" or b["status"] == "burning" or b["status"] == "flooded"
+	if abandoned:
+		tint = tint * Color(0.78, 0.74, 0.70)
+	var shop: bool = btype == "com_low" or btype == "com_high" or btype == "mixed"
+	var code := (128 if shop else 0) + (64 if abandoned else 0) + (int(b["id"]) * 37) % 64
+	var attr := Color(clampf(tint.r, 0.0, 1.0), clampf(tint.g, 0.0, 1.0), clampf(tint.b, 0.0, 1.0), 1.0 - float(code) / 255.0)
+	batch(root, 0.0, attr)
 	return root
-
-# Rewrites facade surfaces with a constant vertex color carrying per-building tint & flags
-func _bake_facade_attr(src: ArrayMesh, attr: Color) -> ArrayMesh:
-	var out := ArrayMesh.new()
-	for i in range(src.get_surface_count()):
-		var mat := src.surface_get_material(i)
-		var arrays := src.surface_get_arrays(i)
-		if mat is ShaderMaterial and facade_mats.has(mat):
-			var n: int = (arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
-			var cols := PackedColorArray()
-			cols.resize(n)
-			cols.fill(attr)
-			arrays[Mesh.ARRAY_COLOR] = cols
-		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-		out.surface_set_material(out.get_surface_count() - 1, mat)
-	return out
 
 func pick_facade_mat(b: Dictionary) -> Material:
 	var st: int = b["style"]
@@ -875,7 +857,9 @@ func _build_ind_yard(root: Node3D, w: float, d: float, rng: RandomNumberGenerato
 # ---------------------------------------------------------------------------
 # Mesh batching
 # ---------------------------------------------------------------------------
-func batch(root: Node3D, chunk_size: float = 0.0) -> void:
+# Merges static MeshInstance3D children into one mesh per material (per chunk when chunk_size > 0).
+# facade_attr: optional vertex colour written into surfaces that use a facade material.
+func batch(root: Node3D, chunk_size: float = 0.0, facade_attr: Variant = null) -> void:
 	var groups: Dictionary = {}
 	var order: Array = []
 	var to_free: Array = []
@@ -884,6 +868,7 @@ func batch(root: Node3D, chunk_size: float = 0.0) -> void:
 		return
 	var merged_nodes: Array = []
 	var meshes_by_chunk: Dictionary = {}
+	var shadow_verts := PackedVector3Array()
 	for key in order:
 		var g: Dictionary = groups[key]
 		if g["count"] < 2 and chunk_size > 0.0:
@@ -895,8 +880,19 @@ func batch(root: Node3D, chunk_size: float = 0.0) -> void:
 			meshes_by_chunk[ck] = ArrayMesh.new()
 		var am: ArrayMesh = meshes_by_chunk[ck]
 		var st: SurfaceTool = g["st"]
-		st.commit(am)
+		# Build the arrays on the CPU and upload once (no read-back from the rendering server)
+		var arr := st.commit_to_arrays()
+		if facade_attr != null and g["mat"] is ShaderMaterial and facade_mats.has(g["mat"]):
+			var cols := PackedColorArray()
+			cols.resize((arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size())
+			cols.fill(facade_attr)
+			arr[Mesh.ARRAY_COLOR] = cols
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 		am.surface_set_material(am.get_surface_count() - 1, g["mat"])
+		if chunk_size <= 0.0:
+			# position-only triangle soup for the renderer's merged shadow proxies
+			st.deindex()
+			shadow_verts.append_array(st.commit_to_arrays()[Mesh.ARRAY_VERTEX])
 	for key in order:
 		var g: Dictionary = groups[key]
 		if g.get("keep", false):
@@ -913,6 +909,45 @@ func batch(root: Node3D, chunk_size: float = 0.0) -> void:
 		merged_nodes.append(mi)
 	if merged_nodes.size() == 1:
 		root.set_meta("merged", merged_nodes[0])
+		root.set_meta("shadow_verts", shadow_verts)
+
+# Primitive meshes generate their arrays on the rendering server on first use; merging many one-off
+# primitives therefore costs a GPU upload each. Identical shapes share one cached instance instead.
+static var _prim_cache: Dictionary = {}
+static var _unit_box: BoxMesh
+
+static func unit_box() -> BoxMesh:
+	if _unit_box == null:
+		_unit_box = BoxMesh.new()
+	return _unit_box
+
+static func _canonical_mesh(m: Mesh) -> Mesh:
+	if not (m is PrimitiveMesh) or m == _unit_box:
+		return m
+	var key := ""
+	if m is BoxMesh:
+		var bm: BoxMesh = m
+		key = "B%s|%d%d%d" % [bm.size.snapped(Vector3.ONE * 0.001), bm.subdivide_width, bm.subdivide_height, bm.subdivide_depth]
+	elif m is CylinderMesh:
+		var c: CylinderMesh = m
+		key = "C%.3f|%.3f|%.3f|%d|%d|%s%s" % [c.top_radius, c.bottom_radius, c.height, c.radial_segments, c.rings, c.cap_top, c.cap_bottom]
+	elif m is SphereMesh:
+		var s: SphereMesh = m
+		key = "S%.3f|%.3f|%d|%d|%s" % [s.radius, s.height, s.radial_segments, s.rings, s.is_hemisphere]
+	elif m is PrismMesh:
+		var p: PrismMesh = m
+		key = "P%.3f|%s|%d%d%d" % [p.left_to_right, p.size.snapped(Vector3.ONE * 0.001), p.subdivide_width, p.subdivide_height, p.subdivide_depth]
+	else:
+		return m
+	if (m as PrimitiveMesh).flip_faces or (m as PrimitiveMesh).add_uv2:
+		return m
+	var hit: Mesh = _prim_cache.get(key)
+	if hit != null:
+		return hit
+	if _prim_cache.size() > 6000:
+		_prim_cache.clear()
+	_prim_cache[key] = m
+	return m
 
 func _collect(node: Node, xf: Transform3D, groups: Dictionary, order: Array, to_free: Array, chunk_size: float) -> void:
 	for c in node.get_children():
@@ -935,7 +970,7 @@ func _collect(node: Node, xf: Transform3D, groups: Dictionary, order: Array, to_
 				groups[key] = {"st": st, "mat": mat, "nodes": [], "count": 0, "chunk": ck}
 				order.append(key)
 			var g: Dictionary = groups[key]
-			(g["st"] as SurfaceTool).append_from(mi.mesh, 0, cxf)
+			(g["st"] as SurfaceTool).append_from(_canonical_mesh(mi.mesh), 0, cxf)
 			g["nodes"].append(mi)
 			g["count"] += 1
 		_collect(c, cxf, groups, order, to_free, chunk_size)
@@ -1212,13 +1247,11 @@ func spawn_beam(parent: Node3D, a: Vector3, b: Vector3, thickness: float, mat: M
 	var length := diff.length()
 	if length < 0.05:
 		return
-	var bm := BoxMesh.new()
-	bm.size = Vector3(thickness, thickness, length)
-	var mi := add_mesh_node(parent, "Beam", bm, mat)
+	var mi := add_mesh_node(parent, "Beam", unit_box(), mat)
 	var dirn := diff / length
 	var up := Vector3.UP if absf(dirn.dot(Vector3.UP)) < 0.99 else Vector3.RIGHT
 	var basis := Basis.looking_at(-dirn, up)
-	mi.transform = Transform3D(basis, (a + b) * 0.5)
+	mi.transform = Transform3D(basis * Basis.from_scale(Vector3(thickness, thickness, length)), (a + b) * 0.5)
 
 func _build_skyscraper_detail(root: Node3D, w: float, d: float, h: float, fmat: Material, btype: String, lvl: int, style: int) -> void:
 	var variant: int = 0 if btype == "landmark" else (style % 4)
@@ -1503,9 +1536,9 @@ func add_mesh_node(parent: Node3D, node_name: String, mesh: Mesh, mat: Material)
 	return mi
 
 func spawn_box(parent: Node3D, pos: Vector3, sz: Vector3, yaw: float, mat: Material) -> MeshInstance3D:
-	var bm := BoxMesh.new()
-	bm.size = sz
-	var mi := add_mesh_node(parent, "Box", bm, mat)
+	# Shared unit cube scaled by the node (boxes are the most common detail; no per-box mesh upload)
+	var mi := add_mesh_node(parent, "Box", unit_box(), mat)
+	mi.scale = sz.max(Vector3.ONE * 0.001)
 	mi.position = pos
 	mi.rotation.y = yaw
 	return mi

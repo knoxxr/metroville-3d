@@ -174,6 +174,11 @@ var roads := RoadNetwork.new()
 var zones := ZoneGrid.new()
 var buildings: Array[Dictionary] = []
 var vehicles: Array[Dictionary] = []
+# Vehicle poses (lane position + heading) are exact every frame near pose_focus (the camera); farther away
+# they refresh every 4th frame and the renderer's smoothing hides it. INF radius = always exact (tests/headless).
+var pose_focus := Vector3.ZERO
+var pose_near_r2: float = INF
+var _pose_frame: int = 0
 var rng := RandomNumberGenerator.new()
 var _maps_buf: PackedFloat32Array = PackedFloat32Array()
 var maps_version: int = 0
@@ -196,6 +201,7 @@ var _next_v_id: int = 1
 var _day_acc: float = 0.0
 var _tick_acc: float = 0.0
 var _maps_dirty: bool = true
+var _maps_tick: int = -100   # tick count at the last map recompute
 var _chatter_t: float = 12.0
 var _shortage_t: float = 0.0
 var _b_index: Dictionary = {}   # id -> building dict
@@ -2429,14 +2435,22 @@ func step_frame(delta: float, speed_mult: float) -> void:
 		_on_new_day()
 	_update_vehicles(dt)
 	_tick_acc += dt
+	var ticked := false
 	while _tick_acc >= TICK:
 		_tick_acc -= TICK
 		run_tick(TICK)
+		ticked = true
+	# Spread the work: the influence maps are refreshed on a frame halfway between two ticks
+	# (at most every 3rd tick), so they never land on the same frame as the tick itself
+	if not ticked and _maps_dirty and _tick_acc >= TICK * 0.5 and _tick_count - _maps_tick >= 3:
+		_recompute_maps()
+		_maps_tick = _tick_count
 
 func run_tick(tick_dt: float = 0.0) -> void:
 	_tick_count += 1
-	if _maps_dirty and (tick_dt == 0.0 or _tick_count % 3 == 0):
+	if _maps_dirty and (tick_dt == 0.0 or _tick_count - _maps_tick >= 3):
 		_recompute_maps()
+		_maps_tick = _tick_count
 
 	var p_prod := 0.0
 	var p_use := 0.0
@@ -3037,6 +3051,7 @@ func _update_vehicles(dt: float) -> void:
 	var nids := roads.nodes.keys()
 	# Each simulated car stands for many trips; riders on transit take cars off the road
 	var trip_weight := maxf(1.0, float(state["population"]) / maxf(1.0, float(vehicles.size()) * 35.0)) * (1.0 - 0.85 * share)
+	_pose_frame += 1
 	for v in vehicles:
 		_step_vehicle(v, dt, trip_weight, nids)
 	for v in buses:
@@ -3052,7 +3067,12 @@ func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) ->
 	if v.has("bus_line"):
 		spd *= 0.7
 	v["t"] += (spd * dt) / maxf(4.0, seg["length"])
+	var exact := true
+	if pose_near_r2 < INF:
+		var vp: Vector3 = v["pos"]
+		exact = Vector2(vp.x - pose_focus.x, vp.z - pose_focus.z).length_squared() < pose_near_r2 or (_pose_frame + int(v["id"])) % 4 == 0
 	if v["t"] >= 1.0:
+		exact = true
 		v["t"] = 0.0
 		v["idx"] += 1
 		if v["idx"] >= v["segs"].size():
@@ -3086,6 +3106,8 @@ func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) ->
 				return
 			seg = roads.segments[v["seg_id"]]
 			v["forward"] = seg["start_id"] == v["nodes"][v["idx"]]
-	var pose := roads.sample_lane_pose(seg, v["t"], v["forward"], int(v.get("lane", 0)))
+	if not exact:
+		return
+	var pose := roads.lane_pose_fast(seg, v["t"], v["forward"], int(v.get("lane", 0)))
 	v["pos"] = pose["pos"]
 	v["dir"] = pose["dir"]

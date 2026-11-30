@@ -280,6 +280,7 @@ func _make_poly(seg: Dictionary) -> void:
 		minx = minf(minx, p.x); maxx = maxf(maxx, p.x)
 		minz = minf(minz, p.z); maxz = maxf(maxz, p.z)
 	seg["poly"] = poly
+	seg.erase("_lc")   # lane pose cache is rebuilt lazily
 	seg["length"] = length
 	seg["aabb"] = Rect2(minx, minz, maxx - minx, maxz - minz)
 
@@ -697,6 +698,38 @@ func _lane_point(seg: Dictionary, eval_t: float, forward: bool, off: float) -> V
 
 # Position on the lane and the real travel direction (finite difference along the lane, so the body
 # follows terrain-draped grades, viaduct ramps and tunnel dips instead of the raw curve tangent)
+# Cached version used by moving vehicles: each (direction, lane) of a segment is sampled once into a
+# ~2.5 m polyline; poses are interpolated from it (direction blends between neighbouring pieces).
+func lane_pose_fast(seg: Dictionary, t: float, forward: bool, lane: int = 0) -> Dictionary:
+	var lc: Dictionary = seg.get("_lc", {})
+	if lc.is_empty() or int(lc["type"]) != int(seg["type"]):
+		lc = {"type": seg["type"]}
+		seg["_lc"] = lc
+	var key := lane * 2 + (1 if forward else 0)
+	var pts: PackedVector3Array = lc.get(key, PackedVector3Array())
+	if pts.is_empty():
+		var n := clampi(int(ceil(float(seg["length"]) / 2.5)), 8, 400)
+		var off := lane_offset(seg["type"], lane)
+		pts.resize(n + 1)
+		for i in range(n + 1):
+			var u := float(i) / float(n)
+			pts[i] = _lane_point(seg, u if forward else 1.0 - u, forward, off)
+		lc[key] = pts
+	var m := pts.size() - 1
+	var f := clampf(t, 0.0, 1.0) * float(m)
+	var i0 := mini(int(f), m - 1)
+	var fr := f - float(i0)
+	var pos := pts[i0].lerp(pts[i0 + 1], fr)
+	var d0 := pts[i0 + 1] - pts[i0]
+	var dir := d0
+	if fr > 0.5 and i0 + 2 <= m:
+		dir = d0.lerp(pts[i0 + 2] - pts[i0 + 1], fr - 0.5)
+	elif fr < 0.5 and i0 >= 1:
+		dir = (pts[i0] - pts[i0 - 1]).lerp(d0, fr + 0.5)
+	if dir.length_squared() < 1e-6:
+		return sample_lane_pose(seg, t, forward, lane)
+	return {"pos": pos, "dir": dir.normalized()}
+
 func sample_lane_pose(seg: Dictionary, t: float, forward: bool, lane: int = 0) -> Dictionary:
 	var tc := clampf(t, 0.0, 1.0)
 	var off := lane_offset(seg["type"], lane)
