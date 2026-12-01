@@ -2246,6 +2246,13 @@ func _on_new_day() -> void:
 		state["pm_event_days"] = int(state["pm_event_days"]) - 1
 		if int(state["pm_event_days"]) == 0:
 			state["pm_event"] = 0.0
+	elif state["scenario"] == "dust":
+		# scenario: a fixed forecast (2-day episodes on days 3 and 8) so the result depends on the player, not luck
+		var sd := int(state["day"]) - int(state["sc_start"])
+		if sd == 3 or sd == 8:
+			state["pm_event"] = 58.0 if sd == 3 else 46.0
+			state["pm_event_days"] = 2
+			push_news("[%s] 초미세먼지 농도가 크게 높아졌습니다. 외출을 자제하세요." % ("황사 경보" if sd == 3 else "미세먼지 주의보"), state["event_pos"], -1, "warn")
 	elif (m <= 5 or m == 12) and rng.randf() < 0.10:
 		var yellow := m >= 3 and m <= 5 and rng.randf() < 0.5
 		state["pm_event"] = rng.randf_range(35.0, 80.0)

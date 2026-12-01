@@ -705,6 +705,7 @@ func refresh_utility(sim: CitySimulation) -> void:
 	var u_bases: Array = []
 	var u_dirs: Array = []
 	var u_tip_groups: Array = []
+	var u_risers: Array = []   # [tower index, direction toward the line end]
 	var saddle_st := SurfaceTool.new()
 	saddle_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var pipe_st := SurfaceTool.new()
@@ -741,6 +742,15 @@ func refresh_utility(sim: CitySimulation) -> void:
 					sp = _free_pylon_spot(sim, nominal, ad, 6.0, 60.0)
 				if sp != Vector2.INF and (spots.is_empty() or (spots[spots.size() - 1] as Vector2).distance_to(sp) > 25.0):
 					spots.append(sp)
+			# where a tower had to step back from the end (dense city), the line drops to an underground
+			# cable at a riser pole (지중화 케이블 접속)
+			if not spots.is_empty():
+				var s0: Vector2 = spots[0]
+				var s1: Vector2 = spots[spots.size() - 1]
+				if s0.distance_to(a2) > 12.0:
+					u_risers.append([u_bases.size(), -ad])
+				if s1.distance_to(b2) > 12.0 or spots.size() == 1:
+					u_risers.append([u_bases.size() + spots.size() - 1, ad if s1.distance_to(b2) > 12.0 else -ad])
 			for p2 in spots:
 				var base := Vector3(p2.x, TerrainField.sample_height(p2.x, p2.y), p2.y)
 				u_bases.append(base)
@@ -772,6 +782,28 @@ func refresh_utility(sim: CitySimulation) -> void:
 			for i in range(1, int(cnt)):
 				_string_wires_st(wst, tips[idx + i - 1], tips[idx + i], 4.0, 0.16)
 			idx += int(cnt)
+		for rs in u_risers:
+			var ti: int = rs[0]
+			var tow: Vector3 = u_bases[ti]
+			var to: Vector2 = rs[1]
+			var rp := Vector2(tow.x, tow.z) + to * 11.0
+			if not _pylon_spot_ok(sim, rp, 1.0):
+				rp = Vector2(tow.x, tow.z) + Vector2(-to.y, to.x) * 9.0
+			var gy := TerrainField.sample_height(rp.x, rp.y)
+			var top := Vector3(rp.x, gy + 12.0, rp.y)
+			_st_beam(saddle_st, Vector3(rp.x, gy, rp.y), top, 0.45)          # riser pole
+			_st_cuboid(saddle_st, Vector3(rp.x, gy + 0.6, rp.y) + Vector3(to.x, 0, to.y) * 1.2, Vector3(1.4, 1.2, 0.9), atan2(to.x, to.y))   # cable box
+			_st_beam(saddle_st, top + Vector3(-1.2, 0, 0), top + Vector3(1.2, 0, 0), 0.25)
+			for k in range(mini(3, (tips[ti] as Array).size())):
+				var tip: Vector3 = tips[ti][k * 2 + 1] if (tips[ti] as Array).size() > k * 2 + 1 else tips[ti][k]
+				var end := top + Vector3(float(k - 1) * 1.0, 0, 0)
+				var last := tip
+				for s in range(1, 5):
+					var u := float(s) / 4.0
+					var cur := tip.lerp(end, u)
+					cur.y -= 1.2 * u * (1.0 - u)
+					_st_beam(wst, last, cur, 0.14)
+					last = cur
 		_commit_st(_util_root, wst, B.mat_granite_dark, "Wires")
 	_commit_st(_util_root, saddle_st, B.mat_concrete, "PipeSaddles")
 	_commit_st(_util_root, pipe_st, B.mat_bridge_steel, "Pipes")
