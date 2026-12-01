@@ -48,6 +48,7 @@ const BUILDING_SPECS := {
 	"landfill":    {"name": "쓰레기 매립지", "cost": 6000, "upkeep": 90, "w": 62.0, "d": 50.0, "base_h": 6.0, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -2.0, "wat": -1.0, "gar": 150.0, "gar_store": 7000.0, "nimby": 520.0, "ms": 0},
 	"incinerator": {"name": "자원회수시설 (소각장)", "cost": 42000, "upkeep": 520, "w": 36.0, "d": 28.0, "base_h": 24.0, "step_h": 0.0, "res": 0, "jobs": 30, "pow": 60.0, "wat": -4.0, "gar": 330.0, "nimby": 420.0, "ms": 3},
 	"sewage":      {"name": "물재생센터 (하수처리장)", "cost": 12000, "upkeep": 180, "w": 50.0, "d": 40.0, "base_h": 7.0, "step_h": 0.0, "res": 0, "jobs": 20, "pow": -10.0, "wat": 0.0, "sew": 700.0, "nimby": 380.0, "ms": 3},
+	"sewage_regional": {"name": "광역 물재생센터 (하수처리장)", "cost": 60000, "upkeep": 900, "w": 96.0, "d": 72.0, "base_h": 8.0, "step_h": 0.0, "res": 0, "jobs": 60, "pow": -40.0, "wat": 0.0, "sew": 3500.0, "nimby": 520.0, "ms": 5},
 	"drain_pump":  {"name": "빗물펌프장", "cost": 6000, "upkeep": 120, "w": 18.0, "d": 14.0, "base_h": 9.0, "step_h": 0.0, "res": 0, "jobs": 6, "pow": -6.0, "wat": 0.0, "svc": "drain", "radius": 460.0, "ms": 2},
 	"welfare":     {"name": "노인복지관", "cost": 8000, "upkeep": 200, "w": 22.0, "d": 18.0, "base_h": 10.0, "step_h": 0.0, "res": 0, "jobs": 18, "pow": -3.0, "wat": -2.0, "svc": "welfare", "radius": 380.0, "ms": 2},
 	# Transit
@@ -57,6 +58,9 @@ const BUILDING_SPECS := {
 	"ktx":       {"name": "KTX 고속철도역", "cost": 120000, "upkeep": 1400, "w": 70.0, "d": 34.0, "base_h": 18.0, "step_h": 0.0, "res": 0, "jobs": 180, "pow": -20.0, "wat": -6.0, "svc": "park", "radius": 900.0, "ms": 7, "tourism": 30, "boost": {"o": 0.15, "c": 0.08}},
 	"convention": {"name": "컨벤션센터 (MICE)", "cost": 90000, "upkeep": 1100, "w": 60.0, "d": 44.0, "base_h": 22.0, "step_h": 0.0, "res": 0, "jobs": 240, "pow": -24.0, "wat": -8.0, "svc": "park", "radius": 600.0, "ms": 8, "tourism": 26, "boost": {"o": 0.12, "c": 0.12}},
 	"ballpark":  {"name": "프로야구장", "cost": 80000, "upkeep": 900, "w": 90.0, "d": 90.0, "base_h": 26.0, "step_h": 0.0, "res": 0, "jobs": 120, "pow": -16.0, "wat": -10.0, "svc": "park", "radius": 1300.0, "ms": 7, "tourism": 34, "boost": {"c": 0.10}},
+	"rail_museum": {"name": "철도박물관", "cost": 30000, "upkeep": 400, "w": 62.0, "d": 40.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 30, "pow": -6.0, "wat": -2.0, "svc": "park", "radius": 500.0, "ms": 3, "tourism": 20},
+	"substation": {"name": "변전소 (한전 계통 수전)", "cost": 30000, "upkeep": 1600, "w": 40.0, "d": 32.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 6, "pow": 1500.0, "wat": 0.0, "nimby": 150.0, "ms": 3},
+	"kwater":    {"name": "광역상수도 가압장·배수지", "cost": 25000, "upkeep": 1200, "w": 36.0, "d": 30.0, "base_h": 8.0, "step_h": 0.0, "res": 0, "jobs": 6, "pow": -10.0, "wat": 1500.0, "ms": 3},
 	"market":    {"name": "전통시장", "cost": 9000, "upkeep": 150, "w": 40.0, "d": 28.0, "base_h": 8.0, "step_h": 0.0, "res": 0, "jobs": 45, "pow": -4.0, "wat": -2.0, "svc": "park", "radius": 320.0, "ms": 1, "tourism": 6},
 	"community": {"name": "행정복지센터 (주민센터)", "cost": 6000, "upkeep": 140, "w": 22.0, "d": 18.0, "base_h": 13.0, "step_h": 0.0, "res": 0, "jobs": 16, "pow": -3.0, "wat": -2.0, "svc": "welfare", "radius": 420.0, "ms": 1},
 	"library":   {"name": "공공도서관", "cost": 7000, "upkeep": 160, "w": 24.0, "d": 20.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -3.0, "wat": -1.0, "svc": "edu", "radius": 300.0, "ms": 2},
@@ -301,6 +305,7 @@ func _reset_state() -> void:
 		"env_grace": 0,
 		"policies": {},
 		"upkeep_policy": 0,
+		"svc_scale": 1.0, "outside_jobs": 0,
 		"upkeep_lines": 0, "util_nogrid": 0, "util_lowpress": 0, "power_grids": 0, "sewage_unserved": 0.0,
 		"loans": [], "upkeep_loans": 0, "credit": 2, "missed": 0, "loans_taken": 0, "income_tourism": 0,
 		"scenario": "", "sc_start": 0, "sc_bad": 0, "sc_done": {}, "sc_result": "", "sc_flooded": 0, "sc_pm_sum": 0.0, "sc_pm_n": 0,
@@ -1524,7 +1529,7 @@ func _recompute_maps() -> void:
 		var spec: Dictionary = BUILDING_SPECS[b["type"]]
 		if spec.has("svc"):
 			var key: String = spec["svc"]
-			_splat(key, bp, spec["radius"], 1.0 if key != "park" else (0.7 if b["type"] == "park" else 1.0), key == "park")
+			_splat(key, bp, float(spec["radius"]) * float(state.get("svc_scale", 1.0)), 1.0 if key != "park" else (0.7 if b["type"] == "park" else 1.0), key == "park")
 		if b["type"] == "ind" and b["status"] == "active":
 			_splat("poll", bp, 70.0 + 10.0 * float(b["level"]), 0.32 * _poll_mult(b), true)
 		if spec.has("nimby") and b["status"] == "active":
@@ -2366,7 +2371,8 @@ func _house_price(b: Dictionary, lv: float, sq: float, is_old: bool) -> float:
 func _update_environment(tick_dt: float) -> void:
 	# PM2.5: seasonal background + local industry/traffic/population - transit, plus episodes
 	var m := month() - 1
-	var local := (float(state["goods_prod"]) * 0.025 * (0.6 if policy("dust") else 1.0)) + (1.0 - float(state["traffic_flow"])) * 14.0 + float(state["population"]) / 12000.0 * 2.5 \
+	# local sources level off for big cities (emissions spread over a larger area)
+	var local := minf(float(state["goods_prod"]) * 0.025, 18.0) * (0.6 if policy("dust") else 1.0) + (1.0 - float(state["traffic_flow"])) * 14.0 + minf(float(state["population"]) / 12000.0 * 2.5, 9.0) \
 		- float(state["transit_share"]) * 4.0
 	var target: float = float(PM_BASE[m]) + maxf(0.0, local) * (0.6 if policy("dust") else 1.0) + float(state["pm_event"]) * (0.5 if policy("dust") else 1.0) \
 		- (4.0 if policy("greenbelt") else 0.0)
@@ -2761,6 +2767,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var gar_cap := 0.0
 	var sew_cap := 0.0
 	var sew_out := 0.0     # sewage produced out of reach of any treatment plant
+	util.reach = float(state.get("svc_scale", 1.0))
 	if util.update(self):
 		utility_changed.emit()
 	var uv := util.version
@@ -2798,7 +2805,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			var wu: float = -sp["wat"] * lvm
 			w_use += wu
 			wg_use[wg] = float(wg_use.get(wg, 0.0)) + wu
-			if float(b["sd"]) > UtilityNet.SEWER_REACH:
+			if float(b["sd"]) > util.sewer_reach():
 				sew_out += wu
 	state["power_prod"] = p_prod
 	state["power_use"] = p_use
@@ -2894,7 +2901,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			b["has_water"] = true
 		else:
 			var wr: float = wg_ratio.get(int(b["wg"]), 1.0)
-			var press: bool = float(b["wd"]) <= UtilityNet.WATER_REACH
+			var press: bool = float(b["wd"]) <= util.water_reach()
 			b["has_water"] = press and fposmod(hsh * 7.31, 1.0) < wr
 			if not press and wr > 0.0:
 				uwhy = "pressure" if uwhy == "" else uwhy
@@ -2960,7 +2967,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			b["has_goods"] = state["goods_ratio"] > 0.55 or hsh < state["goods_ratio"]
 			if not b["has_goods"]: probs.append("goods")
 		if is_res and poll > 0.62: probs.append("pollution")
-		var uncollected: bool = int(state["population"]) >= 1500 and not grace and float(b.get("gd", 0.0)) > UtilityNet.GARBAGE_REACH
+		var uncollected: bool = int(state["population"]) >= 1500 and not grace and float(b.get("gd", 0.0)) > util.garbage_reach()
 		if (g_ratio < 0.999 and fposmod(hsh * 3.71, 1.0) > g_ratio) or uncollected:
 			probs.append("garbage")
 		# 학원가: neighbourhood shops in strong school districts turn into cram-school clusters
@@ -3161,7 +3168,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["house_price"] = price_sum / price_w if price_w > 0.0 else 0.0
 	state["school_avg"] = school_sum / price_w if price_w > 0.0 else 0.0
 	_update_environment(tick_dt)
-	var emp: int = mini(workforce, jobs)
+	# residents of a commuter city also work in the neighbouring cities (서울·안양 등, reached by motorway and rail)
+	var emp: int = mini(workforce, jobs + int(state.get("outside_jobs", 0)))
 	state["population"] = pop
 	state["util_nogrid"] = n_nogrid
 	state["util_lowpress"] = n_lowpress

@@ -156,19 +156,22 @@ func build_building(b: Dictionary) -> Node3D:
 				if b.get("hanok", false): _build_hanok(root, w, d, true, rng)
 				elif is_gas_station(b): _build_gas_station(root, w, d)
 				else: _build_shop(root, w, d, h, style, rng)
-			"market": _build_market(root, w, d, rng)
+			"market": _build_market(root, w, d, rng, str(b.get("name", "")))
 			"ktx": _build_ktx(root, w, d, h)
 			"convention": _build_convention(root, w, d, h)
 			"ballpark": _build_ballpark(root, w, d)
-			"community": _build_community(root, w, d, h)
-			"library": _build_library(root, w, d, h)
+			"community": _build_community(root, w, d, h, str(b.get("name", "")))
+			"library": _build_library(root, w, d, h, str(b.get("name", "")))
+			"rail_museum": _build_rail_museum(root, w, d, h, str(b.get("name", "")))
+			"substation": _build_substation_bld(root, w, d)
+			"kwater": _build_kwater(root, w, d)
 			"res_high": _build_apartment(root, w, d, h, pick_facade_mat(b), style, rng)
 			"res_mid": _build_villa(root, w, d, h, style, rng)
 			"mixed": _build_mixed(root, w, d, h, pick_facade_mat(b), style, rng)
 			"metro_station": _build_metro_entrance(root, w, d)
 			"landfill": _build_landfill(root, w, d, float(b.get("fill_amt", 0.0)) / CitySimulation.BUILDING_SPECS["landfill"]["gar_store"], rng)
 			"incinerator": _build_incinerator(root, w, d, h)
-			"sewage": _build_sewage(root, w, d)
+			"sewage", "sewage_regional": _build_sewage(root, w, d)
 			"drain_pump": _build_drain_pump(root, w, d, h)
 			"welfare": _build_welfare(root, w, d, h, rng)
 			"com_high", "office", "landmark":
@@ -442,7 +445,7 @@ func _build_gas_station(root: Node3D, w: float, d: float) -> void:
 	_sign_board(root, "휘발유·경유", Vector3(w * 0.42, 0.3 + 6.6, d * 0.42 + 0.3), 3.0, mat_blue_accent, 52)
 
 # 전통시장: long arcade roof over rows of stalls with colourful awnings and a gate sign
-func _build_market(root: Node3D, w: float, d: float, rng: RandomNumberGenerator) -> void:
+func _build_market(root: Node3D, w: float, d: float, rng: RandomNumberGenerator, mname: String = "") -> void:
 	spawn_box(root, Vector3(0, 0.34, 0), Vector3(w - 1.0, 0.08, d - 1.0), 0.0, mat_paving)
 	var aisle := 4.0
 	for side in [-1.0, 1.0]:
@@ -461,7 +464,7 @@ func _build_market(root: Node3D, w: float, d: float, rng: RandomNumberGenerator)
 	spawn_box(root, Vector3(0, 0.3 + 6.9, 0), Vector3(w - 1.0, 0.18, aisle + 8.0), 0.0, mat_greenhouse)
 	spawn_box(root, Vector3(0, 0.3 + 7.4, 0), Vector3(w - 1.0, 0.6, 0.4), 0.0, mat_aluminum)
 	# entrance gate sign at both ends
-	var name: String = ["한빛", "중앙", "새마을", "동부", "남문", "서문"][rng.randi_range(0, 5)] + "시장"
+	var name: String = mname if mname != "" else ["한빛", "중앙", "새마을", "동부", "남문", "서문"][rng.randi_range(0, 5)] + "시장"
 	for sx in [-1.0, 1.0]:
 		spawn_box(root, Vector3(sx * (w * 0.5 - 0.6), 0.3 + 4.0, 0), Vector3(0.6, 8.0, aisle + 1.2), 0.0, mat_red_accent)
 		var lb := Label3D.new()
@@ -546,8 +549,63 @@ func _build_ballpark(root: Node3D, w: float, d: float) -> void:
 		spawn_box(root, p + Vector3(0, 0.3 + 28.6, 0), Vector3(4.0, 2.2, 0.6), -a + PI * 0.5, mat_lamp_glow)
 	_sign_board(root, "한빛 야구장", Vector3(0, 0.3 + 13.4, -r * 0.95 + 0.7), 9.0, mat_red_accent, 96)
 
+# 철도박물관: brick hall with an arched roof and a clock, outdoor display of a steam and a diesel locomotive
+func _build_rail_museum(root: Node3D, w: float, d: float, h: float, mname: String) -> void:
+	var hh := clampf(h, 9.0, 13.0)
+	spawn_box(root, Vector3(-w * 0.2, 0.3 + hh * 0.5, -d * 0.18), Vector3(w * 0.5, hh, d * 0.5), 0.0, mat_brick_red)
+	var arch := add_mesh_node(root, "Arch", make_cyl(d * 0.25, d * 0.25, w * 0.5), mat_roof_dark)
+	arch.rotation.z = PI * 0.5
+	arch.position = Vector3(-w * 0.2, 0.3 + hh, -d * 0.18)
+	spawn_box(root, Vector3(-w * 0.2, 0.3 + hh + 2.0, -d * 0.18 + d * 0.25 + 0.2), Vector3(2.0, 2.0, 0.3), 0.0, mat_white_mark)
+	_sign_board(root, mname if mname != "" else "철도박물관", Vector3(-w * 0.2, 0.3 + hh - 1.6, -d * 0.18 + d * 0.25 + 0.2), 9.0, mat_timber, 88)
+	# rails and engines on display
+	for z in [d * 0.18, d * 0.36]:
+		spawn_box(root, Vector3(w * 0.05, 0.42, z), Vector3(w * 0.85, 0.14, 2.6), 0.0, mat_granite_dark)
+	# 증기기관차 (black, boiler + cab + funnel)
+	var boiler := add_mesh_node(root, "Boiler", make_cyl(1.2, 1.2, 8.0), mat_granite_dark)
+	boiler.rotation.z = PI * 0.5
+	boiler.position = Vector3(w * 0.1, 0.3 + 2.4, d * 0.18)
+	spawn_box(root, Vector3(w * 0.1 - 5.0, 0.3 + 2.8, d * 0.18), Vector3(3.0, 3.6, 2.6), 0.0, mat_granite_dark)
+	var funnel := add_mesh_node(root, "Funnel", make_cyl(0.45, 0.35, 1.6), mat_granite_dark)
+	funnel.position = Vector3(w * 0.1 + 3.0, 0.3 + 4.2, d * 0.18)
+	spawn_box(root, Vector3(w * 0.1, 0.3 + 0.9, d * 0.18), Vector3(10.0, 0.6, 2.4), 0.0, mat_red_accent)
+	# 디젤기관차 (blue-and-white body)
+	spawn_box(root, Vector3(w * 0.12, 0.3 + 2.3, d * 0.36), Vector3(14.0, 3.2, 2.8), 0.0, mat_blue_accent)
+	spawn_box(root, Vector3(w * 0.12, 0.3 + 2.0, d * 0.36 + 1.42), Vector3(14.0, 0.5, 0.05), 0.0, mat_white_mark)
+
+# 변전소 (154 kV): fenced yard with transformers, gantries and a control house
+func _build_substation_bld(root: Node3D, w: float, d: float) -> void:
+	spawn_box(root, Vector3(0, 0.36, 0), Vector3(w - 1.0, 0.1, d - 1.0), 0.0, mat_paving)
+	for k in range(3):
+		var x := (float(k) - 1.0) * w * 0.26
+		spawn_box(root, Vector3(x, 0.3 + 1.6, 0), Vector3(3.6, 3.2, 4.2), 0.0, mat_aluminum)
+		for s in [-1.0, 1.0]:
+			spawn_box(root, Vector3(x + s * 1.2, 0.3 + 3.9, 0), Vector3(0.3, 1.6, 0.3), 0.0, mat_white_mark)
+	for z in [-d * 0.32, d * 0.06]:
+		for s in [-1.0, 1.0]:
+			spawn_box(root, Vector3(s * w * 0.42, 0.3 + 6.0, z), Vector3(0.5, 12.0, 0.5), 0.0, mat_aluminum)
+		spawn_box(root, Vector3(0, 0.3 + 11.8, z), Vector3(w * 0.86, 0.5, 0.5), 0.0, mat_aluminum)
+	spawn_box(root, Vector3(0, 0.3 + 2.0, d * 0.34), Vector3(w * 0.4, 4.0, d * 0.18), 0.0, mat_stone_white)
+	_sign_board(root, "변전소", Vector3(0, 0.3 + 3.0, d * 0.43 + 0.1), 4.0, mat_blue_accent, 64)
+	for s in [-1.0, 1.0]:
+		spawn_box(root, Vector3(s * (w * 0.5 - 0.3), 0.3 + 1.1, 0), Vector3(0.1, 2.2, d - 0.6), 0.0, mat_aluminum)
+		spawn_box(root, Vector3(0, 0.3 + 1.1, s * (d * 0.5 - 0.3)), Vector3(w - 0.6, 2.2, 0.1), 0.0, mat_aluminum)
+
+# 광역상수도 가압장·배수지: two round tanks, pump house and pipes
+func _build_kwater(root: Node3D, w: float, d: float) -> void:
+	for s in [-1.0, 1.0]:
+		var tank := add_mesh_node(root, "Tank", make_cyl(d * 0.3, d * 0.3, 7.0), mat_concrete)
+		tank.position = Vector3(s * w * 0.24, 0.3 + 3.5, -d * 0.08)
+		var top := add_mesh_node(root, "TankTop", make_cyl(d * 0.3 - 0.3, d * 0.3 - 0.3, 0.3), mat_blue_accent)
+		top.position = Vector3(s * w * 0.24, 0.3 + 7.1, -d * 0.08)
+	spawn_box(root, Vector3(0, 0.3 + 2.2, d * 0.32), Vector3(w * 0.4, 4.4, d * 0.22), 0.0, mat_white_mark)
+	_sign_board(root, "K-water 가압장", Vector3(0, 0.3 + 3.4, d * 0.43 + 0.1), 6.0, mat_blue_accent, 60)
+	var pipe := add_mesh_node(root, "Pipe", make_cyl(0.6, 0.6, w * 0.6), mat_bridge_steel)
+	pipe.rotation.z = PI * 0.5
+	pipe.position = Vector3(0, 0.3 + 1.0, d * 0.16)
+
 # 행정복지센터: three-storey civic block, glass entrance, flag poles (태극기) and the centre's name
-func _build_community(root: Node3D, w: float, d: float, h: float) -> void:
+func _build_community(root: Node3D, w: float, d: float, h: float, cname: String = "") -> void:
 	var bw := w * 0.78
 	var bd := d * 0.6
 	var bz := -d * 0.1
@@ -556,20 +614,22 @@ func _build_community(root: Node3D, w: float, d: float, h: float) -> void:
 	spawn_box(root, Vector3(0, 0.3 + hh + 0.3, bz), Vector3(bw + 0.4, 0.6, bd + 0.4), 0.0, mat_roof_dark)
 	spawn_box(root, Vector3(0, 0.3 + 1.8, bz + bd * 0.5 + 0.1), Vector3(bw * 0.36, 3.6, 0.2), 0.0, mat_glass_blue)
 	spawn_box(root, Vector3(0, 0.3 + 3.9, bz + bd * 0.5 + 1.2), Vector3(bw * 0.44, 0.3, 2.6), 0.0, mat_concrete)
-	_sign_board(root, "행정복지센터", Vector3(0, 0.3 + hh - 1.3, bz + bd * 0.5 + 0.15), 7.5, mat_blue_accent, 72)
+	var sign_t := cname if cname != "" else "행정복지센터"
+	_sign_board(root, sign_t, Vector3(0, 0.3 + hh - 1.3, bz + bd * 0.5 + 0.15), minf(bw * 0.9, 1.4 + 0.95 * float(sign_t.length())), mat_blue_accent, 72)
 	for k in range(3):
 		var px := -w * 0.38 + float(k) * 1.6
 		spawn_box(root, Vector3(px, 0.3 + 4.0, d * 0.4), Vector3(0.12, 8.0, 0.12), 0.0, mat_aluminum)
 		spawn_box(root, Vector3(px + 0.6, 0.3 + 7.3, d * 0.4), Vector3(1.1, 0.75, 0.04), 0.0, mat_plaster if k == 0 else mat_blue_accent)
 
 # 공공도서관: low volume with a big glazed reading room and a book-stack tower
-func _build_library(root: Node3D, w: float, d: float, h: float) -> void:
+func _build_library(root: Node3D, w: float, d: float, h: float, lname: String = "") -> void:
 	var hh := clampf(h, 9.0, 12.0)
 	spawn_box(root, Vector3(-w * 0.08, 0.3 + hh * 0.5, -d * 0.08), Vector3(w * 0.7, hh, d * 0.6), 0.0, mat_terracotta)
 	spawn_box(root, Vector3(w * 0.2, 0.3 + hh * 0.35, d * 0.12), Vector3(w * 0.46, hh * 0.7, d * 0.5), 0.0, mat_glass_blue)
 	spawn_box(root, Vector3(w * 0.2, 0.3 + hh * 0.7 + 0.2, d * 0.12), Vector3(w * 0.5, 0.4, d * 0.54), 0.0, mat_roof_dark)
 	spawn_box(root, Vector3(0, 0.42, d * 0.42), Vector3(w * 0.8, 0.14, d * 0.12), 0.0, mat_lawn)
-	_sign_board(root, "시립도서관", Vector3(-w * 0.08, 0.3 + hh - 1.2, -d * 0.08 + d * 0.3 + 0.15), 6.0, mat_timber, 72)
+	var lt := lname if lname != "" else "시립도서관"
+	_sign_board(root, lt, Vector3(-w * 0.08, 0.3 + hh - 1.2, -d * 0.08 + d * 0.3 + 0.15), minf(w * 0.68, 1.4 + 0.95 * float(lt.length())), mat_timber, 72)
 
 # 다가구 주택: two-to-three storey flat-roofed family house with green roof paint, water tank and outside stair
 func _build_dagagu(root: Node3D, w: float, d: float, h: float, lvl: int, rng: RandomNumberGenerator) -> void:

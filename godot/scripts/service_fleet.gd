@@ -378,7 +378,7 @@ func _garbage_stop(sim: CitySimulation, st: Dictionary) -> int:
 		var b: Dictionary = sim.buildings[sim.rng.randi_range(0, sim.buildings.size() - 1)]
 		if not b["zoned"] or b["status"] != "active":
 			continue
-		if float(b.get("gd", INF)) > UtilityNet.GARBAGE_REACH:
+		if float(b.get("gd", INF)) > sim.util.garbage_reach():
 			continue
 		var n := node_of(sim, b)
 		if n >= 0:

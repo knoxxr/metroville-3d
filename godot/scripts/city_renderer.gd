@@ -314,6 +314,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 	respawn_pedestrians(sim.roads)
 	_build_valley_forest(sim)
 	_build_power_lines(sim)
+	_build_railways()
 	_road_flags_key = ""
 	var t2 := Time.get_ticks_msec()
 	for b in sim.buildings:
@@ -325,6 +326,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 	flush_shadow_proxies(true)
 	_district_ver = -1
 	refresh_districts(sim)
+	build_map_labels()
 	_util_ver = -1
 	refresh_utility(sim)
 	if OS.has_environment("MV_PROFILE"):
@@ -414,6 +416,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	respawn_pedestrians(sim.roads)
 	_build_valley_forest(sim)
 	_build_power_lines(sim)
+	_build_railways()
 	_road_flags_key = ""
 	var list: Array = sim.buildings.duplicate()
 	var n := list.size()
@@ -434,6 +437,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	flush_shadow_proxies(true)
 	_district_ver = -1
 	refresh_districts(sim)
+	build_map_labels()
 	_util_ver = -1
 	refresh_utility(sim)
 	if OS.has_environment("MV_PROFILE"):
@@ -629,6 +633,59 @@ func set_district_overlay(on: bool, sim: CitySimulation) -> void:
 	_district_overlay_on = on
 	_district_ver = -1
 	refresh_districts(sim)
+
+var _rails: RailLayer
+
+func _build_railways() -> void:
+	if _rails != null and is_instance_valid(_rails):
+		_rails.queue_free()
+	_rails = null
+	if TerrainField.map_id != "uiwang":
+		return
+	_rails = RailLayer.new()
+	_rails.name = "Railways"
+	add_child(_rails)
+	_rails.build(self, UiwangMap.RAILS, UiwangMap.RAIL_STATIONS)
+
+# Names of mountains, lakes and streams on real-city maps
+var _map_labels: Node3D
+
+func build_map_labels() -> void:
+	if _map_labels != null and is_instance_valid(_map_labels):
+		_map_labels.queue_free()
+	_map_labels = null
+	if TerrainField.map_id != "uiwang":
+		return
+	_map_labels = Node3D.new()
+	_map_labels.name = "MapLabels"
+	add_child(_map_labels)
+	var items: Array = []
+	for pk in UiwangMap.PEAKS:
+		if str(pk[4]) != "":
+			var p2 := UiwangMap.to_world(pk[0], pk[1])
+			var h := TerrainField.sample_height(p2.x, p2.y)
+			items.append([str(pk[4]) + "\n%dm" % int(UiwangMap.real_height(h)), Vector3(p2.x, h + 60.0, p2.y), Color(0.85, 1.0, 0.8)])
+	for lk in UiwangMap.LAKES:
+		var p3 := UiwangMap.to_world(lk[0], lk[1])
+		items.append([str(lk[5]), Vector3(p3.x, TerrainField.WATER_LEVEL + 25.0, p3.y), Color(0.75, 0.9, 1.0)])
+	for s in UiwangMap.STREAMS:
+		var pts: Array = s[1]
+		var m: Array = pts[pts.size() / 2]
+		var p4 := UiwangMap.to_world(m[0], m[1])
+		items.append([str(s[0]), Vector3(p4.x, TerrainField.sample_height(p4.x, p4.y) + 20.0, p4.y), Color(0.7, 0.85, 1.0)])
+	for it in items:
+		var lb := Label3D.new()
+		lb.text = it[0]
+		lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lb.fixed_size = true
+		lb.pixel_size = 0.0009
+		lb.font_size = 28
+		lb.outline_size = 8
+		lb.modulate = it[2]
+		lb.outline_modulate = Color(0, 0, 0, 0.7)
+		lb.no_depth_test = true
+		lb.position = it[1]
+		_map_labels.add_child(lb)
 
 func refresh_districts(sim: CitySimulation) -> void:
 	if _district_root == null:
@@ -1159,7 +1216,7 @@ func _building_overlay_color(b: Dictionary, mode: String) -> Color:
 			var why := str(b.get("util_why", ""))
 			if why == "nogrid": return Color(0.95, 0.20, 0.18)
 			if why != "": return Color(1.0, 0.58, 0.12)
-			if float(b.get("sd", 0.0)) > UtilityNet.SEWER_REACH and float(spec["wat"]) < 0.0: return Color(0.45, 0.45, 0.47)
+			if float(b.get("sd", 0.0)) > UtilityNet.SEWER_REACH * (_sim_ref.util.reach if _sim_ref != null else 1.0) and float(spec["wat"]) < 0.0: return Color(0.45, 0.45, 0.47)
 			var pg: int = int(b.get("pg", 0))
 			if pg == 0: return neutral
 			return NET_COLORS[absi(pg * 2654435761) % NET_COLORS.size()]
@@ -1453,7 +1510,7 @@ func _init_vehicle_multimeshes() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 77
 	var boat_cols := [Color(0.95, 0.96, 0.97), Color(0.78, 0.16, 0.14), Color(0.12, 0.30, 0.58), Color(0.95, 0.80, 0.20)]
-	for i in range(BOAT_COUNT):
+	for i in range(BOAT_COUNT if TerrainField.has_river() else 0):
 		_boats.append({"z": TerrainField.WORLD_CENTER + rng.randf_range(-700.0, 4800.0), "dir": 1.0 if i % 2 == 0 else -1.0, "speed": rng.randf_range(5.0, 9.0), "col": boat_cols[i % boat_cols.size()]})
 
 # ---------------------------------------------------------------------------
@@ -1500,6 +1557,8 @@ func respawn_pedestrians(net: RoadNetwork) -> void:
 
 func update_ambient(dt: float, net: RoadNetwork) -> void:
 	_anim_t += dt
+	if _rails != null:
+		_rails.update(dt)
 	var cam := get_viewport().get_camera_3d()
 	var cam_h := 9999.0
 	if cam != null:
@@ -1612,6 +1671,28 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 
 	# Korean countryside: rice paddies, greenhouse rows, riverside bike paths, hilltop pavilions
 	var farm := _place_korean_landscape(sim, bbk, rng, add)
+
+	# Real-city maps: the mountains are densely wooded (pine and oak), like Korea's forested hills
+	if TerrainField.map_id != "default":
+		var mp := 0
+		var ma := 0
+		while mp < 26000 and ma < 120000:
+			ma += 1
+			var x := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
+			var z := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
+			var y := TerrainField.sample_height(x, z)
+			if y < 56.0 + rng.randf() * 18.0 or y > 620.0:
+				continue
+			var p := Vector3(x, y, z)
+			if not _forest_spot_ok(sim, bbk, p, 2.0):
+				continue
+			var sc := rng.randf_range(0.9, 1.7)
+			var xf := Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3(sc, sc * rng.randf_range(0.9, 1.2), sc)), Vector3(x, y - 0.35, z))
+			if rng.randf() < (0.7 if y > 140.0 else 0.45):
+				add.call("pine", xf, PINE_PALETTE[rng.randi() % PINE_PALETTE.size()])
+			else:
+				add.call("oak", xf, OAK_PALETTE[rng.randi() % OAK_PALETTE.size()])
+			mp += 1
 
 	# Trees: groves of conifers, broadleaf oaks and columnar poplars
 	var placed := 0
@@ -1750,6 +1831,35 @@ const PADDY_COLS := [Color(0.24, 0.42, 0.10), Color(0.30, 0.47, 0.12), Color(0.2
 
 # Places the countryside decoration through the same instancing as trees, so roads and buildings clear it.
 # Returns the 32 m cells taken by fields (trees skip them).
+# Bike / walking paths along polylines given in map-local coordinates (x east, y north), set a little off the water
+func _paths_along(sim: CitySimulation, bbk: Dictionary, add: Callable, polys: Array) -> void:
+	for poly in polys:
+		var pts: Array = []
+		for i in range(poly.size() - 1):
+			var a := Vector2(TerrainField.WORLD_CENTER + float(poly[i][0]), TerrainField.WORLD_CENTER - float(poly[i][1]))
+			var b := Vector2(TerrainField.WORLD_CENTER + float(poly[i + 1][0]), TerrainField.WORLD_CENTER - float(poly[i + 1][1]))
+			var n := maxi(1, int(a.distance_to(b) / 10.0))
+			var side := Vector2(-(b - a).y, (b - a).x).normalized()
+			for k in range(n):
+				var q := a.lerp(b, float(k) / float(n)) + side * 24.0
+				pts.append(q)
+		var prev := Vector3.INF
+		for q2 in pts:
+			var q: Vector2 = q2
+			var hy := TerrainField.sample_height(q.x, q.y)
+			var p := Vector3(q.x, hy + 0.08, q.y)
+			if hy < TerrainField.WATER_LEVEL + 0.3 or sim.roads.distance_to_roads(p, 10.0) < 10.0 or not _forest_spot_ok(sim, bbk, p, 2.0):
+				prev = Vector3.INF
+				continue
+			if prev != Vector3.INF:
+				var fwd := p - prev
+				var ln := fwd.length()
+				if ln > 0.5 and ln < 30.0:
+					fwd = fwd / ln
+					var rgt := Vector3.UP.cross(fwd).normalized()
+					add.call("bikepath", Transform3D(Basis(rgt * 3.0, fwd.cross(rgt) * 0.3, fwd * (ln + 0.6)), (p + prev) * 0.5), Color(0.50, 0.20, 0.16))
+			prev = p
+
 var landscape_spots: Dictionary = {}   # first farm / pavilion / bike path position (screenshots, camera jumps)
 
 func _place_korean_landscape(sim: CitySimulation, bbk: Dictionary, rng: RandomNumberGenerator, add: Callable) -> Dictionary:
@@ -1816,8 +1926,11 @@ func _place_korean_landscape(sim: CitySimulation, bbk: Dictionary, rng: RandomNu
 					continue
 				add.call("vinyl", Transform3D(Basis(fx * 3.2, Vector3.UP * 3.0, fz * 34.0), q), Color(1, 1, 1))
 				farm[Vector2i(int(q.x / 32.0), int(q.z / 32.0))] = true
-	# 둔치 자전거길: red-surfaced bike path along both river banks through and beyond the city
-	for side in [-1.0, 1.0]:
+	# 둔치 자전거길: red-surfaced bike path along both river banks through and beyond the city.
+	# Real-city maps have paths along their streams and around their lakes instead.
+	if TerrainField.map_id == "uiwang":
+		_paths_along(sim, bbk, add, UiwangMap.paths())
+	for side in ([-1.0, 1.0] if TerrainField.has_river() else []):
 		# bank offsets from the river centre, smoothed so the path runs in long gentle curves
 		var zs: Array = []
 		var offs: Array = []

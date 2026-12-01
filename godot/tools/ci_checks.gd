@@ -7,7 +7,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 30
+const EXPECTED_CHECKS := 36
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -33,6 +33,7 @@ func _init() -> void:
 	dust_scenario()
 	save_roundtrip()
 	ai_tools()
+	uiwang_map()
 	if passes + failures.size() < EXPECTED_CHECKS:
 		failures.append("missing %d checks (script error?)" % (EXPECTED_CHECKS - passes - failures.size()))
 	print("CI %d passed, %d failed (%d s)" % [passes, failures.size(), (Time.get_ticks_msec() - t0) / 1000])
@@ -225,6 +226,28 @@ func save_roundtrip() -> void:
 	check("save.buildings", s2.buildings.size() == sim.buildings.size(), "%d/%d" % [s2.buildings.size(), sim.buildings.size()])
 	check("save.loans_districts", (s2.state["loans"] as Array).size() == 1 and not s2.districts.find_by_name("저장동").is_empty())
 	check("save.utility", s2.util.lines.size() == sim.util.lines.size())
+
+# Real-city example map: terrain landmarks, city build, a day of simulation, save/load across maps
+func uiwang_map() -> void:
+	var sim := CitySimulation.new()
+	SaveSystem.save(sim, "ci_default", {})
+	TerrainField.set_map("uiwang")
+	var lake := UiwangMap.to_world(2750, 3550)
+	var peak := UiwangMap.to_world(-1900, 2300)
+	check("uiwang.terrain", TerrainField.is_water(lake.x, lake.y) and TerrainField.sample_height(peak.x, peak.y) > 200.0)
+	UiwangMap.build(sim)
+	var pop := int(sim.state["population"])
+	check("uiwang.build", pop > 120000 and pop < 220000 and UiwangMap._log.size() <= 3, "pop=%d skipped=%d" % [pop, UiwangMap._log.size()])
+	run_days(sim, 1)
+	check("uiwang.stable", int(sim.state["population"]) > int(pop * 0.85) and int(sim.state["util_nogrid"]) == 0, "pop=%d" % int(sim.state["population"]))
+	check("uiwang.districts", sim.districts.list.size() == 6 and not sim.districts.find_by_name("부곡동").is_empty())
+	var err := SaveSystem.save(sim, "ci_uiwang", {})
+	TerrainField.set_map("default")
+	var s2 := CitySimulation.new()
+	check("uiwang.save_needs_map", SaveSystem.load_into(s2, "ci_uiwang", {}) == "MAP:uiwang" and err == "")
+	check("uiwang.default_save_loads", SaveSystem.load_into(s2, "ci_default", {}) in ["", "OK_TERRAIN"])
+	SaveSystem.delete("ci_uiwang")
+	SaveSystem.delete("ci_default")
 
 func ai_tools() -> void:
 	var sim := demo()

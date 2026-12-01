@@ -17,6 +17,13 @@ const TERRAIN_VERSION: int = 3             # bump when the analytic shape change
 const CACHE_PATH := "user://terrain_cache_v%d.bin"
 const BAKED_PATH := "res://data/terrain_v%d.bin"     # regenerate: delete it, run once, copy the user:// cache here
 
+# Map variants: "default" (fictional river basin) or a real-city example map such as "uiwang"
+static var map_id: String = "default"
+# What the next scene load should start with (map switches reload the scene): "", "uiwang", "new", "demo",
+# "tutorial", "scenario:<id>", "load:<slot>"
+static var boot_action: String = ""
+const MAP_NAMES := {"default": "가상 하천 유역", "uiwang": "의왕시 (실제 지형)"}
+
 static var _grid: PackedFloat32Array = PackedFloat32Array()
 static var _rows: Array = []
 static var _mutex: Mutex = Mutex.new()
@@ -28,6 +35,23 @@ static var _height_tex: ImageTexture
 static func _sstep(t: float) -> float:
 	t = clampf(t, 0.0, 1.0)
 	return t * t * (3.0 - 2.0 * t)
+
+# Switches the terrain; the caller reloads the scene so meshes are rebuilt from the new grid
+static func set_map(id: String) -> void:
+	if not MAP_NAMES.has(id):
+		id = "default"
+	if id == map_id:
+		return
+	map_id = id
+	_grid = PackedFloat32Array()
+	_height_tex = null
+
+# The fictional map has a big north-south river; real-city maps have lakes and small streams instead
+static func has_river() -> bool:
+	return map_id == "default"
+
+static func _map_suffix() -> String:
+	return "" if map_id == "default" else "_" + map_id
 
 static func river_center_x(world_z: float) -> float:
 	var dz: float = world_z - WORLD_CENTER
@@ -55,6 +79,9 @@ static func _ridged(x0: float, z0: float) -> float:
 	return r / 1.95
 
 static func analytic_height(world_x: float, world_z: float) -> float:
+	if map_id == "uiwang":
+		UiwangMap.prepare()
+		return UiwangMap.height(world_x, world_z)
 	var dx: float = world_x - WORLD_CENTER
 	var dz: float = world_z - WORLD_CENTER
 	# Core undulation evaluated in the original 4 km map coordinates so the downtown sits as before
@@ -153,7 +180,7 @@ static func ensure_grid() -> void:
 	if is_ready():
 		return
 	# 1) pre-baked grid shipped with the game, 2) local cache, 3) build on worker threads
-	var baked := BAKED_PATH % TERRAIN_VERSION
+	var baked := (BAKED_PATH % TERRAIN_VERSION).replace(".bin", _map_suffix() + ".bin")
 	if FileAccess.file_exists(baked):
 		var bf := FileAccess.open(baked, FileAccess.READ)
 		if bf != null:
@@ -162,7 +189,7 @@ static func ensure_grid() -> void:
 			if bb.size() == GRID_N * GRID_N * 4:
 				_grid = bb.to_float32_array()
 				return
-	var path := CACHE_PATH % TERRAIN_VERSION
+	var path := (CACHE_PATH % TERRAIN_VERSION).replace(".bin", _map_suffix() + ".bin")
 	if FileAccess.file_exists(path):
 		var f := FileAccess.open(path, FileAccess.READ)
 		if f != null:
@@ -173,6 +200,9 @@ static func ensure_grid() -> void:
 				return
 	_rows.clear()
 	_rows.resize(GRID_N)
+	if map_id == "uiwang":
+		UiwangMap.prepare()                        # shape tables are built here; the workers only read them
+	analytic_height(WORLD_CENTER, WORLD_CENTER)
 	var tid := WorkerThreadPool.add_group_task(_build_row, GRID_N, -1, true, "terrain grid")
 	WorkerThreadPool.wait_for_group_task_completion(tid)
 	var g := PackedFloat32Array()

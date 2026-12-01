@@ -21,6 +21,7 @@ static func save(sim: CitySimulation, slot: String, extra: Dictionary = {}) -> S
 		"version": GameVersion.string(),
 		"save_format": GameVersion.SAVE_FORMAT,
 		"terrain_version": TerrainField.TERRAIN_VERSION,
+		"map": TerrainField.map_id,
 		"saved_at": int(Time.get_unix_time_from_system()),
 		"meta": {
 			"city": sim.state["city_name"], "population": sim.state["population"], "day": sim.state["day"],
@@ -55,6 +56,7 @@ static func info(slot: String) -> Dictionary:
 	m["version"] = d.get("version", "?")
 	m["save_format"] = int(d.get("save_format", 0))
 	m["saved_at"] = int(d.get("saved_at", 0))
+	m["map"] = str(d.get("map", "default"))
 	return m
 
 # Returns "" on success or an error message. `extra` (camera etc.) is returned via out_extra.
@@ -67,6 +69,9 @@ static func load_into(sim: CitySimulation, slot: String, out_extra: Dictionary) 
 	var fmt := int(d.get("save_format", 0))
 	if fmt > GameVersion.SAVE_FORMAT:
 		return "더 새로운 버전(v%s)에서 저장된 파일입니다. 게임을 업데이트하세요" % d.get("version", "?")
+	var smap := str(d.get("map", "default"))
+	if smap != TerrainField.map_id:
+		return "MAP:" + smap   # the caller switches terrain (scene reload) and loads again
 	d = migrate(d)
 	sim.load_dict(d.get("sim", {}))
 	out_extra.merge(d.get("extra", {}), true)

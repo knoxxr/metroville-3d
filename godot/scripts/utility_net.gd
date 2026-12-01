@@ -23,6 +23,16 @@ const KINDS := {
 }
 
 var lines: Array = []        # [{id, kind, a: Vector3, b: Vector3}]
+var reach: float = 1.0       # service reach multiplier (real-scale maps spread a city over a larger area)
+
+func water_reach() -> float:
+	return WATER_REACH * reach
+
+func sewer_reach() -> float:
+	return SEWER_REACH * reach
+
+func garbage_reach() -> float:
+	return GARBAGE_REACH * reach
 var next_id: int = 1
 var version: int = 0         # bumps whenever results change (buildings re-read their network data)
 var lines_version: int = 0   # bumps when lines change (renderer)
@@ -197,7 +207,7 @@ func _sig_of(sim: CitySimulation) -> String:
 		if not b["zoned"]:
 			n += 1
 			s += int(b["id"]) * (2 if b["status"] == "active" else 1)
-	return "%d|%d|%d|%d|%d" % [sim.roads._next_seg_id, sim.roads.segments.size(), lines_version, n, s]
+	return "%d|%d|%d|%d|%d|%.2f" % [sim.roads._next_seg_id, sim.roads.segments.size(), lines_version, n, s, reach]
 
 # Rebuilds the networks if anything they depend on changed. Returns true when results changed.
 func update(sim: CitySimulation) -> bool:
@@ -284,7 +294,7 @@ func _solve(sim: CitySimulation) -> void:
 	var gsrc: Dictionary = {}
 	for k in dumps:
 		gsrc[k] = 0.0
-	_gdist = _dijkstra(sadj, gsrc, GARBAGE_REACH * 1.5)
+	_gdist = _dijkstra(sadj, gsrc, garbage_reach() * 1.5)
 	var pw := base.duplicate()
 	var wt := base.duplicate()
 	for li in range(lines.size()):
@@ -319,11 +329,11 @@ func _solve(sim: CitySimulation) -> void:
 	for k in reservoirs:
 		if fed.has(_wroot.get(k, k)):
 			srcs[k] = 0.0
-	_wdist = _dijkstra(adj, srcs, WATER_REACH * 4.0)
+	_wdist = _dijkstra(adj, srcs, water_reach() * 4.0)
 	var ssrc: Dictionary = {}
 	for k in plants:
 		ssrc[k] = 0.0
-	_sdist = _dijkstra(sadj, ssrc, SEWER_REACH * 2.0)
+	_sdist = _dijkstra(sadj, ssrc, sewer_reach() * 2.0)
 
 static func _edge(adj: Dictionary, a: int, b: int, w: float) -> void:
 	if not adj.has(a): adj[a] = []
