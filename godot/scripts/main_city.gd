@@ -1571,6 +1571,8 @@ func _parse_cli_screenshot_args() -> void:
 						(l as Node3D).visible = false
 				elif renderer.has_node(nm):
 					(renderer.get_node(nm) as Node3D).visible = false
+		if arg.begins_with("--info="):
+			call_deferred("_set_infoview", arg.substr(7))
 		if arg.begins_with("--speed="):
 			_set_speed(float(arg.substr(8)))
 		if arg.begins_with("--month="):
@@ -1658,6 +1660,8 @@ func _parse_cli_screenshot_args() -> void:
 				sim.set_district_policy(did2, "walk", true)
 				renderer.flush_build_queue(true)
 				_on_tool_selected("district", "paint")
+				if not sim.districts.list.is_empty():
+					hud.show_district(int(sim.districts.list[1]["id"]) if sim.districts.list.size() > 1 else int(sim.districts.list[0]["id"]))
 				cam.target = centre + Vector3(0, 20, 0)
 				cam.yaw_deg = 200.0; cam.pitch_deg = 34.0; cam.distance = 330.0
 			"--preset=utility":

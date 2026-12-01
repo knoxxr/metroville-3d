@@ -38,7 +38,7 @@ const INFOVIEWS := [
 	["landvalue", "지가", "landvalue"], ["happiness", "행복도", "happy"], ["pollution", "오염", "pollution"], ["level", "건물 등급", "level"],
 	["fire", "소방", "fire"], ["police", "치안", "police"], ["health", "의료", "health"], ["edu", "교육", "edu"],
 	["park", "여가", "park"], ["zoning", "용도지역", "zone"], ["transit", "대중교통", "bus"], ["price", "집값", "price"],
-	["school", "학군", "edu"], ["age", "건물 연령", "age"], ["flood", "침수 위험", "water"]
+	["school", "학군", "edu"], ["age", "건물 연령", "age"], ["flood", "침수 위험", "water"], ["network", "기반시설망", "power"]
 ]
 const INFO_LEGEND := {
 	"none": "", "power": "초록: 전력 공급 · 빨강: 정전 · 보라: 전력망 미연결 · 노랑: 발전소", "water": "파랑: 급수 · 빨강: 단수 · 주황: 수압 부족 · 하늘색: 취수장·배수지",
@@ -51,7 +51,8 @@ const INFO_LEGEND := {
 	"price": "주거 건물 평당 가격: 빨강 저렴 → 초록 고가 (지가·학군·역세권·신축)",
 	"school": "학군 점수: 학교·대학 통학권 + 학원가(분홍 상가). 보라: 학교",
 	"age": "초록 신축 → 노랑 → 갈색 노후 (재건축 대상)",
-	"flood": "파랑: 하천 범람 시 침수 위험 지역 · 초록: 빗물펌프장 보호 범위"
+	"flood": "파랑: 하천 범람 시 침수 위험 지역 · 초록: 빗물펌프장 보호 범위",
+	"network": "같은 색 = 같은 전력망(도로·송전선으로 이어진 구역) · 빨강: 전력망 미연결 · 주황: 수압 부족 · 회색: 하수 처리 구역 밖"
 }
 const ZONE_ICONS := {1: "res", 7: "villa", 2: "res_high", 8: "mixed", 3: "com", 4: "com_high", 5: "office", 6: "ind"}
 
@@ -1385,12 +1386,13 @@ var _dist_name: LineEdit
 var _dist_stats: Label
 var _dist_checks: Dictionary = {}
 var _dist_spec: OptionButton
+var _dist_preview: Label
 var _dist_syncing: bool = false
 
 func _build_district_panel() -> void:
 	_dist_panel = _panel()
 	_dist_panel.anchor_left = 0.0; _dist_panel.anchor_top = 0.0
-	_dist_panel.offset_left = 14; _dist_panel.offset_top = 70; _dist_panel.offset_right = 404; _dist_panel.offset_bottom = 560
+	_dist_panel.offset_left = 14; _dist_panel.offset_top = 70; _dist_panel.offset_right = 404; _dist_panel.offset_bottom = 640
 	_dist_panel.visible = false
 	_root.add_child(_reg(_dist_panel))
 	var vb := VBoxContainer.new()
@@ -1441,6 +1443,13 @@ func _build_district_panel() -> void:
 			if not _sim.set_district_spec(_dist_id, str(_dist_spec.get_item_metadata(i))):
 				_sync_district())
 	vb.add_child(_dist_spec)
+	_dist_preview = _label("", 12, TEXT_DIM)
+	_dist_preview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_dist_preview.custom_minimum_size = Vector2(360, 0)
+	vb.add_child(_dist_preview)
+
+static func _signed(v: int) -> String:
+	return ("+" if v > 0 else "") + _fmt_num(v)
 
 func show_district(id: int) -> void:
 	_dist_id = id
@@ -1463,6 +1472,25 @@ func _sync_district() -> void:
 		if str(_dist_spec.get_item_metadata(i)) == str(d["spec"]):
 			_dist_spec.select(i)
 	_dist_syncing = false
+	# expected effects: policy cost for this district, and what each industry specialisation would change
+	var pv := _sim.district_preview(_dist_id)
+	if not pv.is_empty():
+		for k in _dist_checks.keys():
+			var p: Dictionary = Districts.POLICIES[k]
+			var c: int = int(pv["policy_cost"][k])
+			(_dist_checks[k] as CheckBox).text = "%s — %s%s" % [p["name"], p["desc"], (" · ₩%s/일" % _fmt_num(c)) if c > 0 else " · 무료"]
+		var lines: Array = []
+		if int(pv["factories"]) == 0:
+			lines.append("이 지구에는 아직 공장이 없습니다 (준공업 지역을 지정하면 특화 효과가 생깁니다)")
+		else:
+			lines.append("특화를 바꾸면 (공장 %d동 기준 · 하루 예상)" % int(pv["factories"]))
+			for sk in Districts.SPECS.keys():
+				if sk == str(pv["current_spec"]):
+					continue
+				var e: Dictionary = pv["specs"][sk]
+				lines.append("· %s: 일자리 %s · 상품 %s · 산업 세수 %s₩%s · 공장 오염 %s%%" % [Districts.SPECS[sk]["name"], _signed(int(e["jobs"])),
+					("%+.1f" % float(e["goods"])), "+" if int(e["tax"]) >= 0 else "-", _fmt_num(absi(int(e["tax"]))), _signed(int(e["poll_pct"]))])
+		_dist_preview.text = "\n".join(lines)
 	var st: Dictionary = _sim.district_stats.get(_dist_id, {})
 	var nb: int = int(st.get("buildings", 0))
 	_dist_stats.text = "면적 %.2f㎢ · 건물 %d동 · 인구 %s명 · 일자리 %s개\n평균 행복도 %d%% · 평균 지가 %d" % [

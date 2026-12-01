@@ -1088,6 +1088,8 @@ const SVC_COLORS := {
 	"fire": Color(0.98, 0.42, 0.18), "police": Color(0.25, 0.48, 1.0), "health": Color(0.95, 0.28, 0.42),
 	"edu": Color(0.62, 0.42, 0.98), "park": Color(0.25, 0.85, 0.35)
 }
+const NET_COLORS := [Color(0.30, 0.75, 0.95), Color(0.45, 0.85, 0.40), Color(0.80, 0.55, 0.95), Color(0.95, 0.85, 0.30),
+	Color(0.35, 0.90, 0.80), Color(0.95, 0.55, 0.75), Color(0.60, 0.70, 1.0)]
 const SVC_TYPES := {
 	"fire": ["fire"], "police": ["police"], "health": ["hospital"], "edu": ["school", "university", "library"], "park": ["park", "landmark", "market"]
 }
@@ -1153,6 +1155,14 @@ func _building_overlay_color(b: Dictionary, mode: String) -> Color:
 			if not b["zoned"] or _sim_ref == null: return neutral
 			var a := float(_sim_ref.building_age(b)) / float(_sim_ref.old_days())
 			return Color(0.35, 0.85, 0.45).lerp(Color(0.95, 0.80, 0.30), clampf(a, 0.0, 1.0)).lerp(Color(0.55, 0.30, 0.15), clampf(a - 1.0, 0.0, 1.0))
+		"network":
+			var why := str(b.get("util_why", ""))
+			if why == "nogrid": return Color(0.95, 0.20, 0.18)
+			if why != "": return Color(1.0, 0.58, 0.12)
+			if float(b.get("sd", 0.0)) > UtilityNet.SEWER_REACH and float(spec["wat"]) < 0.0: return Color(0.45, 0.45, 0.47)
+			var pg: int = int(b.get("pg", 0))
+			if pg == 0: return neutral
+			return NET_COLORS[absi(pg * 2654435761) % NET_COLORS.size()]
 		"flood":
 			if b["status"] == "flooded": return Color(0.15, 0.40, 0.95)
 			if b["type"] == "drain_pump": return Color(0.25, 0.85, 0.55)

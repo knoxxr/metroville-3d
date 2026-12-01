@@ -3313,6 +3313,41 @@ func _poll_mult(b: Dictionary) -> float:
 		m *= 0.8
 	return m
 
+# What a district's choices would do, for the district panel: policy cost per day and, for each industry
+# specialisation, the expected change in jobs, goods, industrial tax and factory pollution
+func district_preview(id: int) -> Dictionary:
+	var d := districts.get_d(id)
+	if d.is_empty():
+		return {}
+	var st: Dictionary = district_stats.get(id, {})
+	var people: float = float(st.get("pop", 0)) + float(st.get("jobs", 0))
+	var pol: Dictionary = {}
+	for k in Districts.POLICIES.keys():
+		var c: int = int(Districts.POLICIES[k]["cost"])
+		pol[k] = 0 if c <= 0 else maxi(20, int(float(c) * people / 1000.0))
+	var now: Dictionary = Districts.SPECS.get(str(d["spec"]), Districts.SPECS[""])
+	var jobs_here := 0.0
+	var jobs_all := 0.0
+	var n_ind := 0
+	for b in buildings:
+		if b["type"] != "ind" or b["status"] != "active":
+			continue
+		jobs_all += float(b["jobs"])
+		if int(b.get("did", 0)) == id:
+			jobs_here += float(b["jobs"])
+			n_ind += 1
+	var share := jobs_here / maxf(1.0, jobs_all)
+	var specs: Dictionary = {}
+	for sk in Districts.SPECS.keys():
+		var s: Dictionary = Districts.SPECS[sk]
+		var jm := float(s.get("jobs", 1.0)) / float(now.get("jobs", 1.0))
+		var gm := float(s.get("goods", 1.0)) / float(now.get("goods", 1.0))
+		var tm := float(s.get("tax", 1.0)) / float(now.get("tax", 1.0))
+		var pm := float(s.get("poll", 1.0)) / float(now.get("poll", 1.0))
+		specs[sk] = {"jobs": int(round(jobs_here * (jm - 1.0))), "goods": snappedf(float(state["goods_prod"]) * share * (gm - 1.0), 0.1),
+			"tax": int(round(float(state["income_ind"]) * share * (tm - 1.0))), "poll_pct": int(round((pm - 1.0) * 100.0))}
+	return {"policy_cost": pol, "factories": n_ind, "specs": specs, "current_spec": str(d["spec"])}
+
 func _district_policy_upkeep() -> int:
 	var total := 0
 	for d in districts.list:
