@@ -1716,6 +1716,17 @@ func _parse_cli_screenshot_args() -> void:
 					renderer.flush_build_queue(true)
 					cam.target = hc + Vector3(0, 10, 0)
 				cam.yaw_deg = float(OS.get_environment("MV_YAW")) if OS.has_environment("MV_YAW") else 210.0; cam.pitch_deg = 50.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 150.0
+			"--preset=late":
+				# late-game landmarks on open land east of the river
+				sim.state["unlock_all"] = true
+				sim.state["treasury"] = 5000000
+				var lt := CityAITools.new(sim, null)
+				for spec in [["ktx", 520, 200], ["ballpark", 560, -120], ["convention", 380, 320]]:
+					print("LATE ", spec[0], " ", CityAITools.summarize(lt.execute("place_building", {"type": spec[0], "x": spec[1], "y": spec[2]})))
+				sim.run_tick(0.0)
+				renderer.flush_build_queue(true)
+				cam.target = CityAITools.to_world(500, 100) + Vector3(0, 20, 0)
+				cam.yaw_deg = 200.0; cam.pitch_deg = 38.0; cam.distance = 480.0
 			"--preset=factory":
 				var west: Dictionary = {}
 				for b in sim.buildings:

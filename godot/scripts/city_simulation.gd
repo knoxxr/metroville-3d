@@ -54,6 +54,9 @@ const BUILDING_SPECS := {
 	"metro_station": {"name": "지하철역", "cost": 14000, "upkeep": 420, "w": 16.0, "d": 11.0, "base_h": 5.5, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -6.0, "wat": -1.0, "ms": 4, "transit": "metro"},
 	"wind":      {"name": "풍력 발전기", "cost": 3200, "upkeep": 80, "w": 9.0, "d": 9.0, "base_h": 40.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": 90.0, "wat": 0.0, "ms": 0},
 	"solar":     {"name": "태양광 발전소", "cost": 16000, "upkeep": 360, "w": 26.0, "d": 22.0, "base_h": 7.0, "step_h": 0.0, "res": 0, "jobs": 14, "pow": 420.0, "wat": 0.0, "ms": 2},
+	"ktx":       {"name": "KTX 고속철도역", "cost": 120000, "upkeep": 1400, "w": 70.0, "d": 34.0, "base_h": 18.0, "step_h": 0.0, "res": 0, "jobs": 180, "pow": -20.0, "wat": -6.0, "svc": "park", "radius": 900.0, "ms": 7, "tourism": 30, "boost": {"o": 0.15, "c": 0.08}},
+	"convention": {"name": "컨벤션센터 (MICE)", "cost": 90000, "upkeep": 1100, "w": 60.0, "d": 44.0, "base_h": 22.0, "step_h": 0.0, "res": 0, "jobs": 240, "pow": -24.0, "wat": -8.0, "svc": "park", "radius": 600.0, "ms": 8, "tourism": 26, "boost": {"o": 0.12, "c": 0.12}},
+	"ballpark":  {"name": "프로야구장", "cost": 80000, "upkeep": 900, "w": 90.0, "d": 90.0, "base_h": 26.0, "step_h": 0.0, "res": 0, "jobs": 120, "pow": -16.0, "wat": -10.0, "svc": "park", "radius": 1300.0, "ms": 7, "tourism": 34, "boost": {"c": 0.10}},
 	"market":    {"name": "전통시장", "cost": 9000, "upkeep": 150, "w": 40.0, "d": 28.0, "base_h": 8.0, "step_h": 0.0, "res": 0, "jobs": 45, "pow": -4.0, "wat": -2.0, "svc": "park", "radius": 320.0, "ms": 1, "tourism": 6},
 	"community": {"name": "행정복지센터 (주민센터)", "cost": 6000, "upkeep": 140, "w": 22.0, "d": 18.0, "base_h": 13.0, "step_h": 0.0, "res": 0, "jobs": 16, "pow": -3.0, "wat": -2.0, "svc": "welfare", "radius": 420.0, "ms": 1},
 	"library":   {"name": "공공도서관", "cost": 7000, "upkeep": 160, "w": 24.0, "d": 20.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -3.0, "wat": -1.0, "svc": "edu", "radius": 300.0, "ms": 2},
@@ -101,7 +104,9 @@ const MILESTONES := [
 	{"pop": 6000,  "name": "시 승격",       "reward": 45000},
 	{"pop": 12000, "name": "중견 도시",     "reward": 70000},
 	{"pop": 24000, "name": "대도시(50만)", "reward": 110000},
-	{"pop": 48000, "name": "광역시",       "reward": 200000}
+	{"pop": 48000, "name": "광역시",       "reward": 200000},
+	{"pop": 100000, "name": "특례시",      "reward": 320000},
+	{"pop": 200000, "name": "메가시티",    "reward": 500000}
 ]
 
 const MAP_RES: int = 512
@@ -182,7 +187,7 @@ const BUS_CLASSES := ["간선", "지선", "순환", "광역"]
 # Land tiles (1 km) bought as the city grows
 const TILE: float = 1024.0
 const TILES_N: int = 16
-const TILE_LIMITS := [9, 11, 13, 15, 18, 22, 28, 36]   # max owned tiles per milestone
+const TILE_LIMITS := [9, 11, 13, 15, 18, 22, 28, 36, 46, 60]   # max owned tiles per milestone
 const TILE_BASE_COST: int = 40000
 
 var roads := RoadNetwork.new()
@@ -3240,6 +3245,14 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	if policy("greenbelt"): dr -= 0.05
 	if policy("edu_zone"): do_ += 0.05
 	if policy("local_currency"): dc += 0.10
+	# late-game landmarks pull business and visitors to the whole city (each kind counts once)
+	var seen_boost: Dictionary = {}
+	for lb in buildings:
+		var lsp: Dictionary = BUILDING_SPECS[lb["type"]]
+		if lsp.has("boost") and lb["status"] == "active" and not seen_boost.has(lb["type"]):
+			seen_boost[lb["type"]] = true
+			do_ += float(lsp["boost"].get("o", 0.0))
+			dc += float(lsp["boost"].get("c", 0.0))
 	if not is_zone_unlocked(ZoneGrid.Zone.OFFICE):
 		di += do_ * 0.5
 	state["demand_r"] = clampf(dr, 0.0, 1.0)
@@ -3368,8 +3381,9 @@ func _tourism_income() -> int:
 			t += int(st.get("buildings", 0)) * 18
 	# traditional markets draw visitors (more in a bigger city)
 	for b in buildings:
-		if b["type"] == "market" and b["status"] == "active":
-			t += int(float(BUILDING_SPECS["market"]["tourism"]) * sqrt(maxf(1.0, float(state["population"]))))
+		var tsp: Dictionary = BUILDING_SPECS[b["type"]]
+		if tsp.has("tourism") and b["status"] == "active":
+			t += int(float(tsp["tourism"]) * sqrt(maxf(1.0, float(state["population"]))))
 	return t
 
 func _update_district_stats() -> void:

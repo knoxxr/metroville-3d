@@ -157,6 +157,9 @@ func build_building(b: Dictionary) -> Node3D:
 				elif is_gas_station(b): _build_gas_station(root, w, d)
 				else: _build_shop(root, w, d, h, style, rng)
 			"market": _build_market(root, w, d, rng)
+			"ktx": _build_ktx(root, w, d, h)
+			"convention": _build_convention(root, w, d, h)
+			"ballpark": _build_ballpark(root, w, d)
 			"community": _build_community(root, w, d, h)
 			"library": _build_library(root, w, d, h)
 			"res_high": _build_apartment(root, w, d, h, pick_facade_mat(b), style, rng)
@@ -470,6 +473,78 @@ func _build_market(root: Node3D, w: float, d: float, rng: RandomNumberGenerator)
 		lb.rotation.y = PI * 0.5 * sx
 		lb.visibility_range_end = 450.0
 		root.add_child(lb)
+
+# KTX 역: long glazed concourse under a wave roof, platforms with canopies and a high-speed train set
+func _build_ktx(root: Node3D, w: float, d: float, h: float) -> void:
+	var hh := clampf(h, 14.0, 20.0)
+	spawn_box(root, Vector3(0, 0.3 + hh * 0.5, d * 0.22), Vector3(w * 0.5, hh, d * 0.34), 0.0, mat_glass_blue)
+	for k in range(6):
+		var x := -w * 0.28 + float(k) * w * 0.112
+		spawn_box(root, Vector3(x, 0.3 + hh + 0.6 + sin(float(k) * 1.1) * 0.8, d * 0.22), Vector3(w * 0.12, 0.5, d * 0.40), 0.0, mat_aluminum)
+	_sign_board(root, "한빛역 KTX", Vector3(0, 0.3 + hh - 2.2, d * 0.22 + d * 0.17 + 0.2), 12.0, mat_blue_accent, 110)
+	# platforms and canopies
+	for z in [-d * 0.12, -d * 0.36]:
+		spawn_box(root, Vector3(0, 0.3 + 0.6, z), Vector3(w * 0.96, 1.2, 4.0), 0.0, mat_concrete)
+		spawn_box(root, Vector3(0, 0.3 + 5.2, z), Vector3(w * 0.9, 0.3, 5.0), 0.0, mat_roof_dark)
+		for i in range(7):
+			spawn_box(root, Vector3(-w * 0.42 + float(i) * w * 0.14, 0.3 + 3.0, z), Vector3(0.3, 4.4, 0.3), 0.0, mat_aluminum)
+	# tracks and a train
+	for z in [-d * 0.24, -d * 0.47]:
+		spawn_box(root, Vector3(0, 0.3 + 0.12, z), Vector3(w, 0.24, 3.2), 0.0, mat_granite_dark)
+	var tz := -d * 0.24
+	for c in range(5):
+		var cx := -w * 0.36 + float(c) * w * 0.17
+		spawn_box(root, Vector3(cx, 0.3 + 2.0, tz), Vector3(w * 0.16, 3.4, 2.9), 0.0, mat_white_mark)
+		spawn_box(root, Vector3(cx, 0.3 + 2.4, tz + 1.46), Vector3(w * 0.15, 0.7, 0.06), 0.0, mat_glass_dark)
+		spawn_box(root, Vector3(cx, 0.3 + 1.2, tz + 1.47), Vector3(w * 0.16, 0.25, 0.05), 0.0, mat_blue_accent)
+	var nose := PrismMesh.new()
+	nose.size = Vector3(2.9, 3.4, 5.0)
+	var nn := add_mesh_node(root, "Nose", nose, mat_white_mark)
+	nn.position = Vector3(-w * 0.36 - w * 0.08 - 2.4, 0.3 + 2.0, tz)
+	nn.rotation = Vector3(0, PI * 0.5, PI * 0.5)
+
+# 컨벤션센터: wide exhibition hall with a sweeping roof, glass lobby, flag row and plaza
+func _build_convention(root: Node3D, w: float, d: float, h: float) -> void:
+	var hh := clampf(h, 16.0, 24.0)
+	spawn_box(root, Vector3(0, 0.3 + hh * 0.5, -d * 0.1), Vector3(w * 0.86, hh, d * 0.6), 0.0, mat_stone_white)
+	spawn_box(root, Vector3(0, 0.3 + hh * 0.35, d * 0.24), Vector3(w * 0.7, hh * 0.7, d * 0.12), 0.0, mat_glass_blue)
+	for k in range(5):
+		var z := -d * 0.36 + float(k) * d * 0.16
+		spawn_box(root, Vector3(0, 0.3 + hh + 0.8 + sin(float(k) * 0.9) * 1.2, z), Vector3(w * 0.92, 0.6, d * 0.17), 0.0, mat_aluminum)
+	spawn_box(root, Vector3(0, 0.36, d * 0.4), Vector3(w * 0.9, 0.12, d * 0.16), 0.0, mat_paving)
+	for i in range(8):
+		var x := -w * 0.35 + float(i) * w * 0.1
+		spawn_box(root, Vector3(x, 0.3 + 4.0, d * 0.45), Vector3(0.12, 8.0, 0.12), 0.0, mat_aluminum)
+		spawn_box(root, Vector3(x + 0.6, 0.3 + 7.3, d * 0.45), Vector3(1.1, 0.75, 0.04), 0.0, mat_sign_cols[i % mat_sign_cols.size()])
+	_sign_board(root, "한빛 컨벤션센터", Vector3(0, 0.3 + hh * 0.7 + 0.9, d * 0.3 + 0.2), 14.0, mat_granite_dark, 110)
+
+# 프로야구장: oval stands around a diamond, light towers and a scoreboard
+func _build_ballpark(root: Node3D, w: float, d: float) -> void:
+	var r := minf(w, d) * 0.46
+	var field := add_mesh_node(root, "Field", make_cyl(r * 0.8, r * 0.8, 0.2), mat_park_turf)
+	field.position = Vector3(0, 0.42, 0)
+	var dirt := add_mesh_node(root, "Infield", make_cyl(r * 0.26, r * 0.26, 0.22), mat_dirt)
+	dirt.position = Vector3(0, 0.45, r * 0.3)
+	# stands: ring of sloped blocks
+	var n := 28
+	for i in range(n):
+		var a := TAU * float(i) / float(n)
+		if a > PI * 1.25 and a < PI * 1.75:
+			continue   # open outfield side with the scoreboard
+		var p := Vector3(cos(a) * r * 0.92, 0, sin(a) * r * 0.92)
+		var st := spawn_box(root, p + Vector3(0, 0.3 + 5.0, 0), Vector3(r * 0.24, 10.0, 7.5), -a + PI * 0.5, mat_stone_white if i % 2 == 0 else mat_shop_wall)
+		st.rotation.x = 0.0
+		spawn_box(root, p * 1.04 + Vector3(0, 0.3 + 10.4, 0), Vector3(r * 0.25, 0.4, 4.0), -a + PI * 0.5, mat_blue_accent)
+	# scoreboard
+	spawn_box(root, Vector3(0, 0.3 + 9.0, -r * 0.95), Vector3(r * 0.6, 12.0, 1.2), 0.0, mat_granite_dark)
+	spawn_box(root, Vector3(0, 0.3 + 10.0, -r * 0.95 + 0.7), Vector3(r * 0.5, 6.0, 0.1), 0.0, mat_glass_emerald)
+	# light towers
+	for k in range(6):
+		var a := TAU * float(k) / 6.0 + 0.3
+		var p := Vector3(cos(a) * r * 1.02, 0, sin(a) * r * 1.02)
+		spawn_box(root, p + Vector3(0, 0.3 + 14.0, 0), Vector3(0.7, 28.0, 0.7), 0.0, mat_aluminum)
+		spawn_box(root, p + Vector3(0, 0.3 + 28.6, 0), Vector3(4.0, 2.2, 0.6), -a + PI * 0.5, mat_lamp_glow)
+	_sign_board(root, "한빛 야구장", Vector3(0, 0.3 + 13.4, -r * 0.95 + 0.7), 9.0, mat_red_accent, 96)
 
 # 행정복지센터: three-storey civic block, glass entrance, flag poles (태극기) and the centre's name
 func _build_community(root: Node3D, w: float, d: float, h: float) -> void:

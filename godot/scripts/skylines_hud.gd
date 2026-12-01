@@ -778,8 +778,11 @@ func _select_category(cat: String) -> void:
 			_add_build_card("park", "park")
 			_add_build_card("market", "city")
 		"landmark":
-			_tray_title.text = "랜드마크 — 넓은 범위의 여가·지가 보너스"
+			_tray_title.text = "랜드마크 — 넓은 범위의 여가·지가 보너스 · 광역시부터 KTX역·야구장, 특례시부터 컨벤션센터 (관광 수입, 업무·상업 수요)"
 			_add_build_card("landmark", "landmark")
+			_add_build_card("ktx", "bus")
+			_add_build_card("ballpark", "park")
+			_add_build_card("convention", "city")
 	_refresh_item_locks()
 
 var _last_road: String = "two_lane"
