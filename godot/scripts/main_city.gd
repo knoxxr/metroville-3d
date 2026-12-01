@@ -1550,7 +1550,7 @@ func _parse_cli_screenshot_args() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--screenshot="):
 			_shot_path = arg.substr(13)
-			_shot_frames_left = 40
+			_shot_frames_left = int(OS.get_environment("MV_SHOT_FRAMES")) if OS.has_environment("MV_SHOT_FRAMES") else 40
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--cam="):
 			# --cam=dx,dz,yaw,pitch,dist (offsets from the map centre) for precise debug shots

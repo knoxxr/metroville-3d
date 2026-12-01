@@ -313,7 +313,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 	var t1 := Time.get_ticks_msec()
 	respawn_pedestrians(sim.roads)
 	_build_valley_forest(sim)
-	_build_power_lines()
+	_build_power_lines(sim)
 	_road_flags_key = ""
 	var t2 := Time.get_ticks_msec()
 	for b in sim.buildings:
@@ -413,7 +413,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	if gen != _world_gen: return
 	respawn_pedestrians(sim.roads)
 	_build_valley_forest(sim)
-	_build_power_lines()
+	_build_power_lines(sim)
 	_road_flags_key = ""
 	var list: Array = sim.buildings.duplicate()
 	var n := list.size()
@@ -709,34 +709,35 @@ func refresh_utility(sim: CitySimulation) -> void:
 		var dir := Vector3(b.x - a.x, 0, b.z - a.z).normalized()
 		var side := Vector3(-dir.z, 0, dir.x)
 		if l["kind"] == "power":
-			# end pylons stand beside a plant, not inside it
+			# towers stand on open ground only: the end towers step back from the plant / road they serve,
+			# the ones in between shift along the line to dodge roads, bridges and buildings (or are left out)
 			var ad := (b2 - a2).normalized()
-			for e in range(2):
-				var ep: Vector2 = a2 if e == 0 else b2
-				var bb := sim.find_building_at(Vector3(ep.x, 0, ep.y), 6.0)
-				if not bb.is_empty():
-					var push := minf(maxf(float(bb["w"]), float(bb["d"])) * 0.5 + (26.0 if bb["type"] == "wind" else 12.0), ln * 0.3)
-					if e == 0: a2 += ad * push
-					else: b2 -= ad * push
-			ln = a2.distance_to(b2)
+			var spots: Array = []
 			var n := maxi(1, int(ceil(ln / 160.0)))
-			var prev: Array = []
 			for i in range(n + 1):
-				var p2 := a2.lerp(b2, float(i) / float(n))
-				var gy := maxf(TerrainField.sample_height(p2.x, p2.y), TerrainField.WATER_LEVEL)
-				var base := Vector3(p2.x, gy, p2.y)
+				var t := float(i) / float(n)
+				var nominal := a2.lerp(b2, t)
+				var sp := Vector2.INF
+				if i == 0 or i == n:
+					# walk inward from the end
+					var into := ad if i == 0 else -ad
+					var dd := 0.0
+					while dd <= minf(120.0, ln * 0.45):
+						if _pylon_spot_ok(sim, nominal + into * dd, 6.0):
+							sp = nominal + into * dd
+							break
+						dd += 6.0
+				else:
+					sp = _free_pylon_spot(sim, nominal, ad, 6.0, 60.0)
+				if sp != Vector2.INF and (spots.is_empty() or (spots[spots.size() - 1] as Vector2).distance_to(sp) > 25.0):
+					spots.append(sp)
+			var prev: Array = []
+			for p2 in spots:
+				var base := Vector3(p2.x, TerrainField.sample_height(p2.x, p2.y), p2.y)
 				var tops: Array = _spawn_pylon(_util_root, base, dir, side, 30.0)
+				tower_spots.append(base)
 				if prev.size() == tops.size():
-					for k in range(tops.size()):
-						var p0: Vector3 = prev[k]
-						var p1: Vector3 = tops[k]
-						var last := p0
-						for s in range(1, 6):
-							var u := float(s) / 5.0
-							var cur := p0.lerp(p1, u)
-							cur.y -= 3.0 * 4.0 * u * (1.0 - u)
-							B.spawn_beam(_util_root, last, cur, 0.16, B.mat_granite_dark)
-							last = cur
+					_string_wires(_util_root, prev, tops, 4.0, 0.16)
 				prev = tops
 				_clear_trees_circle(base, 7.0)
 		else:
@@ -744,7 +745,11 @@ func refresh_utility(sim: CitySimulation) -> void:
 			var last := Vector3.INF
 			for i in range(n + 1):
 				var p2 := a2.lerp(b2, float(i) / float(n))
-				var gy := maxf(TerrainField.sample_height(p2.x, p2.y), TerrainField.WATER_LEVEL + 0.4)
+				# the main dips underground under roads, buildings and rivers; only open stretches show
+				if not _pylon_spot_ok(sim, p2, 1.5):
+					last = Vector3.INF
+					continue
+				var gy := TerrainField.sample_height(p2.x, p2.y)
 				var cur := Vector3(p2.x, gy + 1.4, p2.y)
 				B.spawn_box(_util_root, Vector3(p2.x, gy + 0.45, p2.y), Vector3(1.6, 0.9, 0.7), atan2(dir.x, dir.z), B.mat_concrete)
 				if last != Vector3.INF:
@@ -1260,6 +1265,7 @@ var _veh_frame: int = 0
 
 func sync_vehicles(sim: CitySimulation) -> void:
 	_update_signal_lamps(sim)
+	refresh_lines_if_needed(sim)
 	if _veh_mm.is_empty():
 		return
 	var now := Time.get_ticks_usec()
@@ -2955,44 +2961,142 @@ func _animate_trains() -> void:
 				(tn as Node3D).rotation = Vector3(0, atan2(d.x, d.z), 0)
 
 # Transmission lines (송전탑) striding over the hills towards the city's substations
-func _build_power_lines() -> void:
+# Transmission lines (송전탑) stride over the hills and end at a substation (변전소) at the edge of the
+# built-up area; towers only stand on open ground (never on water, a road, a bridge or a building).
+var _deco_lines: Node3D
+
+func _build_power_lines(sim: CitySimulation) -> void:
 	var cx := TerrainField.WORLD_CENTER
 	var cz := TerrainField.WORLD_CENTER
+	if _deco_lines != null and is_instance_valid(_deco_lines):
+		_deco_lines.queue_free()
 	var root := Node3D.new()
 	root.name = "PowerLines"
 	forest_root.add_child(root)
+	_deco_lines = root
+	tower_spots.clear()
 	for line in [[Vector2(cx + 3400.0, cz - 3200.0), Vector2(cx + 950.0, cz - 700.0)], [Vector2(cx - 4200.0, cz - 2600.0), Vector2(cx - 1300.0, cz - 650.0)],
 			[Vector2(cx + 1500.0, cz + 4200.0), Vector2(cx + 900.0, cz + 900.0)]]:
 		var a: Vector2 = line[0]
 		var b: Vector2 = line[1]
+		var dir := Vector3(b.x - a.x, 0, b.y - a.y).normalized()
+		var side := Vector3(-dir.z, 0, dir.x)
 		var n := maxi(2, int(a.distance_to(b) / 330.0))
-		var prev_tops: Array = []
+		var spots: Array = []
 		for i in range(n + 1):
-			var p2 := a.lerp(b, float(i) / float(n)) + Vector2(sin(float(i) * 1.7) * 30.0, cos(float(i) * 1.3) * 30.0)
-			var gy := TerrainField.sample_height(p2.x, p2.y)
-			if gy < TerrainField.WATER_LEVEL + 0.5:
-				prev_tops = []
-				continue
-			var base := Vector3(p2.x, gy, p2.y)
-			var dir := Vector3(b.x - a.x, 0, b.y - a.y).normalized()
-			var side := Vector3(-dir.z, 0, dir.x)
-			var th := 54.0
-			var tops: Array = _spawn_pylon(root, base, dir, side, th)
+			var nominal := a.lerp(b, float(i) / float(n)) + Vector2(sin(float(i) * 1.7) * 30.0, cos(float(i) * 1.3) * 30.0)
+			# stop before the city: the line ends at a substation outside the developed area
+			if _near_development(sim, nominal, 160.0):
+				break
+			var p2 := _free_pylon_spot(sim, nominal, Vector2(dir.x, dir.z), 9.0, 90.0)
+			if p2 != Vector2.INF:
+				spots.append(p2)
+		var prev_tops: Array = []
+		for p2 in spots:
+			var base := Vector3(p2.x, TerrainField.sample_height(p2.x, p2.y), p2.y)
+			var tops: Array = _spawn_pylon(root, base, dir, side, 54.0)
+			tower_spots.append(base)
 			if prev_tops.size() == tops.size():
-				for k in range(tops.size()):
-					var p0: Vector3 = prev_tops[k]
-					var p1: Vector3 = tops[k]
-					var steps := 6
-					var last := p0
-					for s in range(1, steps + 1):
-						var u := float(s) / float(steps)
-						var cur := p0.lerp(p1, u)
-						cur.y -= 4.0 * 9.0 * u * (1.0 - u)
-						B.spawn_beam(root, last, cur, 0.22, B.mat_granite_dark)
-						last = cur
+				_string_wires(root, prev_tops, tops, 9.0, 0.22)
 			prev_tops = tops
 			_clear_trees_circle(base, 9.0)
+		if spots.size() >= 2:
+			var last: Vector2 = spots[spots.size() - 1]
+			var sub := last + Vector2(dir.x, dir.z) * 26.0
+			if _pylon_spot_ok(sim, sub, 18.0):
+				_build_substation(root, Vector3(sub.x, TerrainField.sample_height(sub.x, sub.y), sub.y), dir)
 	B.batch(root, 1024.0)
+
+# Sagging conductors between two pylons' arm tips
+func _string_wires(root: Node3D, a_tops: Array, b_tops: Array, sag: float, thick: float) -> void:
+	for k in range(a_tops.size()):
+		var p0: Vector3 = a_tops[k]
+		var p1: Vector3 = b_tops[k]
+		var last := p0
+		for s in range(1, 7):
+			var u := float(s) / 6.0
+			var cur := p0.lerp(p1, u)
+			cur.y -= 4.0 * sag * u * (1.0 - u)
+			B.spawn_beam(root, last, cur, thick, B.mat_granite_dark)
+			last = cur
+
+# 변전소: fenced yard with transformers and gantries
+func _build_substation(root: Node3D, c: Vector3, dir: Vector3) -> void:
+	var yaw := atan2(dir.x, dir.z)
+	B.spawn_box(root, c + Vector3(0, 0.15, 0), Vector3(26, 0.3, 22), yaw, B.mat_paving)
+	var right := Vector3(cos(yaw), 0, -sin(yaw))
+	var fwd := Vector3(sin(yaw), 0, cos(yaw))
+	for k in range(3):
+		var p := c + right * (float(k) - 1.0) * 6.0
+		B.spawn_box(root, p + Vector3(0, 1.5, 0), Vector3(3.0, 3.0, 4.0), yaw, B.mat_aluminum)
+		B.spawn_box(root, p + Vector3(0, 6.5, 0) - fwd * 6.0, Vector3(0.4, 13.0, 0.4), yaw, B.mat_aluminum)
+	B.spawn_box(root, c + Vector3(0, 12.8, 0) - fwd * 6.0, Vector3(16.0, 0.4, 0.4), yaw, B.mat_aluminum)
+	for s in [-1.0, 1.0]:
+		B.spawn_box(root, c + right * s * 13.0 + Vector3(0, 1.1, 0), Vector3(0.12, 2.2, 22), yaw, B.mat_aluminum)
+		B.spawn_box(root, c + fwd * s * 11.0 + Vector3(0, 1.1, 0), Vector3(26, 2.2, 0.12), yaw, B.mat_aluminum)
+	_clear_trees_circle(c, 16.0)
+
+# Open ground for a tower: dry land, clear of roads (incl. bridges and viaducts) and buildings
+func _pylon_spot_ok(sim: CitySimulation, p2: Vector2, clear: float) -> bool:
+	var p := Vector3(p2.x, 0, p2.y)
+	if TerrainField.is_water(p.x, p.z) or TerrainField.sample_height(p.x, p.z) < TerrainField.WATER_LEVEL + 0.6:
+		return false
+	var on := sim.roads.nearest_on_segments(p, 45.0)
+	if not on.is_empty() and float(on["dist"]) < RoadNetwork.half_total_width(sim.roads.segments[on["seg_id"]]["type"]) + clear:
+		return false
+	for b in sim.buildings:
+		var bp: Vector3 = b["pos"]
+		var rr: float = maxf(float(b["w"]), float(b["d"])) * 0.72 + clear
+		if absf(bp.x - p.x) < rr and absf(bp.z - p.z) < rr and Vector2(bp.x - p.x, bp.z - p.z).length() < rr:
+			return false
+	return true
+
+# Nearest free spot to `nominal`, searching along the line direction (then sideways) up to `reach` metres
+func _free_pylon_spot(sim: CitySimulation, nominal: Vector2, along: Vector2, clear: float, reach: float) -> Vector2:
+	var lat := Vector2(-along.y, along.x)
+	var d := 0.0
+	while d <= reach:
+		for cand in [nominal + along * d, nominal - along * d, nominal + lat * d, nominal - lat * d]:
+			if _pylon_spot_ok(sim, cand, clear):
+				return cand
+		d += 8.0
+	return Vector2.INF
+
+func _near_development(sim: CitySimulation, p2: Vector2, r: float) -> bool:
+	var p := Vector3(p2.x, 0, p2.y)
+	if sim.roads.distance_to_roads(p, r) < r:
+		# lone highways through the countryside don't count, only streets with buildings near them
+		for b in sim.buildings:
+			if Vector2(b["pos"].x - p.x, b["pos"].z - p.z).length() < r * 1.5:
+				return true
+	for b in sim.buildings:
+		if Vector2(b["pos"].x - p.x, b["pos"].z - p.z).length() < r:
+			return true
+	return false
+
+# Rebuilds the towers when roads or buildings change underneath them (checked once a second)
+var tower_spots: Array = []   # every tower placed (profiling / tests)
+var _lines_sig: String = ""
+var _lines_check: int = 0
+
+func refresh_lines_if_needed(sim: CitySimulation) -> void:
+	_lines_check += 1
+	if _lines_check % 60 != 0:
+		return
+	var sig := "%d|%d|%d|%d" % [sim.roads._next_seg_id, sim.roads.segments.size(), sim.buildings.size(), sim.util.lines_version]
+	if sig == _lines_sig:
+		return
+	_lines_sig = sig
+	_build_power_lines(sim)
+	_util_ver = -1
+	refresh_utility(sim)
+	if OS.has_environment("MV_PROFILE"):
+		var bad := 0
+		for p in tower_spots:
+			var on := sim.roads.nearest_on_segments(p, 40.0)
+			if TerrainField.is_water(p.x, p.z) or not sim.find_building_at(p, 0.5).is_empty() or (not on.is_empty() and float(on["dist"]) < RoadNetwork.half_total_width(sim.roads.segments[on["seg_id"]]["type"]) + 1.0):
+				bad += 1
+		print("TOWERS total=%d bad=%d" % [tower_spots.size(), bad])
 
 func _spawn_pylon(root: Node3D, base: Vector3, dir: Vector3, side: Vector3, th: float) -> Array:
 	var bw := 4.5
