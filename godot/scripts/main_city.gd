@@ -813,7 +813,7 @@ func _update_hover() -> void:
 						sim.bulldoze_road(seg_id)
 				else:
 					var cost := sim.upgrade_cost(sg, _road_type)
-					hud.show_tooltip("%s → %s 업그레이드 · ₩%s" % [RoadNetwork.ROAD_SPECS[sg["type"]]["name"], RoadNetwork.ROAD_SPECS[_road_type]["name"], SkylinesHUD._fmt_num(cost)], _mouse_pos)
+					hud.show_tooltip("%s → %s 확장 공사 · ₩%s" % [RoadNetwork.ROAD_SPECS[sg["type"]]["name"], RoadNetwork.ROAD_SPECS[_road_type]["name"], SkylinesHUD._fmt_num(cost)], _mouse_pos)
 			else:
 				hud.hide_tooltip()
 		"inspect":
@@ -1687,6 +1687,29 @@ func _parse_cli_screenshot_args() -> void:
 					cam.target = sim.roads.nodes[best]["pos"] + Vector3(0, 2, 0)
 				cam.yaw_deg = float(OS.get_environment("MV_YAW")) if OS.has_environment("MV_YAW") else 35.0; cam.pitch_deg = float(OS.get_environment("MV_PITCH")) if OS.has_environment("MV_PITCH") else 68.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 110.0
 				_speed_mult = 0.0
+			"--preset=farm", "--preset=pavilion", "--preset=bikepath":
+				var key: String = {"--preset=farm": "farm", "--preset=pavilion": "pavilion", "--preset=bikepath": "path"}[arg]
+				if renderer.landscape_spots.has(key):
+					cam.target = renderer.landscape_spots[key] + Vector3(0, 2, 0)
+				cam.yaw_deg = 30.0; cam.pitch_deg = float({"farm": 35.0, "pavilion": 22.0, "path": 30.0}[key]); cam.distance = float({"farm": 260.0, "pavilion": 45.0, "path": 220.0}[key])
+			"--preset=korea":
+				# heritage district of hanok + market, community centre and library in the demo city
+				sim.state["unlock_all"] = true
+				sim.state["treasury"] = 2000000
+				var houses: Array = sim.buildings.filter(func(b): return b["type"] == "res_low")
+				if not houses.is_empty():
+					var hc: Vector3 = houses[0]["pos"]
+					var did := sim.create_district(hc, 120.0, "북촌동")
+					sim.set_district_policy(did, "heritage", true)
+					var kt := CityAITools.new(sim, null)
+					var lp := CityAITools.to_local(hc)
+					kt.execute("place_building", {"type": "market", "x": lp[0] + 120, "y": lp[1]})
+					kt.execute("place_building", {"type": "community", "x": lp[0] - 60, "y": lp[1] + 120})
+					kt.execute("place_building", {"type": "library", "x": lp[0] + 60, "y": lp[1] - 120})
+					sim.run_tick(0.0)
+					renderer.flush_build_queue(true)
+					cam.target = hc + Vector3(0, 10, 0)
+				cam.yaw_deg = float(OS.get_environment("MV_YAW")) if OS.has_environment("MV_YAW") else 210.0; cam.pitch_deg = 50.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 150.0
 			"--preset=factory":
 				var west: Dictionary = {}
 				for b in sim.buildings:

@@ -18,20 +18,20 @@ const ELEV_NAMES := {-1: "터널", 0: "지상", 1: "고가", 2: "교량·터널"
 
 const ROAD_SPECS := {
 	RoadType.TWO_LANE: {
-		"name": "2차선 도로", "asphalt_w": 8.0, "sidewalk_w": 3.2,
+		"name": "왕복 2차선 도로", "asphalt_w": 8.0, "sidewalk_w": 3.2,
 		"lanes": 2, "speed": 14.0, "capacity": 16.0, "cost_10m": 60, "upkeep_10m": 1, "sidewalks": true, "zoning": true
 	},
 	RoadType.FOUR_LANE: {
-		"name": "4차선 가로수 대로", "asphalt_w": 14.5, "sidewalk_w": 4.0,
+		"name": "왕복 4차선 대로", "asphalt_w": 14.5, "sidewalk_w": 4.0,
 		"lanes": 4, "speed": 20.0, "capacity": 34.0, "cost_10m": 160, "upkeep_10m": 3, "sidewalks": true, "zoning": true
 	},
 	RoadType.SIX_LANE_HIGHWAY: {
-		"name": "6차선 고속도로", "asphalt_w": 20.0, "sidewalk_w": 1.4,
+		"name": "고속도로 (왕복 6차선)", "asphalt_w": 20.0, "sidewalk_w": 1.4,
 		"lanes": 6, "speed": 31.0, "capacity": 65.0, "cost_10m": 300, "upkeep_10m": 6, "sidewalks": false, "zoning": false
 	},
 	# Urban expressway (도시고속화도로, e.g. riverside 강변북로/올림픽대로): divided, sound walls, no frontage
 	RoadType.EXPRESSWAY: {
-		"name": "도시고속화도로", "asphalt_w": 16.0, "sidewalk_w": 1.2,
+		"name": "도시고속도로", "asphalt_w": 16.0, "sidewalk_w": 1.2,
 		"lanes": 4, "speed": 25.0, "capacity": 52.0, "cost_10m": 210, "upkeep_10m": 4, "sidewalks": false, "zoning": false, "walls": true
 	}
 }
@@ -827,6 +827,29 @@ func _sig_key(segs: Array) -> int:
 		var sg: Dictionary = segments.get(s, {})
 		k = (k * 31 + int(s) * 8 + (int(sg["type"]) if not sg.is_empty() else 7)) % 2147483647
 	return k
+
+# Distance from the junction centre back to the stop line: the junction box (widest crossing street)
+# plus the crosswalk, so waiting cars stand behind the zebra rather than in the junction
+func stop_offset(nid: int) -> float:
+	var node: Dictionary = nodes.get(nid, {})
+	if node.is_empty():
+		return 5.0
+	var cache: Array = node.get("_stop", [])
+	var key := _sig_key(node["segments"])
+	if cache.size() == 2 and int(cache[0]) == key:
+		return float(cache[1])
+	var w := 0.0
+	var walk := false
+	for sid in node["segments"]:
+		var sg: Dictionary = segments.get(sid, {})
+		if sg.is_empty():
+			continue
+		w = maxf(w, half_total_width(sg["type"]))
+		if ROAD_SPECS[sg["type"]]["sidewalks"]:
+			walk = true
+	var off := w + (5.2 if walk else 2.0)
+	node["_stop"] = [key, off]
+	return off
 
 # Which phase group (0/1) an approach belongs to: arms roughly parallel to the first arm share its phase
 func signal_group(nid: int, sid: int) -> int:

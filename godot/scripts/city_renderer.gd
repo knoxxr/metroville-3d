@@ -758,7 +758,7 @@ static func _vis_sig(b: Dictionary) -> String:
 	if b["type"] == "landfill":
 		fill_b = int(10.0 * float(b.get("fill_amt", 0.0)) / float(CitySimulation.BUILDING_SPECS["landfill"]["gar_store"]))
 	return "%s|%s|%d|%d|%.2f|%.2f|%.2f|%.3f|%s|%s|%s|%d" % [b["type"], b["status"], int(b["level"]), int(b["style"]), float(b["w"]), float(b["d"]),
-		float(b["h"]), float(b["yaw"]), str(b["pos"]), str(b.get("hagwon", false)) + str(b.get("dspec", "")), str(b.get("name", "")), fill_b]
+		float(b["h"]), float(b["yaw"]), str(b["pos"]), str(b.get("hagwon", false)) + str(b.get("dspec", "")) + str(b.get("hanok", false)), str(b.get("name", "")), fill_b]
 
 func queue_building(b: Dictionary) -> void:
 	var bid: int = b["id"]
@@ -1033,7 +1033,7 @@ const SVC_COLORS := {
 	"edu": Color(0.62, 0.42, 0.98), "park": Color(0.25, 0.85, 0.35)
 }
 const SVC_TYPES := {
-	"fire": ["fire"], "police": ["police"], "health": ["hospital"], "edu": ["school", "university"], "park": ["park", "landmark"]
+	"fire": ["fire"], "police": ["police"], "health": ["hospital"], "edu": ["school", "university", "library"], "park": ["park", "landmark", "market"]
 }
 
 static func _ramp(t: float) -> Color:
@@ -1526,6 +1526,9 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 		groups[key]["xfs"].append(xf)
 		groups[key]["cols"].append(col)
 
+	# Korean countryside: rice paddies, greenhouse rows, riverside bike paths, hilltop pavilions
+	var farm := _place_korean_landscape(sim, bbk, rng, add)
+
 	# Trees: groves of conifers, broadleaf oaks and columnar poplars
 	var placed := 0
 	var attempts := 0
@@ -1533,6 +1536,8 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 		attempts += 1
 		var x := rng.randf_range(120.0, TerrainField.WORLD_SIZE - 120.0)
 		var z := rng.randf_range(120.0, TerrainField.WORLD_SIZE - 120.0)
+		if farm.has(Vector2i(int(x / 32.0), int(z / 32.0))):
+			continue
 		var y := TerrainField.sample_height(x, z)
 		if y < TerrainField.WATER_LEVEL + 1.4 or y > 540.0:
 			continue
@@ -1611,6 +1616,14 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 	var rock_mesh := DetailMeshes.rock()
 	var rock_mat := B.std_mat(Color(1, 1, 1), 0.92, 0.0)
 	rock_mat.vertex_color_use_as_albedo = true
+	var land_mat := B.std_mat(Color(1, 1, 1), 0.9, 0.0)
+	land_mat.vertex_color_use_as_albedo = true
+	land_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var paddy_mesh := DetailMeshes.paddy()
+	var vinyl_mesh := DetailMeshes.vinyl_house()
+	var jeongja_mesh := DetailMeshes.jeongja()
+	var path_mesh := BoxMesh.new()
+	path_mesh.size = Vector3(1, 1, 1)
 
 	for key in groups.keys():
 		var g: Dictionary = groups[key]
@@ -1640,6 +1653,168 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 				_add_tree_layer(gi, sp_bush, B.mat_oak, g, Vector3(0, 0.55, 0), 0.0, true)
 			"rock":
 				_add_tree_layer(gi, rock_mesh, rock_mat, g, Vector3.ZERO, 0.0, true)
+			"paddy":
+				_add_tree_layer(gi, paddy_mesh, land_mat, g, Vector3.ZERO, 0.0, true)
+			"vinyl":
+				_add_tree_layer(gi, vinyl_mesh, land_mat, g, Vector3.ZERO, 0.0, true)
+			"jeongja":
+				_add_tree_layer(gi, jeongja_mesh, land_mat, g, Vector3.ZERO, 0.0, true)
+			"bikepath":
+				_add_tree_layer(gi, path_mesh, land_mat, g, Vector3.ZERO, 0.0, true)
+
+const PADDY_COLS := [Color(0.24, 0.42, 0.10), Color(0.30, 0.47, 0.12), Color(0.20, 0.36, 0.09), Color(0.36, 0.48, 0.16), Color(0.22, 0.34, 0.26)]
+
+# Places the countryside decoration through the same instancing as trees, so roads and buildings clear it.
+# Returns the 32 m cells taken by fields (trees skip them).
+var landscape_spots: Dictionary = {}   # first farm / pavilion / bike path position (screenshots, camera jumps)
+
+func _place_korean_landscape(sim: CitySimulation, bbk: Dictionary, rng: RandomNumberGenerator, add: Callable) -> Dictionary:
+	var farm: Dictionary = {}
+	landscape_spots.clear()
+	var cxw := TerrainField.WORLD_CENTER
+	var czw := TerrainField.WORLD_CENTER
+	# 논: clusters of paddies on flat lowland around the river valley, outside the downtown
+	var clusters := 0
+	var tries := 0
+	while clusters < 70 and tries < 4000:
+		tries += 1
+		var x := rng.randf_range(600.0, TerrainField.WORLD_SIZE - 600.0)
+		var z := rng.randf_range(600.0, TerrainField.WORLD_SIZE - 600.0)
+		var dc := Vector2(x - cxw, z - czw).length()
+		if dc < 1100.0 or dc > 6500.0:
+			continue
+		var y := TerrainField.sample_height(x, z)
+		if y < TerrainField.WATER_LEVEL + 1.2 or y > TerrainField.WATER_LEVEL + 30.0 or TerrainField.sample_normal(x, z).y < 0.992:
+			continue
+		clusters += 1
+		var yaw := rng.randf_range(0.0, PI)
+		var fx := Vector3(cos(yaw), 0, -sin(yaw))
+		var fz := Vector3(sin(yaw), 0, cos(yaw))
+		var nx := rng.randi_range(3, 7)
+		var nz := rng.randi_range(3, 6)
+		var fw := rng.randf_range(24.0, 32.0)
+		var fd := rng.randf_range(14.0, 20.0)
+		var tint: Color = PADDY_COLS[rng.randi() % PADDY_COLS.size()]
+		for ix in range(nx):
+			for iz in range(nz):
+				var p := Vector3(x, 0, z) + fx * (float(ix) - nx * 0.5) * fw + fz * (float(iz) - nz * 0.5) * fd
+				var py := TerrainField.sample_height(p.x, p.z)
+				if py < TerrainField.WATER_LEVEL + 0.8 or TerrainField.sample_normal(p.x, p.z).y < 0.985:
+					continue
+				# sit on the highest corner so the slope never cuts through the field
+				var top := py
+				for cc in [Vector2(-0.5, -0.5), Vector2(0.5, -0.5), Vector2(0.5, 0.5), Vector2(-0.5, 0.5)]:
+					var qc: Vector3 = p + fx * (cc.x * fw) + fz * (cc.y * fd)
+					top = maxf(top, TerrainField.sample_height(qc.x, qc.z))
+				if top - py > 1.2:
+					continue
+				p.y = top + 0.04
+				if not _forest_spot_ok(sim, bbk, p, fw * 0.5):
+					continue
+				var col: Color = tint.lerp(PADDY_COLS[rng.randi() % PADDY_COLS.size()], 0.35)
+				add.call("paddy", Transform3D(Basis(fx * fw, Vector3.UP * 1.6, fz * fd), p), col)
+				if not landscape_spots.has("farm") and nx * nz >= 16:
+					landscape_spots["farm"] = p
+				for oz in [-0.5, 0.0, 0.5]:
+					for ox in [-0.5, 0.0, 0.5]:
+						var q: Vector3 = p + fx * (ox * fw) + fz * (oz * fd)
+						farm[Vector2i(int(q.x / 32.0), int(q.z / 32.0))] = true
+		# 비닐하우스 rows next to some clusters
+		if rng.randf() < 0.45:
+			var gp := Vector3(x, 0, z) + fz * (float(nz) * 0.5 + 0.6) * fd + fz * 18.0
+			for k in range(rng.randi_range(4, 9)):
+				var q := gp + fx * (float(k) - 4.0) * 8.5
+				var qy := TerrainField.sample_height(q.x, q.z)
+				if qy < TerrainField.WATER_LEVEL + 0.8 or TerrainField.sample_normal(q.x, q.z).y < 0.98:
+					continue
+				q.y = qy
+				if not _forest_spot_ok(sim, bbk, q, 22.0):
+					continue
+				add.call("vinyl", Transform3D(Basis(fx * 3.2, Vector3.UP * 3.0, fz * 34.0), q), Color(1, 1, 1))
+				farm[Vector2i(int(q.x / 32.0), int(q.z / 32.0))] = true
+	# 둔치 자전거길: red-surfaced bike path along both river banks through and beyond the city
+	for side in [-1.0, 1.0]:
+		# bank offsets from the river centre, smoothed so the path runs in long gentle curves
+		var zs: Array = []
+		var offs: Array = []
+		var zz := czw - 4200.0
+		while zz < czw + 4200.0:
+			var rcx := TerrainField.river_center_x(zz)
+			var bx := rcx
+			var steps := 0
+			while TerrainField.is_water(bx, zz) and steps < 120:
+				bx += side * 2.0
+				steps += 1
+			zs.append(zz)
+			offs.append(bx - rcx if steps < 120 else NAN)
+			zz += 10.0
+		var run: Array = []
+		var runs: Array = []
+		for i in range(zs.size()):
+			var acc := 0.0
+			var cnt := 0
+			for k in range(maxi(0, i - 14), mini(zs.size(), i + 15)):
+				if not is_nan(float(offs[k])):
+					acc += float(offs[k])
+					cnt += 1
+			if cnt == 0:
+				runs.append(run)
+				run = []
+				continue
+			var off: float = acc / float(cnt) + side * 18.0
+			var z0: float = zs[i]
+			var x0: float = TerrainField.river_center_x(z0) + off
+			var hy := maxf(TerrainField.sample_height(x0, z0), maxf(TerrainField.sample_height(x0 - 2.0, z0), TerrainField.sample_height(x0 + 2.0, z0)))
+			var p := Vector3(x0, hy + 0.08, z0)
+			if p.y < TerrainField.WATER_LEVEL + 0.3 or TerrainField.is_water(x0, z0) or sim.roads.distance_to_roads(p, 12.0) < 12.0 or not _forest_spot_ok(sim, bbk, p, 2.0):
+				runs.append(run)
+				run = []
+				continue
+			run.append(p)
+		runs.append(run)
+		# only continuous stretches (≥ 120 m) become path, so no stray fragments
+		for rn in runs:
+			if (rn as Array).size() < 13:
+				continue
+			var prev := Vector3.INF
+			for p in rn:
+				if prev == Vector3.INF:
+					prev = p
+					continue
+				var z0: float = p.z
+				var fwd: Vector3 = p - prev
+				var ln := fwd.length()
+				fwd = fwd / maxf(ln, 0.01)
+				var rgt := Vector3.UP.cross(fwd).normalized()
+				var upv := fwd.cross(rgt)
+				if not landscape_spots.has("path") and absf(z0 - czw) < 400.0:
+					landscape_spots["path"] = p
+				add.call("bikepath", Transform3D(Basis(rgt * 3.4, upv * 0.3, fwd * (ln + 0.6)), (p + prev) * 0.5), Color(0.50, 0.20, 0.16))
+				prev = p
+	# 정자: a pavilion on hilltops overlooking the city
+	var pav := 0
+	tries = 0
+	while pav < 16 and tries < 6000:
+		tries += 1
+		var x := rng.randf_range(cxw - 5000.0, cxw + 5000.0)
+		var z := rng.randf_range(czw - 5000.0, czw + 5000.0)
+		var y := TerrainField.sample_height(x, z)
+		if y < 60.0 or y > 380.0:
+			continue
+		var peak := true
+		for k in range(8):
+			var a := TAU * float(k) / 8.0
+			if TerrainField.sample_height(x + cos(a) * 40.0, z + sin(a) * 40.0) > y - 1.0:
+				peak = false
+				break
+		if not peak:
+			continue
+		var p := Vector3(x, y - 0.2, z)
+		add.call("jeongja", Transform3D(Basis(Vector3.UP, rng.randf() * TAU), p), Color(1, 1, 1))
+		if not landscape_spots.has("pavilion") or Vector2(x - cxw, z - czw).length() < Vector2(landscape_spots["pavilion"].x - cxw, landscape_spots["pavilion"].z - czw).length():
+			landscape_spots["pavilion"] = p
+		pav += 1
+	return farm
 
 func _add_tree_layer(gi: int, mesh: Mesh, mat: Material, g: Dictionary, local_off: Vector3, twist_y: float, colored: bool) -> void:
 	var xfs: Array = g["xfs"]
@@ -1783,6 +1958,8 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 		seg_mat.set_shader_parameter("seg_length", trimmed_len)
 		seg_mat.set_shader_parameter("has_start_xwalk", 1.0 if (start_deg >= 3 and spec["sidewalks"]) else 0.0)
 		seg_mat.set_shader_parameter("has_end_xwalk", 1.0 if (end_deg >= 3 and spec["sidewalks"]) else 0.0)
+		seg_mat.set_shader_parameter("has_start_stop", 1.0 if net.is_signalized(start_id) else 0.0)
+		seg_mat.set_shader_parameter("has_end_stop", 1.0 if net.is_signalized(end_id) else 0.0)
 		seg_mat.set_shader_parameter("oneway", float(int(seg.get("oneway", 0))))
 
 		var asph_mesh := _extrude_ribbon(net, seg, slices, -spec["asphalt_w"] * 0.5, spec["asphalt_w"] * 0.5, 0.16, 0.55, t_start, t_end)
@@ -2050,7 +2227,7 @@ func _build_junction(net: RoadNetwork, node: Dictionary, node_trim: Dictionary, 
 			st.add_vertex(v)
 	B.add_mesh_node(roads_root, "Junction_%d" % nid, st.commit(), B.mat_junction)
 	if n >= 3:
-		_build_junction_markings(apps, nid, c)
+		_build_junction_markings(apps, nid, c, net.is_signalized(nid))
 	# Curb corners: sidewalk strips around each fillet, joining the approaches' sidewalks
 	if any_sw:
 		for i in range(n):
@@ -2163,7 +2340,9 @@ func _build_bend(net: RoadNetwork, node: Dictionary, node_trim: Dictionary) -> v
 
 # Dashed guide lines inside a signalised junction (교차로 유도선): left-turn paths from each multi-lane approach
 # and straight-ahead lane continuations between opposite approaches, as painted at real Korean intersections
-func _build_junction_markings(apps: Array, nid: int, center: Vector3) -> void:
+# Paint inside the junction, kept sparse like a real crossroads: lane dividers of the through lanes continue as
+# short dashes, and at signalized junctions one dashed guide marks the left-turn path of each avenue approach.
+func _build_junction_markings(apps: Array, nid: int, center: Vector3, signalized: bool) -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var any := false
@@ -2186,17 +2365,18 @@ func _build_junction_markings(apps: Array, nid: int, center: Vector3) -> void:
 			if dd > best_dot:
 				best_dot = dd
 				best = b
-		if best != null:
+		if best != null and signalized:
 			var lanes_b: int = RoadNetwork.ROAD_SPECS[best["type"]]["lanes"]
 			var lwb: float = best["hw"] * 2.0 / float(maxi(lanes_b, 2))
-			for off in [[0.3, 0.3], [lw - 0.25, lwb - 0.25]]:
-				var s: Vector3 = a["p"] - a["right"] * float(off[0])
-				var e: Vector3 = best["p"] + best["right"] * float(off[1])
-				_dash_curve(st, s, h, e, best["dir"], 0.3, 2.0, 2.0, center)
-				any = true
-		# Straight ahead → lane dividers continue to the opposite approach
+			# outer edge of the left-turn path (the inner edge would cross the opposite guide in the middle)
+			var s: Vector3 = a["p"] - a["right"] * (lw - 0.2)
+			var e: Vector3 = best["p"] + best["right"] * (lwb - 0.2)
+			_dash_curve(st, s, h, e, best["dir"], 0.18, 1.0, 1.6, center)
+			any = true
+		# Straight ahead → lane dividers continue to the opposite approach (T-junctions only: on a crossroads
+		# two such grids would cross each other in the middle)
 		var per_dir := lanes_a / 2
-		for b in apps:
+		for b in (apps if apps.size() == 3 else []):
 			if b == a or not b["ground"] or int(RoadNetwork.ROAD_SPECS[b["type"]]["lanes"]) != lanes_a:
 				continue
 			if (b["dir"] as Vector3).dot(h) < 0.93:
@@ -2204,7 +2384,7 @@ func _build_junction_markings(apps: Array, nid: int, center: Vector3) -> void:
 			for k in range(1, per_dir):
 				var s2: Vector3 = a["p"] - a["right"] * (lw * float(k))
 				var e2: Vector3 = b["p"] + b["right"] * (lw * float(k))
-				_dash_curve(st, s2, h, e2, b["dir"], 0.25, 2.0, 3.0, center)
+				_dash_curve(st, s2, h, e2, b["dir"], 0.15, 1.0, 2.0, center)
 				any = true
 	if any:
 		if _paint_mat == null:

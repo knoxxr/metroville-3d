@@ -16,7 +16,7 @@ const POLICIES := {
 	"height": {"name": "고도 제한 (경관지구)", "desc": "건물 최고 2단계 · 주거 행복도 +3%", "cost": 0},
 	"rent": {"name": "청년 임대료 지원", "desc": "주거 행복도 +6% · 주거비 부담 완화", "cost": 10},
 	"walk": {"name": "보행자 우선 거리", "desc": "행복도 +4% · 상업 매출 +10% · 공장 오염 -20%", "cost": 8},
-	"heritage": {"name": "역사문화지구", "desc": "고층화 제한(2단계) · 관광 수입 · 행복도 +3%", "cost": 3},
+	"heritage": {"name": "역사문화지구", "desc": "주택·상가를 한옥으로 · 고층화 제한(2단계) · 관광 수입 · 행복도 +3%", "cost": 3},
 	"green_ind": {"name": "친환경 산업 인증", "desc": "공장 오염 -50% · 산업 세수 -10%", "cost": 9}
 }
 # Industry specialisation of a district's 준공업 land

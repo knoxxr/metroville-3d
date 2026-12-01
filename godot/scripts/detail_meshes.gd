@@ -230,6 +230,71 @@ static func wake() -> ArrayMesh:
 		st.add_vertex(v)
 	return st.commit()
 
+# 논 (rice paddy): grassy bund (논둑) around a slightly sunken field; unit size, scaled per instance
+static func paddy() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var bund := Color(0.42, 0.50, 0.26, 0.0)
+	box(st, Vector3(0, 0.0, -0.48), Vector3(1.0, 0.6, 0.04), bund)
+	box(st, Vector3(0, 0.0, 0.48), Vector3(1.0, 0.6, 0.04), bund)
+	box(st, Vector3(-0.49, 0.0, 0), Vector3(0.02, 0.6, 1.0), bund)
+	box(st, Vector3(0.49, 0.0, 0), Vector3(0.02, 0.6, 1.0), bund)
+	box(st, Vector3(0, -0.12, 0), Vector3(0.98, 0.5, 0.94), Color(1, 1, 1, 0.0))   # field (tinted per instance)
+	return st.commit()
+
+# 비닐하우스: half-round plastic tunnel, unit length along z
+static func vinyl_house() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var film := Color(0.90, 0.93, 0.93, 0.0)
+	var n := 8
+	for i in range(n):
+		var a0 := PI * float(i) / float(n)
+		var a1 := PI * float(i + 1) / float(n)
+		var p0 := Vector3(cos(a0), sin(a0), 0)
+		var p1 := Vector3(cos(a1), sin(a1), 0)
+		_quad(st, p0 + Vector3(0, 0, 0.5), p1 + Vector3(0, 0, 0.5), p1 + Vector3(0, 0, -0.5), p0 + Vector3(0, 0, -0.5), film)
+	for zz in [0.5, -0.5]:
+		for i in range(n):
+			var a0 := PI * float(i) / float(n)
+			var a1 := PI * float(i + 1) / float(n)
+			for v in ([Vector3(0, 0, zz), Vector3(cos(a0), sin(a0), zz), Vector3(cos(a1), sin(a1), zz)] if zz > 0.0 else [Vector3(0, 0, zz), Vector3(cos(a1), sin(a1), zz), Vector3(cos(a0), sin(a0), zz)]):
+				st.set_color(Color(0.80, 0.84, 0.82, 0.0))
+				st.set_normal(Vector3(0, 0, signf(zz)))
+				st.add_vertex(v)
+	return st.commit()
+
+# 정자: open hilltop pavilion — stone base, red-brown posts, wooden floor, pyramid tile roof
+static func jeongja() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var stone := Color(0.62, 0.60, 0.55, 0.0)
+	var post := Color(0.52, 0.18, 0.12, 0.0)
+	var wood := Color(0.50, 0.34, 0.20, 0.0)
+	var tile := Color(0.30, 0.30, 0.30, 0.0)
+	box(st, Vector3(0, 0.3, 0), Vector3(5.6, 0.6, 5.6), stone)
+	box(st, Vector3(0, 1.1, 0), Vector3(5.0, 0.2, 5.0), wood)
+	for sx in [-2.1, 2.1]:
+		for sz in [-2.1, 2.1]:
+			box(st, Vector3(sx, 2.3, sz), Vector3(0.32, 3.4, 0.32), post)
+	box(st, Vector3(0, 3.95, 0), Vector3(4.8, 0.3, 4.8), post)
+	# pyramid roof with wide eaves
+	var top := Vector3(0, 6.0, 0)
+	var e := 3.6
+	var corners := [Vector3(-e, 3.9, -e), Vector3(e, 3.9, -e), Vector3(e, 3.9, e), Vector3(-e, 3.9, e)]
+	for i in range(4):
+		var a: Vector3 = corners[i]
+		var b: Vector3 = corners[(i + 1) % 4]
+		var n := (b - a).cross(top - a).normalized()
+		if n.y < 0.0:
+			n = -n
+		for v in [a, top, b]:
+			st.set_color(tile)
+			st.set_normal(n)
+			st.add_vertex(v)
+	box(st, Vector3(0, 6.1, 0), Vector3(0.4, 0.5, 0.4), tile)
+	return st.commit()
+
 static func rock() -> ArrayMesh:
 	var sp := SphereMesh.new()
 	sp.radius = 1.0

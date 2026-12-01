@@ -8,6 +8,8 @@ uniform int lane_count = 4;
 uniform float seg_length = 100.0;
 uniform float has_start_xwalk = 0.0;
 uniform float has_end_xwalk = 0.0;
+uniform float has_start_stop = 0.0;   // stop line at a signalized junction on roads without a crosswalk
+uniform float has_end_stop = 0.0;
 uniform float congestion_tint = 0.0;
 uniform float road_w = 8.0;
 uniform float school_zone = 0.0;   // 어린이 보호구역: red anti-skid pavement
@@ -95,8 +97,10 @@ void fragment() {
 	// Check if pixel lies in intersection approach crosswalk or stop-bar zone
 	bool in_start_xwalk = (has_start_xwalk > 0.5) && (dist_start >= 0.45 && dist_start <= 3.35);
 	bool in_end_xwalk = (has_end_xwalk > 0.5) && (dist_end >= 0.45 && dist_end <= 3.35);
-	bool in_start_clear = (has_start_xwalk > 0.5) && (dist_start < 4.4);
-	bool in_end_clear = (has_end_xwalk > 0.5) && (dist_end < 4.4);
+	bool in_start_clear = ((has_start_xwalk > 0.5) && (dist_start < 4.4)) || ((has_start_stop > 0.5) && (dist_start < 1.25));
+	bool in_end_clear = ((has_end_xwalk > 0.5) && (dist_end < 4.4)) || ((has_end_stop > 0.5) && (dist_end < 1.25));
+	float s_lo = has_start_xwalk > 0.5 ? 3.85 : 0.70;
+	float e_lo = has_end_xwalk > 0.5 ? 3.85 : 0.70;
 
 	if (in_start_xwalk || in_end_xwalk) {
 		// Crisp Korean / Cities: Skylines zebra crosswalk bars across carriageway
@@ -108,8 +112,8 @@ void fragment() {
 		// Solid white stop bars strictly on approaching right-hand lanes just behind crosswalk
 		float sx0 = oneway < -0.5 ? 0.96 : 0.475;
 		float ex0 = oneway > 0.5 ? 0.04 : 0.525;
-		bool start_stop = (has_start_xwalk > 0.5) && (oneway < 0.5) && (dist_start >= 3.85 && dist_start <= 4.35) && (uv.x > 0.04 && uv.x < sx0);
-		bool end_stop = (has_end_xwalk > 0.5) && (oneway > -0.5) && (dist_end >= 3.85 && dist_end <= 4.35) && (uv.x > ex0 && uv.x < 0.96);
+		bool start_stop = (has_start_xwalk > 0.5 || has_start_stop > 0.5) && (oneway < 0.5) && (dist_start >= s_lo && dist_start <= s_lo + 0.5) && (uv.x > 0.04 && uv.x < sx0);
+		bool end_stop = (has_end_xwalk > 0.5 || has_end_stop > 0.5) && (oneway > -0.5) && (dist_end >= e_lo && dist_end <= e_lo + 0.5) && (uv.x > ex0 && uv.x < 0.96);
 		if (start_stop || end_stop) {
 			col = mix(col, lane_color, 0.88);
 		}
@@ -175,7 +179,7 @@ void fragment() {
 	col *= 1.0 - cm * cloud_shadow;
 	ALBEDO = col;
 	// Aggregate micro-normal from the engine noise texture (top surfaces only)
-	if (v_wn_road.y > 0.5) {
+	if (abs(v_wn_road.y) > 0.5) {
 		vec3 an = texture(asphalt_normal, v_world_pos.xz * 0.6).rgb * 2.0 - 1.0;
 		float nf = smoothstep(150.0, 10.0, length(CAMERA_POSITION_WORLD - v_world_pos));
 		vec3 wn = normalize(vec3(an.x * 0.6 * nf, 1.0, an.y * 0.6 * nf));

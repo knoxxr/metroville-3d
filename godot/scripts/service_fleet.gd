@@ -121,8 +121,9 @@ func _advance(sim: CitySimulation, u: Dictionary, dt: float, mult: float, weight
 		u["t"] = float(u["t"]) + spd * dt / maxf(4.0, float(seg["length"]))
 		# everyone but emergency vehicles stops at red lights before driving on to the next street
 		if mult < 2.0 and int(u["idx"]) + 1 < segs.size():
-			var t_stop := 1.0 - 5.0 / maxf(8.0, float(seg["length"]))
-			if t_prev <= t_stop and float(u["t"]) > t_stop and sim.roads.signal_red(int(u["nodes"][int(u["idx"]) + 1]), sid, sim.sig_clock, sim.signal_half()):
+			var nxt: int = int(u["nodes"][int(u["idx"]) + 1])
+			var t_stop := maxf(0.05, 1.0 - sim.roads.stop_offset(nxt) / maxf(8.0, float(seg["length"])))
+			if t_prev <= t_stop and float(u["t"]) > t_stop and sim.roads.signal_red(nxt, sid, sim.sig_clock, sim.signal_half()):
 				u["t"] = t_stop
 		if float(u["t"]) < 1.0:
 			var pose := sim.roads.lane_pose_fast(seg, u["t"], u["forward"], int(u["lane"]) + (8 if int(seg.get("oneway", 0)) != 0 and int(u["id"]) % 2 == 1 else 0))

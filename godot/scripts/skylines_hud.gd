@@ -35,7 +35,7 @@ const CATEGORIES := [
 ]
 const INFOVIEWS := [
 	["none", "기본", "eye"], ["power", "전력", "power"], ["water", "수도", "water"], ["traffic", "교통", "traffic"],
-	["landvalue", "지가", "landvalue"], ["happiness", "행복도", "happy"], ["pollution", "오염", "pollution"], ["level", "건물 레벨", "level"],
+	["landvalue", "지가", "landvalue"], ["happiness", "행복도", "happy"], ["pollution", "오염", "pollution"], ["level", "건물 등급", "level"],
 	["fire", "소방", "fire"], ["police", "치안", "police"], ["health", "의료", "health"], ["edu", "교육", "edu"],
 	["park", "여가", "park"], ["zoning", "용도지역", "zone"], ["transit", "대중교통", "bus"], ["price", "집값", "price"],
 	["school", "학군", "edu"], ["age", "건물 연령", "age"], ["flood", "침수 위험", "water"]
@@ -44,12 +44,12 @@ const INFO_LEGEND := {
 	"none": "", "power": "초록: 전력 공급 · 빨강: 정전 · 보라: 전력망 미연결 · 노랑: 발전소", "water": "파랑: 급수 · 빨강: 단수 · 주황: 수압 부족 · 하늘색: 취수장·배수지",
 	"traffic": "도로 색: 초록 원활 → 빨강 정체", "landvalue": "빨강 낮음 → 초록 높음 (서비스·공원↑ 오염↓)",
 	"happiness": "빨강 불만 → 초록 행복", "pollution": "갈색: 산업 오염 범위 (주거지 근처 금지)",
-	"level": "연보라 Lv.1 → 진보라 최고 레벨", "fire": "주황: 소방서 커버리지", "police": "파랑: 경찰서 커버리지",
-	"health": "분홍: 병원 커버리지", "edu": "보라: 학교·대학 커버리지", "park": "초록: 공원·랜드마크 여가 범위",
+	"level": "연보라 1등급 → 진보라 최고 등급", "fire": "주황: 소방서 관할 구역", "police": "파랑: 경찰서 관할 구역",
+	"health": "분홍: 병원 진료권", "edu": "보라: 학교·대학 통학권", "park": "초록: 공원·랜드마크 여가 범위",
 	"zoning": "용도지역 (도시계획 색상): 노랑 계열 주거 · 주황 준주거 · 분홍~빨강 상업 · 보라 준공업",
 	"transit": "지하철·버스 노선. 초록: 역세권 500m (지가↑ · 용적률 최대 +30%) · 하늘색: 버스 정류장 300m",
 	"price": "주거 건물 평당 가격: 빨강 저렴 → 초록 고가 (지가·학군·역세권·신축)",
-	"school": "학군 점수: 학교·대학 커버리지 + 학원가(분홍 상가). 보라: 학교",
+	"school": "학군 점수: 학교·대학 통학권 + 학원가(분홍 상가). 보라: 학교",
 	"age": "초록 신축 → 노랑 → 갈색 노후 (재건축 대상)",
 	"flood": "파랑: 하천 범람 시 침수 위험 지역 · 초록: 빗물펌프장 보호 범위"
 }
@@ -371,7 +371,7 @@ func _build_top_left() -> void:
 	var b_econ := _icon_btn("money", Vector2(44, 44), "예산 · 세금 (F1)")
 	b_econ.pressed.connect(func(): _toggle_panel(_econ_panel))
 	hb.add_child(_reg(b_econ))
-	var b_ms := _icon_btn("milestone", Vector2(44, 44), "마일스톤 (F2)")
+	var b_ms := _icon_btn("milestone", Vector2(44, 44), "도시 등급 (F2)")
 	b_ms.pressed.connect(func(): _toggle_panel(_ms_panel))
 	hb.add_child(_reg(b_ms))
 	var b_st := _icon_btn("chart", Vector2(44, 44), "도시 통계: 인구 구조·집값·환경 (F3)")
@@ -448,7 +448,7 @@ func _build_dock() -> void:
 	info.add_theme_constant_override("separation", 2)
 	info.custom_minimum_size.x = 170
 	hb.add_child(info)
-	_lbl_city = _label("Neo Metropolia", 15)
+	_lbl_city = _label("한빛시", 15)
 	info.add_child(_lbl_city)
 	_lbl_date = _label("1일차 · 09:00", 12, TEXT_DIM)
 	info.add_child(_lbl_date)
@@ -486,10 +486,10 @@ func _build_dock() -> void:
 	# RCI demand
 	var rci := HBoxContainer.new()
 	rci.add_theme_constant_override("separation", 4)
-	rci.tooltip_text = "구역 수요 (R 주거 · C 상업 · I 산업 · O 업무)"
+	rci.tooltip_text = "용도별 수요 (주거 · 상업 · 공업 · 업무)"
 	rci.mouse_filter = Control.MOUSE_FILTER_PASS
 	hb.add_child(rci)
-	for it in [["r", "R", Color(0.30, 0.86, 0.36)], ["c", "C", Color(0.30, 0.56, 1.0)], ["i", "I", Color(0.98, 0.74, 0.16)], ["o", "O", Color(0.30, 0.86, 0.92)]]:
+	for it in [["r", "주", Color(0.30, 0.86, 0.36)], ["c", "상", Color(0.30, 0.56, 1.0)], ["i", "공", Color(0.98, 0.74, 0.16)], ["o", "업", Color(0.30, 0.86, 0.92)]]:
 		var col := VBoxContainer.new()
 		col.add_theme_constant_override("separation", 2)
 		col.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -652,11 +652,11 @@ func _select_category(cat: String) -> void:
 	match cat:
 		"roads":
 			_tray_title.text = "도로 — 클릭으로 시작점·끝점 지정 (교차 시 자동 교차로, 강 위는 자동 교량)"
-			_add_road_card("two_lane", RoadNetwork.RoadType.TWO_LANE, "2차선 도로")
-			_add_road_card("four_lane", RoadNetwork.RoadType.FOUR_LANE, "4차선 대로")
-			_add_road_card("expressway", RoadNetwork.RoadType.EXPRESSWAY, "도시고속화도로")
+			_add_road_card("two_lane", RoadNetwork.RoadType.TWO_LANE, "왕복 2차선")
+			_add_road_card("four_lane", RoadNetwork.RoadType.FOUR_LANE, "왕복 4차선")
+			_add_road_card("expressway", RoadNetwork.RoadType.EXPRESSWAY, "도시고속도로")
 			_add_road_card("highway", RoadNetwork.RoadType.SIX_LANE_HIGHWAY, "고속도로")
-			var up := _item_card("upgrade", "upgrade", "도로 업그레이드", "차액의 60%", "기존 도로를 클릭해 선택한 도로 등급으로 교체")
+			var up := _item_card("upgrade", "upgrade", "도로 확장", "차액의 60%", "기존 도로를 클릭해 선택한 도로 등급으로 교체")
 			up.pressed.connect(func(): _pick_item("upgrade"); tool_selected.emit("upgrade", _last_road))
 			_tray_items.add_child(up)
 			var ow := _item_card("oneway", "traffic", "일방통행", "₩%d" % CitySimulation.ONEWAY_COST, "도로를 클릭할 때마다 양방향 → 일방통행(정방향) → 일방통행(역방향) → 양방향\n일방통행은 교통 용량 +35%%, 대신 돌아가는 길이 생깁니다\n신호교차로(인도가 있는 3갈래 이상)는 신호 대기 시간이 경로에 반영됩니다")
@@ -762,17 +762,20 @@ func _select_category(cat: String) -> void:
 			_tray_title.text = "의료·복지 — 고령 인구가 늘수록 병원·노인복지관이 중요해집니다"
 			_add_build_card("hospital", "health")
 			_add_build_card("welfare", "health")
+			_add_build_card("community", "health")
 		"safety":
-			_tray_title.text = "안전 — 소방·치안 커버리지 안의 행복도·지가 상승"
+			_tray_title.text = "안전 — 소방서·경찰서 관할 구역 안의 행복도·지가 상승"
 			_add_build_card("fire", "fire")
 			_add_build_card("police", "police")
 		"edu":
 			_tray_title.text = "교육 — 교육받은 시민이 고급 주거·업무·첨단 산업을 키웁니다"
 			_add_build_card("school", "edu")
+			_add_build_card("library", "edu")
 			_add_build_card("university", "edu")
 		"park":
-			_tray_title.text = "공원 — 주변 지가와 행복도를 크게 높입니다"
+			_tray_title.text = "공원·생활 — 공원과 전통시장은 주변 지가와 행복도를 높입니다"
 			_add_build_card("park", "park")
+			_add_build_card("market", "city")
 		"landmark":
 			_tray_title.text = "랜드마크 — 넓은 범위의 여가·지가 보너스"
 			_add_build_card("landmark", "landmark")
@@ -796,7 +799,7 @@ func _add_build_card(btype: String, icon: String) -> void:
 	var tip := "%s\n건설비 ₩%s · 유지비 ₩%d/일" % [sp["name"], _fmt_num(sp["cost"]), sp["upkeep"]]
 	if sp["pow"] > 0.0: tip += "\n발전량 %d MW" % int(sp["pow"])
 	if sp["wat"] > 0.0: tip += "\n취수량 %d ㎥" % int(sp["wat"])
-	if sp.has("radius"): tip += "\n커버리지 반경 %dm" % int(sp["radius"])
+	if sp.has("radius"): tip += "\n서비스 반경 %dm" % int(sp["radius"])
 	if sp.has("gar"): tip += "\n쓰레기 처리 %d/일%s" % [int(sp["gar"]), (" · 저장 용량 %d" % int(sp["gar_store"])) if sp.has("gar_store") else ""]
 	if sp.has("sew"): tip += "\n하수 처리 %d ㎥" % int(sp["sew"])
 	if sp.has("nimby"): tip += "\n⚠ 기피시설: 반경 %dm 지가·행복도 하락" % int(sp["nimby"])
@@ -1182,7 +1185,7 @@ func _build_milestone_panel() -> void:
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 6)
 	_ms_panel.add_child(vb)
-	vb.add_child(_label("마일스톤", 15, Color(0.70, 0.88, 1.0)))
+	vb.add_child(_label("도시 등급", 15, Color(0.70, 0.88, 1.0)))
 	_ms_label = _label("", 12, TEXT_DIM)
 	vb.add_child(_ms_label)
 	_ms_progress = ProgressBar.new()
@@ -1204,9 +1207,9 @@ func _refresh_milestones() -> void:
 		_ms_label.text = "다음 단계 '%s'까지 인구 %s / %s · 보상 ₩%s" % [nxt["name"], _fmt_num(pop), _fmt_num(nxt["pop"]), _fmt_num(nxt["reward"])]
 	else:
 		_ms_progress.value = 100
-		_ms_label.text = "모든 마일스톤 달성!"
+		_ms_label.text = "최고 도시 등급 달성!"
 	if _sim.state["unlock_all"]:
-		_ms_label.text += "\n(데모 도시: 모든 건물 해금됨)"
+		_ms_label.text += "\n(예시 도시: 모든 건물 해금됨)"
 	for i in range(CitySimulation.MILESTONES.size()):
 		var m: Dictionary = CitySimulation.MILESTONES[i]
 		var unlocks: Array[String] = []
@@ -1248,7 +1251,7 @@ func _build_menu_panel() -> void:
 	_style_btn(b_new, Color(0.08, 0.40, 0.30))
 	b_new.pressed.connect(func(): _menu_panel.visible = false; new_city_requested.emit())
 	vb.add_child(b_new)
-	var b_demo := Button.new(); b_demo.text = "데모 도시 불러오기"; b_demo.custom_minimum_size = Vector2(220, 36)
+	var b_demo := Button.new(); b_demo.text = "예시 도시 불러오기"; b_demo.custom_minimum_size = Vector2(220, 36)
 	_style_btn(b_demo, BTN_BG)
 	b_demo.pressed.connect(func(): _menu_panel.visible = false; demo_requested.emit())
 	vb.add_child(b_demo)
@@ -1706,7 +1709,7 @@ func _refresh_inspector(b: Dictionary) -> void:
 	_insp_icon.set_icon(icon, Color(0.5, 0.85, 1.0))
 	var mx: int = sp.get("max_lvl", 1)
 	if b["zoned"]:
-		_insp_lvl.text = "%s   레벨 %d / %d" % ["★".repeat(b["level"]) + "☆".repeat(mx - b["level"]), b["level"], mx]
+		_insp_lvl.text = "%s   %d등급 / 최고 %d등급" % ["★".repeat(b["level"]) + "☆".repeat(mx - b["level"]), b["level"], mx]
 		_insp_bar.visible = true
 		_insp_bar.value = b["lvl_progress"] * 100.0 if b["level"] < mx else 100.0
 	else:
@@ -1715,7 +1718,7 @@ func _refresh_inspector(b: Dictionary) -> void:
 	var status := "운영 중"
 	if b["status"] == "planned": status = "사업 승인 · 착공 대기 (주거 수요 필요)"
 	elif b["status"] == "building": status = "건설 중..."
-	elif b["status"] == "burning": status = "화재 발생! (소방서 커버리지 필요)"
+	elif b["status"] == "burning": status = "화재 발생! (소방서 관할 밖)"
 	elif b["status"] == "abandoned": status = "버려짐"
 	var lines: Array[String] = []
 	lines.append("상태: %s" % status)
@@ -1754,7 +1757,7 @@ func _refresh_inspector(b: Dictionary) -> void:
 	if sp["wat"] > 0.0:
 		lines.append("취수량 %d ㎥" % int(sp["wat"]))
 	if sp.has("radius"):
-		lines.append("커버리지 반경 %dm · 유지비 ₩%d/일" % [int(sp["radius"]), sp["upkeep"]])
+		lines.append("서비스 반경 %dm · 유지비 ₩%d/일" % [int(sp["radius"]), sp["upkeep"]])
 	if ServiceFleet.UNITS.has(b["type"]) and _sim != null:
 		var vname: String = {"fire": "소방차", "hospital": "구급차", "police": "순찰차", "landfill": "청소차", "incinerator": "청소차"}[b["type"]]
 		var line := "%s %d/%d대 운행 중" % [vname, _sim.fleet.busy_units(int(b["id"])), int(ServiceFleet.UNITS[b["type"]])]
@@ -1781,7 +1784,7 @@ func _refresh_inspector(b: Dictionary) -> void:
 		lines.append("⚠ 산업 오염 피해")
 	_insp_stats.text = "\n".join(lines)
 	_insp_hist.text = "역사 건물: %s" % ("ON" if b["historical"] else "OFF")
-	_insp_hist.tooltip_text = "역사 건물로 지정하면 레벨이 고정되고 버려지지 않습니다"
+	_insp_hist.tooltip_text = "역사 건물로 지정하면 등급이 고정되고 버려지지 않습니다"
 
 # ---------------------------------------------------------------------------
 # Toasts

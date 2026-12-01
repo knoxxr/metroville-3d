@@ -38,14 +38,14 @@ const BUILDING_SPECS := {
 	"res_mid":   {"name": "다세대·빌라", "cost": 0, "upkeep": 0, "w": 14.6, "d": 22.6, "base_h": 9.4, "step_h": 2.7, "res": 30, "jobs": 0, "pow": -1.9, "wat": -2.0, "max_lvl": 4, "cat": "res", "far": 200, "cov": 0.40, "h_extra": 3.0},
 	"res_high":  {"name": "아파트", "cost": 0, "upkeep": 0, "w": 17.5, "d": 17.5, "base_h": 22.0, "step_h": 11.0, "res": 78, "jobs": 0, "pow": -3.6, "wat": -3.8, "max_lvl": 5, "cat": "res", "far": 250, "cov": 0.17},
 	"mixed":     {"name": "주상복합", "cost": 0, "upkeep": 0, "w": 21.0, "d": 21.0, "base_h": 19.0, "step_h": 9.0, "res": 52, "jobs": 22, "pow": -4.2, "wat": -3.8, "max_lvl": 4, "cat": "mixed", "far": 400, "cov": 0.24},
-	"com_low":   {"name": "근린 상가", "cost": 0, "upkeep": 0, "w": 13.5, "d": 13.5, "base_h": 7.5, "step_h": 2.5, "res": 0, "jobs": 14, "pow": -1.6, "wat": -1.2, "max_lvl": 3, "cat": "com", "far": 600, "cov": 0.60},
-	"com_high":  {"name": "상업 빌딩", "cost": 0, "upkeep": 0, "w": 19.5, "d": 19.5, "base_h": 30.0, "step_h": 18.0, "res": 0, "jobs": 60, "pow": -5.0, "wat": -3.2, "max_lvl": 3, "cat": "com", "far": 800, "cov": 0.36},
-	"office":    {"name": "업무 빌딩", "cost": 0, "upkeep": 0, "w": 21.0, "d": 21.0, "base_h": 40.0, "step_h": 24.0, "res": 0, "jobs": 80, "pow": -5.6, "wat": -2.6, "max_lvl": 3, "cat": "off", "far": 1000, "cov": 0.30},
+	"com_low":   {"name": "근린상가", "cost": 0, "upkeep": 0, "w": 13.5, "d": 13.5, "base_h": 7.5, "step_h": 2.5, "res": 0, "jobs": 14, "pow": -1.6, "wat": -1.2, "max_lvl": 3, "cat": "com", "far": 600, "cov": 0.60},
+	"com_high":  {"name": "상가 빌딩", "cost": 0, "upkeep": 0, "w": 19.5, "d": 19.5, "base_h": 30.0, "step_h": 18.0, "res": 0, "jobs": 60, "pow": -5.0, "wat": -3.2, "max_lvl": 3, "cat": "com", "far": 800, "cov": 0.36},
+	"office":    {"name": "오피스 빌딩", "cost": 0, "upkeep": 0, "w": 21.0, "d": 21.0, "base_h": 40.0, "step_h": 24.0, "res": 0, "jobs": 80, "pow": -5.6, "wat": -2.6, "max_lvl": 3, "cat": "off", "far": 1000, "cov": 0.30},
 	"ind":       {"name": "공장·창고", "cost": 0, "upkeep": 0, "w": 21.0, "d": 26.0, "base_h": 10.0, "step_h": 2.5, "res": 0, "jobs": 36, "pow": -4.4, "wat": -3.4, "max_lvl": 3, "cat": "ind", "far": 400, "cov": 0.70},
 	# Planned apartment complex (아파트 단지): placed as a site, developed by the market when housing demand is high
 	"apt_complex": {"name": "아파트 단지", "cost": 0, "upkeep": 0, "w": 96.0, "d": 72.0, "base_h": 42.0, "step_h": 9.0, "res": 900, "jobs": 14, "pow": -34.0, "wat": -36.0, "max_lvl": 3, "cat": "res", "far": 250, "cov": 0.15, "ms": 3, "complex": true},
 	# Environment & welfare (기피시설 have a NIMBY radius that lowers land value and happiness)
-	"landfill":    {"name": "위생 매립지", "cost": 6000, "upkeep": 90, "w": 62.0, "d": 50.0, "base_h": 6.0, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -2.0, "wat": -1.0, "gar": 150.0, "gar_store": 7000.0, "nimby": 520.0, "ms": 0},
+	"landfill":    {"name": "쓰레기 매립지", "cost": 6000, "upkeep": 90, "w": 62.0, "d": 50.0, "base_h": 6.0, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -2.0, "wat": -1.0, "gar": 150.0, "gar_store": 7000.0, "nimby": 520.0, "ms": 0},
 	"incinerator": {"name": "자원회수시설 (소각장)", "cost": 42000, "upkeep": 520, "w": 36.0, "d": 28.0, "base_h": 24.0, "step_h": 0.0, "res": 0, "jobs": 30, "pow": 60.0, "wat": -4.0, "gar": 330.0, "nimby": 420.0, "ms": 3},
 	"sewage":      {"name": "물재생센터 (하수처리장)", "cost": 12000, "upkeep": 180, "w": 50.0, "d": 40.0, "base_h": 7.0, "step_h": 0.0, "res": 0, "jobs": 20, "pow": -10.0, "wat": 0.0, "sew": 700.0, "nimby": 380.0, "ms": 3},
 	"drain_pump":  {"name": "빗물펌프장", "cost": 6000, "upkeep": 120, "w": 18.0, "d": 14.0, "base_h": 9.0, "step_h": 0.0, "res": 0, "jobs": 6, "pow": -6.0, "wat": 0.0, "svc": "drain", "radius": 460.0, "ms": 2},
@@ -54,16 +54,19 @@ const BUILDING_SPECS := {
 	"metro_station": {"name": "지하철역", "cost": 14000, "upkeep": 420, "w": 16.0, "d": 11.0, "base_h": 5.5, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -6.0, "wat": -1.0, "ms": 4, "transit": "metro"},
 	"wind":      {"name": "풍력 발전기", "cost": 3200, "upkeep": 80, "w": 9.0, "d": 9.0, "base_h": 40.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": 90.0, "wat": 0.0, "ms": 0},
 	"solar":     {"name": "태양광 발전소", "cost": 16000, "upkeep": 360, "w": 26.0, "d": 22.0, "base_h": 7.0, "step_h": 0.0, "res": 0, "jobs": 14, "pow": 420.0, "wat": 0.0, "ms": 2},
+	"market":    {"name": "전통시장", "cost": 9000, "upkeep": 150, "w": 40.0, "d": 28.0, "base_h": 8.0, "step_h": 0.0, "res": 0, "jobs": 45, "pow": -4.0, "wat": -2.0, "svc": "park", "radius": 320.0, "ms": 1, "tourism": 6},
+	"community": {"name": "행정복지센터 (주민센터)", "cost": 6000, "upkeep": 140, "w": 22.0, "d": 18.0, "base_h": 13.0, "step_h": 0.0, "res": 0, "jobs": 16, "pow": -3.0, "wat": -2.0, "svc": "welfare", "radius": 420.0, "ms": 1},
+	"library":   {"name": "공공도서관", "cost": 7000, "upkeep": 160, "w": 24.0, "d": 20.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -3.0, "wat": -1.0, "svc": "edu", "radius": 300.0, "ms": 2},
 	"cargo_terminal": {"name": "화물 터미널 (물류센터)", "cost": 18000, "upkeep": 260, "w": 46.0, "d": 34.0, "base_h": 11.0, "step_h": 0.0, "res": 0, "jobs": 60, "pow": -8.0, "wat": -2.0, "cargo": true, "ms": 2},
 	"reservoir": {"name": "배수지 (가압·저류)", "cost": 5000, "upkeep": 90, "w": 26.0, "d": 26.0, "base_h": 6.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": -3.0, "wat": 0.0, "reservoir": true, "ms": 1},
-	"water":     {"name": "취수 펌프장", "cost": 4000, "upkeep": 120, "w": 14.0, "d": 14.0, "base_h": 10.0, "step_h": 0.0, "res": 0, "jobs": 8, "pow": -8.0, "wat": 520.0, "ms": 0},
+	"water":     {"name": "취수장", "cost": 4000, "upkeep": 120, "w": 14.0, "d": 14.0, "base_h": 10.0, "step_h": 0.0, "res": 0, "jobs": 8, "pow": -8.0, "wat": 520.0, "ms": 0},
 	"fire":      {"name": "소방서", "cost": 7500, "upkeep": 200, "w": 17.0, "d": 15.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 20, "pow": -4.0, "wat": -4.0, "svc": "fire", "radius": 280.0, "ms": 1},
 	"police":    {"name": "경찰서", "cost": 8000, "upkeep": 220, "w": 17.0, "d": 15.0, "base_h": 13.0, "step_h": 0.0, "res": 0, "jobs": 22, "pow": -4.0, "wat": -3.0, "svc": "police", "radius": 280.0, "ms": 2},
 	"hospital":  {"name": "종합병원", "cost": 16000, "upkeep": 400, "w": 25.0, "d": 21.0, "base_h": 24.0, "step_h": 0.0, "res": 0, "jobs": 55, "pow": -10.0, "wat": -8.0, "svc": "health", "radius": 380.0, "ms": 1},
 	"school":    {"name": "초등학교", "cost": 9500, "upkeep": 240, "w": 21.0, "d": 17.0, "base_h": 11.0, "step_h": 0.0, "res": 0, "jobs": 28, "pow": -5.0, "wat": -5.0, "svc": "edu", "radius": 260.0, "ms": 2},
-	"university":{"name": "국립 대학교", "cost": 32000, "upkeep": 700, "w": 32.0, "d": 26.0, "base_h": 20.0, "step_h": 0.0, "res": 0, "jobs": 90, "pow": -16.0, "wat": -12.0, "svc": "edu", "radius": 560.0, "ms": 4},
-	"park":      {"name": "도시 공원", "cost": 3600, "upkeep": 60, "w": 21.0, "d": 21.0, "base_h": 4.0, "step_h": 0.0, "res": 0, "jobs": 3, "pow": -0.5, "wat": -1.0, "svc": "park", "radius": 160.0, "ms": 0},
-	"landmark":  {"name": "메트로 스카이 타워", "cost": 60000, "upkeep": 800, "w": 26.0, "d": 26.0, "base_h": 112.0, "step_h": 0.0, "res": 0, "jobs": 140, "pow": -18.0, "wat": -10.0, "svc": "park", "radius": 420.0, "ms": 5}
+	"university":{"name": "대학교", "cost": 32000, "upkeep": 700, "w": 32.0, "d": 26.0, "base_h": 20.0, "step_h": 0.0, "res": 0, "jobs": 90, "pow": -16.0, "wat": -12.0, "svc": "edu", "radius": 560.0, "ms": 4},
+	"park":      {"name": "근린공원", "cost": 3600, "upkeep": 60, "w": 21.0, "d": 21.0, "base_h": 4.0, "step_h": 0.0, "res": 0, "jobs": 3, "pow": -0.5, "wat": -1.0, "svc": "park", "radius": 160.0, "ms": 0},
+	"landmark":  {"name": "스카이타워 (랜드마크)", "cost": 60000, "upkeep": 800, "w": 26.0, "d": 26.0, "base_h": 112.0, "step_h": 0.0, "res": 0, "jobs": 140, "pow": -18.0, "wat": -10.0, "svc": "park", "radius": 420.0, "ms": 5}
 }
 
 const ZONED_TYPES := ["res_low", "res_mid", "res_high", "mixed", "com_low", "com_high", "office", "ind", "apt_complex"]
@@ -91,14 +94,14 @@ const ROAD_MS := {0: 0, 1: 1, 2: 3, 3: 2}
 const ZONE_MS := {1: 0, 3: 0, 6: 0, 7: 1, 2: 3, 4: 3, 8: 3, 5: 4}
 
 const MILESTONES := [
-	{"pop": 0,     "name": "개척지",       "reward": 0},
-	{"pop": 350,   "name": "작은 마을",     "reward": 10000},
-	{"pop": 1100,  "name": "번영하는 마을", "reward": 20000},
-	{"pop": 2800,  "name": "읍내",         "reward": 30000},
-	{"pop": 6000,  "name": "소도시",       "reward": 45000},
-	{"pop": 12000, "name": "도시",         "reward": 70000},
-	{"pop": 24000, "name": "대도시",       "reward": 110000},
-	{"pop": 48000, "name": "메트로폴리스", "reward": 200000}
+	{"pop": 0,     "name": "자연부락",     "reward": 0},
+	{"pop": 350,   "name": "마을(리)",     "reward": 10000},
+	{"pop": 1100,  "name": "면 소재지",     "reward": 20000},
+	{"pop": 2800,  "name": "읍",           "reward": 30000},
+	{"pop": 6000,  "name": "시 승격",       "reward": 45000},
+	{"pop": 12000, "name": "중견 도시",     "reward": 70000},
+	{"pop": 24000, "name": "대도시(50만)", "reward": 110000},
+	{"pop": 48000, "name": "광역시",       "reward": 200000}
 ]
 
 const MAP_RES: int = 512
@@ -234,7 +237,7 @@ func _init() -> void:
 func _reset_state() -> void:
 	state = {
 		"mode": "demo",
-		"city_name": "Neo Metropolia",
+		"city_name": "한빛시",
 		"day": 1,
 		"time_hours": 9.0,
 		"treasury": 70000,
@@ -407,7 +410,7 @@ func new_city() -> void:
 	_clear_all()
 	_reset_state()
 	state["mode"] = "new"
-	state["city_name"] = "새 도시"
+	state["city_name"] = "새빛시"
 	state["treasury"] = START_MONEY
 	state["time_hours"] = 8.0
 	state["day"] = 9   # 1 March: the new city starts with the school year
@@ -2649,7 +2652,7 @@ func can_buy_tile(t: Vector2i) -> String:
 	if not adj:
 		return "소유한 토지와 맞닿아 있어야 합니다"
 	if owned_tiles.size() >= max_tiles():
-		return "다음 마일스톤에서 더 매입할 수 있습니다 (현재 최대 %d칸)" % max_tiles()
+		return "다음 도시 등급에서 더 매입할 수 있습니다 (현재 최대 %d칸)" % max_tiles()
 	if state["treasury"] < tile_cost(t):
 		return "자금 부족 (₩%d 필요)" % tile_cost(t)
 	return ""
@@ -2897,6 +2900,12 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			continue
 		var did: int = districts.at(b["pos"]) if not districts.cells.is_empty() else 0
 		b["did"] = did
+		if b["type"] == "res_low" or b["type"] == "com_low":
+			# 역사문화지구: houses and shops are (re)built as hanok
+			var hk: bool = did > 0 and districts.policy_on(did, "heritage")
+			if bool(b.get("hanok", false)) != hk:
+				b["hanok"] = hk
+				building_updated.emit(b)
 		if b["type"] == "ind":
 			var ds := districts.spec_of(did) if did > 0 else ""
 			if str(b.get("dspec", "")) != ds:
@@ -3315,6 +3324,10 @@ func _tourism_income() -> int:
 		if (d["policies"] as Dictionary).has("heritage"):
 			var st: Dictionary = district_stats.get(int(d["id"]), {})
 			t += int(st.get("buildings", 0)) * 18
+	# traditional markets draw visitors (more in a bigger city)
+	for b in buildings:
+		if b["type"] == "market" and b["status"] == "active":
+			t += int(float(BUILDING_SPECS["market"]["tourism"]) * sqrt(maxf(1.0, float(state["population"]))))
 	return t
 
 func _update_district_stats() -> void:
@@ -3429,7 +3442,7 @@ func _update_milestones(silent: bool) -> void:
 		var m: Dictionary = MILESTONES[state["milestone"]]
 		if not silent:
 			state["treasury"] += m["reward"]
-			push_news("마일스톤 달성: %s! 보상 ₩%d · 새 건물이 해금되었습니다." % [m["name"], m["reward"]], state["event_pos"], -1, "milestone")
+			push_news("도시 등급 상승: %s! 보상 ₩%d · 새 건물이 해금되었습니다." % [m["name"], m["reward"]], state["event_pos"], -1, "milestone")
 			milestone_reached.emit(state["milestone"])
 
 func push_news(text: String, pos: Vector3, bid: int, kind: String) -> void:
@@ -3600,7 +3613,7 @@ func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) ->
 				q = [0, serial]
 			var queued: bool = v.has("qslot") and int(v.get("qserial", -1)) == serial
 			var slot: int = int(v["qslot"]) if queued else int(q[0])
-			var t_stop := 1.0 - (5.0 + 7.5 * float(slot)) / maxf(8.0, float(seg["length"]))
+			var t_stop := maxf(0.05, 1.0 - (roads.stop_offset(end_n) + 7.5 * float(slot)) / maxf(8.0, float(seg["length"])))
 			if t_prev <= t_stop + 0.0001 and float(v["t"]) > t_stop:
 				if not queued:
 					# joins the back of the queue
