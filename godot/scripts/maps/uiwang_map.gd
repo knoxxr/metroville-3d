@@ -3,46 +3,13 @@ extends RefCounted
 
 # 의왕시 (Uiwang-si, Gyeonggi-do) as a playable example city, laid out on its real geography.
 # Local coordinates: metres from 의왕시청 (고천동), x = east, y = north (world z = centre - y).
-# Positions come from map coordinates (37.3447°N 126.9683°E = origin, 1° lat ≈ 111 km, 1° lon ≈ 88.5 km)
-# and are rounded; heights are relative so the lowlands sit ~20 m above the game's water level.
+# Terrain: real elevation data (SRTM), baked into data/terrain_v3_uiwang.bin by tools/geo/uiwang_terrain.py,
+# with heights taken relative to the local stream level so 안양천 · 학의천 · 황구지천 and the two reservoirs
+# sit at the game's water level. Summits, lakes and streams found in the data are in UiwangGeo.
+# Positions of roads, stations and buildings come from map coordinates (37.3447°N 126.9683°E = origin,
+# 1° lat ≈ 111 km, 1° lon ≈ 88.5 km) and are rounded.
 
 const ORIGIN_LATLON := Vector2(37.3447, 126.9683)
-
-# Mountains: [x, y, height above the plain (m), radius (m), name]
-const PEAKS := [
-	[-1900.0, 2300.0, 300.0, 1150.0, "모락산"],
-	[2200.0, -1950.0, 150.0, 850.0, "오봉산"],
-	[5400.0, 1900.0, 470.0, 1750.0, "백운산"],
-	[6400.0, 3800.0, 360.0, 1350.0, "바라산"],
-	[5500.0, 6200.0, 440.0, 1600.0, "청계산(국사봉)"],
-	[4800.0, 8600.0, 520.0, 1900.0, "청계산"],
-	[5600.0, -1700.0, 470.0, 1800.0, "광교산"],
-	[3600.0, 200.0, 170.0, 950.0, ""],
-	[3900.0, 4700.0, 120.0, 750.0, ""],
-	[-6200.0, 2700.0, 400.0, 1900.0, "수리산"],
-	[-500.0, 11000.0, 560.0, 2800.0, "관악산"],
-	[-3600.0, -6500.0, 160.0, 1400.0, ""],
-	[1800.0, -6800.0, 120.0, 1300.0, ""],
-	[8200.0, -500.0, 380.0, 2200.0, ""],
-]
-
-# Lakes: [x, y, radius, stretch x, stretch y, name]
-const LAKES := [
-	[2750.0, 3550.0, 560.0, 1.9, 0.85, "백운호수"],
-	[-1150.0, -3250.0, 520.0, 1.0, 1.2, "왕송호수"],
-]
-
-# Streams (polylines, upstream → downstream)
-const STREAMS := [
-	["학의천", [[2350.0, 4300.0], [1900.0, 4800.0], [1250.0, 5300.0], [600.0, 5800.0], [0.0, 6300.0], [-800.0, 6900.0], [-1800.0, 7600.0], [-2700.0, 8400.0]]],
-	["황구지천", [[-1150.0, -3800.0], [-1350.0, -4600.0], [-1700.0, -5600.0], [-1900.0, -6800.0], [-2050.0, -8400.0]]],
-	["오전천", [[-1250.0, 1300.0], [-1450.0, 2500.0], [-1750.0, 3600.0], [-2350.0, 4800.0], [-3100.0, 6100.0], [-3600.0, 8400.0]]],
-	["왕곡천", [[1500.0, -1500.0], [800.0, -2200.0], [-150.0, -2850.0], [-700.0, -3150.0]]],
-]
-
-# Game height → real elevation above sea level for labels (the plain sits near 40 m in reality)
-static func real_height(game_h: float) -> float:
-	return 40.0 + (game_h - 34.0) * 1.1
 
 # Surface railways: 경부선 (수도권 전철 1호선) along the western edge past 의왕역 and 왕송호수, and the
 # freight siding into 의왕ICD. Stations: [x, y, name]
@@ -71,77 +38,31 @@ static func _poly_dist(p: Vector2, pts: Array) -> float:
 		d = minf(d, _seg_dist(p, Vector2(pts[i][0], pts[i][1]), Vector2(pts[i + 1][0], pts[i + 1][1])))
 	return d
 
-# The shape data flattened into packed arrays once (worker threads building the grid only read these)
-static var _pk := PackedFloat32Array()   # x, y, height, radius per peak
-static var _sg := PackedFloat32Array()   # ax, ay, bx, by per stream segment
-static var _lk := PackedFloat32Array()   # x, y, radius, sx, sy per lake
-
+# The terrain is the baked real-elevation grid; nothing to precompute
 static func prepare() -> void:
-	if not _pk.is_empty():
-		return
-	var pk := PackedFloat32Array()
-	for p in PEAKS:
-		pk.append_array([float(p[0]), float(p[1]), float(p[2]), float(p[3])])
-	var sg := PackedFloat32Array()
-	for s in STREAMS:
-		var pts: Array = s[1]
-		for i in range(pts.size() - 1):
-			sg.append_array([float(pts[i][0]), float(pts[i][1]), float(pts[i + 1][0]), float(pts[i + 1][1])])
-	var lk := PackedFloat32Array()
-	for l in LAKES:
-		lk.append_array([float(l[0]), float(l[1]), float(l[2]), float(l[3]), float(l[4])])
-	_sg = sg
-	_lk = lk
-	_pk = pk
+	pass
 
-# Analytic height at a world position
+# Height at a world position (beyond the map: the nearest edge height, the outer ring adds distant ranges)
 static func height(wx: float, wz: float) -> float:
-	var pk := _pk
-	var sg := _sg
-	var lk := _lk
-	var x := wx - TerrainField.WORLD_CENTER
-	var y := TerrainField.WORLD_CENTER - wz
-	var p := Vector2(x, y)
-	# lowland plain with gentle undulation, rising a little towards the outskirts
-	var h := 34.0 + sin(x * 0.0021 + 0.7) * 3.0 + cos(y * 0.0017 - 0.4) * 3.5 + sin((x + y) * 0.0049) * 1.6
-	h += absf(sin(x * 0.0052 - y * 0.0038)) * 5.0 * TerrainField._sstep((p.length() - 2500.0) / 3000.0)
-	# mountains: rounded massifs roughened with ridges
-	var ridge := -1.0
-	for i in range(0, pk.size(), 4):
-		var d := p.distance_to(Vector2(pk[i], pk[i + 1]))
-		var r: float = pk[i + 3]
-		if d < r:
-			var t := 1.0 - d / r
-			if ridge < 0.0:
-				ridge = TerrainField._ridged(wx, wz)
-			h += pk[i + 2] * t * t * (3.0 - 2.0 * t) * (0.72 + 0.28 * ridge)
-	# valleys and streams
-	var ds := INF
-	for i in range(0, sg.size(), 4):
-		ds = minf(ds, Geometry2D.get_closest_point_to_segment(p, Vector2(sg[i], sg[i + 1]), Vector2(sg[i + 2], sg[i + 3])).distance_to(p))
-	if ds < 600.0:
-		h = TerrainField._carve_valley(h, ds, 9.0, 260.0, 9.0)
-	# lakes sit in shallow basins
-	for i in range(0, lk.size(), 5):
-		var lx: float = x - lk[i]
-		var ly: float = y - lk[i + 1]
-		var bd := Vector2(lx * lk[i + 3], ly * lk[i + 4]).length() / lk[i + 2]
-		if bd < 2.2:
-			h = lerpf(minf(h, 22.0), h, TerrainField._sstep((bd - 1.0) / 1.2))
-		h = TerrainField._lake(h, lx, -ly, lk[i + 2], lk[i + 3], lk[i + 4], 8.0)
-	return maxf(4.0, h)
+	if not TerrainField.is_ready():
+		return 30.0
+	return TerrainField.sample_height(clampf(wx, 0.0, TerrainField.WORLD_SIZE), clampf(wz, 0.0, TerrainField.WORLD_SIZE))
 
-# Pedestrian / bike paths along the streams and around the lakes (local coords)
+# Pedestrian / bike paths along the streams and around the reservoirs (local coords)
 static func paths() -> Array:
 	var out: Array = []
-	for s in STREAMS:
+	for s in UiwangGeo.STREAMS:
 		out.append(s[1])
-	for lk in LAKES:
+	for lk in UiwangGeo.LAKES:
 		var ring: Array = []
-		for k in range(41):
-			var a := TAU * float(k) / 40.0
-			var r: float = float(lk[2]) * 1.22
-			ring.append([float(lk[0]) + cos(a) * r / float(lk[3]), float(lk[1]) + sin(a) * r / float(lk[4])])
+		var c := to_world(float(lk[0]), float(lk[1]))
+		for k in range(49):
+			var a := TAU * float(k % 48) / 48.0
+			var d := Vector2(cos(a), sin(a))
+			var r := 30.0
+			while r < 900.0 and TerrainField.is_water(c.x + d.x * r, c.y - d.y * r):
+				r += 10.0
+			ring.append([float(lk[0]) + d.x * (r + 6.0), float(lk[1]) + d.y * (r + 6.0)])
 		out.append(ring)
 	return out
 
@@ -285,7 +206,7 @@ static func build(sim: CitySimulation) -> void:
 		[-2300, 200, 450, 400, 150, -10, "two_lane"],     # 오전 산업단지
 		[250, 3900, 1100, 1200, 280, 8, "two_lane"],      # 내손동
 		[1250, 5900, 900, 600, 240, -25, "two_lane"],     # 포일동 (포일지구 · 인덕원 IT밸리)
-		[2600, 4700, 600, 450, 130, 35, "two_lane"],      # 청계동 전원 주택가
+		[2720, 4680, 420, 400, 130, 35, "two_lane"],      # 청계동 전원 주택가 (학의천 동쪽 둔덕)
 		[3150, 2450, 800, 600, 270, 20, "two_lane"],      # 학의동 백운밸리
 		[-800, -2050, 1000, 700, 250, 22, "two_lane"],    # 부곡동 (의왕역 생활권)
 		[-2150, -1150, 600, 600, 270, 5, "two_lane"],     # 월암지구
@@ -314,7 +235,7 @@ static func build(sim: CitySimulation) -> void:
 		[300, 3950, 120, "com_high"], [-150, 4400, 160, "res_mid"], [0, 3300, 120, "com_low"],                 # 내손동
 		[-350, 3800, 200, "res_mid"],
 		[1000, 6100, 200, "office"], [800, 5800, 110, "com_high"],                                             # 포일동
-		[2600, 4700, 300, "res_low"], [2250, 3600, 180, "com_low"],                                            # 청계동 · 백운호수
+		[2700, 4700, 220, "res_low"], [2250, 3600, 180, "com_low"],                                            # 청계동 · 백운호수
 		[3400, 2900, 120, "com_low"],                                                                          # 백운밸리
 		[-1100, -2350, 200, "res_mid"], [-1500, -2350, 150, "com_low"], [-300, -2450, 170, "res_low"],         # 부곡동
 		[450, -3650, 300, "ind"],                                                                              # 의왕ICD
@@ -350,7 +271,7 @@ static func build(sim: CitySimulation) -> void:
 		# 기반시설: 전력은 한전 변전소로 받고, 상수는 광역상수도(K-water)와 호수 취수
 		["substation", -2500, -500, "신의왕변전소"], ["substation", 1700, -3900, ""], ["substation", 1900, 1300, ""], ["substation", -600, 4700, ""], ["substation", 2000, 5300, ""],
 		["kwater", -600, 1500, "광역상수도 배수지"], ["kwater", 900, 4500, ""], ["kwater", -1400, -1800, ""], ["kwater", 3500, 3300, ""], ["kwater", 1800, 6200, ""],
-		["water", -700, -2950, ""], ["water", 2350, 4000, ""],
+		["water", -1600, -4300, "왕송호수 취수장"], ["water", 2800, 3800, ""],
 		["reservoir", 1600, -1400, ""], ["reservoir", 2300, 1500, ""], ["reservoir", 1900, 5900, ""],
 		["sewage_regional", -1600, -4400, "의왕 물재생센터"], ["sewage_regional", -1500, 6000, "안양 박달 물재생센터 (광역)"], ["sewage", 2000, 2000, ""], ["sewage", -2700, -200, ""],
 		["incinerator", 1300, -4100, "의왕 자원회수시설"], ["incinerator", -1300, 5800, "안양 자원회수시설 (광역)"], ["incinerator", -2800, 0, ""], ["incinerator", 2300, -4300, ""], ["landfill", 2200, -3300, ""],

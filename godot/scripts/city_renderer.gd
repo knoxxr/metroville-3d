@@ -660,19 +660,19 @@ func build_map_labels() -> void:
 	_map_labels.name = "MapLabels"
 	add_child(_map_labels)
 	var items: Array = []
-	for pk in UiwangMap.PEAKS:
-		if str(pk[4]) != "":
-			var p2 := UiwangMap.to_world(pk[0], pk[1])
-			var h := TerrainField.sample_height(p2.x, p2.y)
-			items.append([str(pk[4]) + "\n%dm" % int(UiwangMap.real_height(h)), Vector3(p2.x, h + 60.0, p2.y), Color(0.85, 1.0, 0.8)])
-	for lk in UiwangMap.LAKES:
+	for pk in UiwangGeo.PEAKS:
+		var p2 := UiwangMap.to_world(pk[0], pk[1])
+		var h := TerrainField.sample_height(p2.x, p2.y)
+		items.append([str(pk[3]) + "\n%dm" % int(pk[2]), Vector3(p2.x, h + 60.0, p2.y), Color(0.85, 1.0, 0.8)])
+	for lk in UiwangGeo.LAKES:
 		var p3 := UiwangMap.to_world(lk[0], lk[1])
-		items.append([str(lk[5]), Vector3(p3.x, TerrainField.WATER_LEVEL + 25.0, p3.y), Color(0.75, 0.9, 1.0)])
-	for s in UiwangMap.STREAMS:
+		items.append([str(lk[3]), Vector3(p3.x, TerrainField.WATER_LEVEL + 25.0, p3.y), Color(0.75, 0.9, 1.0)])
+	for s in UiwangGeo.STREAMS:
 		var pts: Array = s[1]
-		var m: Array = pts[pts.size() / 2]
-		var p4 := UiwangMap.to_world(m[0], m[1])
-		items.append([str(s[0]), Vector3(p4.x, TerrainField.sample_height(p4.x, p4.y) + 20.0, p4.y), Color(0.7, 0.85, 1.0)])
+		for f in [0.3, 0.75]:
+			var m: Array = pts[int(pts.size() * f)]
+			var p4 := UiwangMap.to_world(m[0], m[1])
+			items.append([str(s[0]), Vector3(p4.x, TerrainField.sample_height(p4.x, p4.y) + 20.0, p4.y), Color(0.7, 0.85, 1.0)])
 	for it in items:
 		var lb := Label3D.new()
 		lb.text = it[0]
