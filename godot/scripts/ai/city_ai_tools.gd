@@ -622,7 +622,7 @@ func zone_area(args: Dictionary) -> Dictionary:
 		return {"ok": false, "error": "알 수 없는 용도지역: " + zk}
 	var z: int = ZONE_KEYS[zk]
 	if not sim.is_zone_unlocked(z):
-		return {"ok": false, "error": "%s 용도는 아직 잠겨 있습니다 (마일스톤 필요)" % ZONE_LABELS[zk]}
+		return {"ok": false, "error": "%s 용도는 아직 잠겨 있습니다 (도시 등급이 더 올라야 함)" % ZONE_LABELS[zk]}
 	var c := to_world(_num(args, "x", 0.0), _num(args, "y", 0.0))
 	var r := clampf(_num(args, "radius", 100.0), 20.0, 600.0)
 	if not sim.is_owned(c):

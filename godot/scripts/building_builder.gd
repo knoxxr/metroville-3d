@@ -68,6 +68,10 @@ var mat_awnings: Array[StandardMaterial3D] = []
 var mat_roofs: Array[StandardMaterial3D] = []
 var mat_containers: Array[StandardMaterial3D] = []
 var mat_greenhouse: StandardMaterial3D
+var mat_giwa: StandardMaterial3D        # 기와: dark grey roof tile
+var mat_plaster: StandardMaterial3D     # 한옥 회벽 / 창호지
+var mat_timber: StandardMaterial3D      # 한옥 기둥·인방
+var mat_stone_base: StandardMaterial3D  # 기단·담장 돌
 var mat_cars: Array[StandardMaterial3D] = []
 
 var mat_street_tree_fol: ShaderMaterial
@@ -145,8 +149,16 @@ func build_building(b: Dictionary) -> Node3D:
 					_:
 						_build_factory_detail(root, w * 0.92, d * 0.86, h, style)
 						_build_ind_yard(root, w, d, rng)
-			"res_low": _build_house(root, w, d, h, style, lvl, rng)
-			"com_low": _build_shop(root, w, d, h, style, rng)
+			"res_low":
+				if b.get("hanok", false): _build_hanok(root, w, d, false, rng)
+				else: _build_house(root, w, d, h, style, lvl, rng)
+			"com_low":
+				if b.get("hanok", false): _build_hanok(root, w, d, true, rng)
+				elif is_gas_station(b): _build_gas_station(root, w, d)
+				else: _build_shop(root, w, d, h, style, rng)
+			"market": _build_market(root, w, d, rng)
+			"community": _build_community(root, w, d, h)
+			"library": _build_library(root, w, d, h)
 			"res_high": _build_apartment(root, w, d, h, pick_facade_mat(b), style, rng)
 			"res_mid": _build_villa(root, w, d, h, style, rng)
 			"mixed": _build_mixed(root, w, d, h, pick_facade_mat(b), style, rng)
@@ -278,6 +290,8 @@ func _gable(root: Node3D, center: Vector3, along_x: float, across: float, rise: 
 func _korean_details(root: Node3D, b: Dictionary, w: float, d: float, h: float, rng: RandomNumberGenerator) -> void:
 	var t: String = b["type"]
 	var idh: int = (int(b["id"]) * 2654435761) % 1000
+	if b.get("hanok", false) or is_gas_station(b):
+		return
 	if (t == "com_low" or t == "mixed" or t == "com_high") and b["status"] == "active":
 		var words: Array = HAGWON_WORDS if b.get("hagwon", false) else SHOP_WORDS
 		var n := 1 if t == "com_high" else 2
@@ -310,6 +324,177 @@ func _korean_details(root: Node3D, b: Dictionary, w: float, d: float, h: float, 
 		spawn_box(root, Vector3(w * 0.25, top - 0.5, cz), Vector3(1.2, 1.0, 1.2), 0.0, mat_roof_dark)
 		spawn_box(root, Vector3(w * 0.25, top + 2.4, cz), Vector3(0.32, 4.8, 0.32), 0.0, mat_neon_red)
 		spawn_box(root, Vector3(w * 0.25, top + 3.5, cz), Vector3(2.2, 0.32, 0.32), 0.0, mat_neon_red)
+
+# A roadside filling station on roughly one neighbourhood-shop lot in fourteen
+static func is_gas_station(b: Dictionary) -> bool:
+	return b["type"] == "com_low" and not b.get("hanok", false) and (int(b["id"]) * 7919) % 14 == 3
+
+# Flat Hangul sign board (horizontal), facing +z of the building
+func _sign_board(root: Node3D, text: String, pos: Vector3, width: float, mat: Material, font: int = 64) -> void:
+	spawn_box(root, pos, Vector3(width, 1.3, 0.25), 0.0, mat)
+	var lb := Label3D.new()
+	lb.text = text
+	lb.font_size = font
+	lb.pixel_size = 0.012
+	lb.outline_size = 8
+	lb.outline_modulate = Color(0, 0, 0, 0.5)
+	lb.position = pos + Vector3(0, 0, 0.14)
+	lb.visibility_range_end = 400.0
+	root.add_child(lb)
+
+# 기와지붕 (팔작지붕 느낌): gabled tile roof with hipped ends, white-edged ridge and upturned eave corners
+func _hanok_roof(root: Node3D, c: Vector3, ln: float, dp: float, rise: float) -> void:
+	var main := PrismMesh.new()
+	main.size = Vector3(dp, rise, ln)
+	var m := add_mesh_node(root, "Giwa", main, mat_giwa)
+	m.position = c + Vector3(0, rise * 0.5, 0)
+	m.rotation.y = PI * 0.5
+	for s in [-1.0, 1.0]:
+		var hip := PrismMesh.new()
+		hip.size = Vector3(dp * 0.98, rise * 0.62, dp * 0.42)
+		var hn := add_mesh_node(root, "GiwaHip", hip, mat_giwa)
+		hn.position = c + Vector3(s * (ln * 0.5 + dp * 0.12), rise * 0.31, 0)
+	# ridge (용마루) with white mortar edge
+	spawn_box(root, c + Vector3(0, rise + 0.12, 0), Vector3(ln * 0.92, 0.3, 0.42), 0.0, mat_giwa)
+	spawn_box(root, c + Vector3(0, rise - 0.02, 0), Vector3(ln * 0.92, 0.08, 0.5), 0.0, mat_plaster)
+	# upturned eave corners (추녀)
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			spawn_beam(root, c + Vector3(sx * ln * 0.42, 0.25, sz * dp * 0.36), c + Vector3(sx * (ln * 0.5 + dp * 0.2), 0.75, sz * (dp * 0.5 + 0.25)), 0.32, mat_giwa)
+
+# 한옥: stone plinth, timber posts, plastered walls with lattice doors, tiled roof, stone wall and gate.
+# shop = 한옥 상가 (open front with a wooden sign board, like Insadong / Bukchon)
+func _build_hanok(root: Node3D, w: float, d: float, shop: bool, rng: RandomNumberGenerator) -> void:
+	var bw := w * (0.80 if shop else 0.62)
+	var bd := d * (0.46 if shop else 0.38)
+	var bz := d * 0.5 - bd * 0.5 - (1.4 if shop else d * 0.22)
+	var wall_h := 2.8
+	spawn_box(root, Vector3(0, 0.3 + 0.3, bz), Vector3(bw + 0.8, 0.6, bd + 0.8), 0.0, mat_stone_base)   # 기단
+	var y0 := 0.9
+	spawn_box(root, Vector3(0, y0 + wall_h * 0.5, bz), Vector3(bw, wall_h, bd), 0.0, mat_plaster)
+	# posts & lintels
+	var nposts := maxi(3, int(bw / 2.6))
+	for i in range(nposts + 1):
+		var px := -bw * 0.5 + bw * float(i) / float(nposts)
+		for sz in [-1.0, 1.0]:
+			spawn_box(root, Vector3(px, y0 + wall_h * 0.5, bz + sz * (bd * 0.5 + 0.02)), Vector3(0.28, wall_h, 0.28), 0.0, mat_timber)
+	for sz in [-1.0, 1.0]:
+		spawn_box(root, Vector3(0, y0 + wall_h - 0.2, bz + sz * (bd * 0.5 + 0.04)), Vector3(bw, 0.3, 0.2), 0.0, mat_timber)
+	# lattice door panels (창호) on the front
+	for i in range(nposts):
+		var px := -bw * 0.5 + bw * (float(i) + 0.5) / float(nposts)
+		spawn_box(root, Vector3(px, y0 + 1.15, bz + bd * 0.5 + 0.05), Vector3(bw / float(nposts) * 0.7, 1.9, 0.06), 0.0, mat_wood_bench if shop else mat_timber)
+	# 툇마루 (wooden veranda) for houses
+	if not shop:
+		spawn_box(root, Vector3(0, y0 + 0.05, bz + bd * 0.5 + 0.6), Vector3(bw * 0.9, 0.12, 1.0), 0.0, mat_wood_bench)
+	_hanok_roof(root, Vector3(0, y0 + wall_h, bz), bw + 1.6, bd + 2.0, 1.9 + bd * 0.08)
+	if shop:
+		_sign_board(root, ["전통찻집", "한과", "공예방", "전통주", "한복대여", "도자기", "국밥"][rng.randi_range(0, 6)], Vector3(0, y0 + wall_h - 0.9, bz + bd * 0.5 + 0.35), minf(bw * 0.5, 5.0), mat_timber, 72)
+		return
+	# ㄱ자 wing on larger lots
+	if w > 13.0 and rng.randf() < 0.6:
+		var ww := bd * 0.9
+		var wd := bw * 0.45
+		var wx := bw * 0.5 - ww * 0.5
+		var wz := bz + bd * 0.5 + wd * 0.5
+		spawn_box(root, Vector3(wx, 0.6, wz), Vector3(ww + 0.6, 0.6, wd + 0.6), 0.0, mat_stone_base)
+		spawn_box(root, Vector3(wx, y0 + wall_h * 0.5, wz), Vector3(ww, wall_h, wd), 0.0, mat_plaster)
+		var wing := PrismMesh.new()
+		wing.size = Vector3(ww + 1.6, 1.6, wd + 0.6)
+		var wn := add_mesh_node(root, "GiwaWing", wing, mat_giwa)
+		wn.position = Vector3(wx, y0 + wall_h + 0.8, wz)
+	# 담장: stone wall with tiled coping, and a gate (대문) on the street side
+	var gate_w := 2.6
+	for side in [-1.0, 1.0]:
+		var seg_len := (w - gate_w) * 0.5 - 0.4
+		var sx: float = side * (gate_w * 0.5 + seg_len * 0.5)
+		spawn_box(root, Vector3(sx, 0.3 + 0.8, d * 0.5 - 0.4), Vector3(seg_len, 1.6, 0.45), 0.0, mat_stone_base)
+		spawn_box(root, Vector3(sx, 0.3 + 1.7, d * 0.5 - 0.4), Vector3(seg_len + 0.2, 0.22, 0.75), 0.0, mat_giwa)
+		spawn_box(root, Vector3(side * (w * 0.5 - 0.4), 0.3 + 0.8, 0), Vector3(0.45, 1.6, d - 0.8), 0.0, mat_stone_base)
+		spawn_box(root, Vector3(side * (w * 0.5 - 0.4), 0.3 + 1.7, 0), Vector3(0.75, 0.22, d - 0.8), 0.0, mat_giwa)
+	var gate := PrismMesh.new()
+	gate.size = Vector3(1.4, 0.9, gate_w + 1.0)
+	var gn := add_mesh_node(root, "GateRoof", gate, mat_giwa)
+	gn.position = Vector3(0, 0.3 + 2.9, d * 0.5 - 0.4)
+	gn.rotation.y = PI * 0.5
+	for sx in [-1.0, 1.0]:
+		spawn_box(root, Vector3(sx * gate_w * 0.5, 0.3 + 1.25, d * 0.5 - 0.4), Vector3(0.3, 2.5, 0.3), 0.0, mat_timber)
+	spawn_box(root, Vector3(0, 0.3 + 1.1, d * 0.5 - 0.45), Vector3(gate_w - 0.3, 2.2, 0.12), 0.0, mat_timber)
+
+# 주유소: canopy over pump islands, small shop, tall price pole
+func _build_gas_station(root: Node3D, w: float, d: float) -> void:
+	spawn_box(root, Vector3(0, 0.33, 0), Vector3(w - 0.6, 0.06, d - 0.6), 0.0, mat_asphalt_lot)
+	var cz := d * 0.12
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			spawn_box(root, Vector3(sx * w * 0.28, 0.3 + 2.6, cz + sz * d * 0.16), Vector3(0.4, 5.2, 0.4), 0.0, mat_aluminum)
+	spawn_box(root, Vector3(0, 0.3 + 5.4, cz), Vector3(w * 0.78, 0.7, d * 0.5), 0.0, mat_white_mark)
+	spawn_box(root, Vector3(0, 0.3 + 5.4, cz + d * 0.25 + 0.02), Vector3(w * 0.78, 0.5, 0.06), 0.0, mat_red_accent)
+	for sx in [-1.0, 1.0]:
+		spawn_box(root, Vector3(sx * w * 0.14, 0.3 + 0.2, cz), Vector3(1.0, 0.4, 3.2), 0.0, mat_concrete)
+		spawn_box(root, Vector3(sx * w * 0.14, 0.3 + 1.2, cz), Vector3(0.7, 1.6, 0.9), 0.0, mat_red_accent)
+	spawn_box(root, Vector3(-w * 0.18, 0.3 + 1.7, -d * 0.32), Vector3(w * 0.5, 3.4, d * 0.26), 0.0, mat_shop_wall)
+	_sign_board(root, "주유소", Vector3(0, 0.3 + 5.4, cz + d * 0.25 + 0.06), 4.0, mat_red_accent, 80)
+	spawn_box(root, Vector3(w * 0.42, 0.3 + 3.5, d * 0.42), Vector3(0.5, 7.0, 0.5), 0.0, mat_aluminum)
+	_sign_board(root, "휘발유·경유", Vector3(w * 0.42, 0.3 + 6.6, d * 0.42 + 0.3), 3.0, mat_blue_accent, 52)
+
+# 전통시장: long arcade roof over rows of stalls with colourful awnings and a gate sign
+func _build_market(root: Node3D, w: float, d: float, rng: RandomNumberGenerator) -> void:
+	spawn_box(root, Vector3(0, 0.34, 0), Vector3(w - 1.0, 0.08, d - 1.0), 0.0, mat_paving)
+	var aisle := 4.0
+	for side in [-1.0, 1.0]:
+		var n := int((w - 4.0) / 3.4)
+		for i in range(n):
+			var x := -w * 0.5 + 2.0 + 3.4 * (float(i) + 0.5)
+			var z: float = side * (aisle * 0.5 + 2.4)
+			spawn_box(root, Vector3(x, 0.3 + 1.6, z), Vector3(3.1, 3.2, 4.2), 0.0, mat_shop_wall)
+			spawn_box(root, Vector3(x, 0.3 + 2.5, z - side * 2.3), Vector3(3.1, 0.12, 1.2), 0.0, mat_awnings[rng.randi_range(0, mat_awnings.size() - 1)])
+			spawn_box(root, Vector3(x, 0.3 + 0.9, z - side * 2.35), Vector3(2.6, 0.9, 0.9), 0.0, mat_containers[rng.randi_range(0, mat_containers.size() - 1)])
+	# translucent arcade (아케이드) over the aisle
+	for i in range(int(w / 6.0) + 1):
+		var x := -w * 0.5 + 1.0 + 6.0 * float(i)
+		for side in [-1.0, 1.0]:
+			spawn_box(root, Vector3(x, 0.3 + 3.4, side * (aisle * 0.5 + 0.3)), Vector3(0.25, 6.8, 0.25), 0.0, mat_aluminum)
+	spawn_box(root, Vector3(0, 0.3 + 6.9, 0), Vector3(w - 1.0, 0.18, aisle + 8.0), 0.0, mat_greenhouse)
+	spawn_box(root, Vector3(0, 0.3 + 7.4, 0), Vector3(w - 1.0, 0.6, 0.4), 0.0, mat_aluminum)
+	# entrance gate sign at both ends
+	var name: String = ["한빛", "중앙", "새마을", "동부", "남문", "서문"][rng.randi_range(0, 5)] + "시장"
+	for sx in [-1.0, 1.0]:
+		spawn_box(root, Vector3(sx * (w * 0.5 - 0.6), 0.3 + 4.0, 0), Vector3(0.6, 8.0, aisle + 1.2), 0.0, mat_red_accent)
+		var lb := Label3D.new()
+		lb.text = name
+		lb.font_size = 96
+		lb.pixel_size = 0.014
+		lb.outline_size = 10
+		lb.position = Vector3(sx * (w * 0.5 - 0.25), 0.3 + 6.6, 0)
+		lb.rotation.y = PI * 0.5 * sx
+		lb.visibility_range_end = 450.0
+		root.add_child(lb)
+
+# 행정복지센터: three-storey civic block, glass entrance, flag poles (태극기) and the centre's name
+func _build_community(root: Node3D, w: float, d: float, h: float) -> void:
+	var bw := w * 0.78
+	var bd := d * 0.6
+	var bz := -d * 0.1
+	var hh := clampf(h, 10.0, 13.0)
+	spawn_box(root, Vector3(0, 0.3 + hh * 0.5, bz), Vector3(bw, hh, bd), 0.0, mat_stone_white)
+	spawn_box(root, Vector3(0, 0.3 + hh + 0.3, bz), Vector3(bw + 0.4, 0.6, bd + 0.4), 0.0, mat_roof_dark)
+	spawn_box(root, Vector3(0, 0.3 + 1.8, bz + bd * 0.5 + 0.1), Vector3(bw * 0.36, 3.6, 0.2), 0.0, mat_glass_blue)
+	spawn_box(root, Vector3(0, 0.3 + 3.9, bz + bd * 0.5 + 1.2), Vector3(bw * 0.44, 0.3, 2.6), 0.0, mat_concrete)
+	_sign_board(root, "행정복지센터", Vector3(0, 0.3 + hh - 1.3, bz + bd * 0.5 + 0.15), 7.5, mat_blue_accent, 72)
+	for k in range(3):
+		var px := -w * 0.38 + float(k) * 1.6
+		spawn_box(root, Vector3(px, 0.3 + 4.0, d * 0.4), Vector3(0.12, 8.0, 0.12), 0.0, mat_aluminum)
+		spawn_box(root, Vector3(px + 0.6, 0.3 + 7.3, d * 0.4), Vector3(1.1, 0.75, 0.04), 0.0, mat_plaster if k == 0 else mat_blue_accent)
+
+# 공공도서관: low volume with a big glazed reading room and a book-stack tower
+func _build_library(root: Node3D, w: float, d: float, h: float) -> void:
+	var hh := clampf(h, 9.0, 12.0)
+	spawn_box(root, Vector3(-w * 0.08, 0.3 + hh * 0.5, -d * 0.08), Vector3(w * 0.7, hh, d * 0.6), 0.0, mat_terracotta)
+	spawn_box(root, Vector3(w * 0.2, 0.3 + hh * 0.35, d * 0.12), Vector3(w * 0.46, hh * 0.7, d * 0.5), 0.0, mat_glass_blue)
+	spawn_box(root, Vector3(w * 0.2, 0.3 + hh * 0.7 + 0.2, d * 0.12), Vector3(w * 0.5, 0.4, d * 0.54), 0.0, mat_roof_dark)
+	spawn_box(root, Vector3(0, 0.42, d * 0.42), Vector3(w * 0.8, 0.14, d * 0.12), 0.0, mat_lawn)
+	_sign_board(root, "시립도서관", Vector3(-w * 0.08, 0.3 + hh - 1.2, -d * 0.08 + d * 0.3 + 0.15), 6.0, mat_timber, 72)
 
 # 다가구 주택: two-to-three storey flat-roofed family house with green roof paint, water tank and outside stair
 func _build_dagagu(root: Node3D, w: float, d: float, h: float, lvl: int, rng: RandomNumberGenerator) -> void:
@@ -1179,6 +1364,10 @@ func _init_materials() -> void:
 		std_mat(Color(0.52, 0.22, 0.18), 0.80, 0.0), std_mat(Color(0.30, 0.40, 0.34), 0.72, 0.05)
 	]
 	mat_greenhouse = std_mat(Color(0.78, 0.88, 0.86), 0.12, 0.35)
+	mat_giwa = std_mat(Color(0.20, 0.21, 0.23), 0.62, 0.15)
+	mat_plaster = std_mat(Color(0.93, 0.90, 0.82), 0.9, 0.0)
+	mat_timber = std_mat(Color(0.36, 0.22, 0.13), 0.8, 0.0)
+	mat_stone_base = std_mat(Color(0.62, 0.60, 0.56), 0.95, 0.0)
 	mat_containers = [
 		std_mat(Color(0.72, 0.18, 0.14), 0.7, 0.3), std_mat(Color(0.14, 0.36, 0.62), 0.7, 0.3),
 		std_mat(Color(0.18, 0.50, 0.30), 0.7, 0.3), std_mat(Color(0.86, 0.60, 0.12), 0.7, 0.3),

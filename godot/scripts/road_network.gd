@@ -18,20 +18,20 @@ const ELEV_NAMES := {-1: "터널", 0: "지상", 1: "고가", 2: "교량·터널"
 
 const ROAD_SPECS := {
 	RoadType.TWO_LANE: {
-		"name": "2차선 도로", "asphalt_w": 8.0, "sidewalk_w": 3.2,
+		"name": "왕복 2차선 도로", "asphalt_w": 8.0, "sidewalk_w": 3.2,
 		"lanes": 2, "speed": 14.0, "capacity": 16.0, "cost_10m": 60, "upkeep_10m": 1, "sidewalks": true, "zoning": true
 	},
 	RoadType.FOUR_LANE: {
-		"name": "4차선 가로수 대로", "asphalt_w": 14.5, "sidewalk_w": 4.0,
+		"name": "왕복 4차선 대로", "asphalt_w": 14.5, "sidewalk_w": 4.0,
 		"lanes": 4, "speed": 20.0, "capacity": 34.0, "cost_10m": 160, "upkeep_10m": 3, "sidewalks": true, "zoning": true
 	},
 	RoadType.SIX_LANE_HIGHWAY: {
-		"name": "6차선 고속도로", "asphalt_w": 20.0, "sidewalk_w": 1.4,
+		"name": "고속도로 (왕복 6차선)", "asphalt_w": 20.0, "sidewalk_w": 1.4,
 		"lanes": 6, "speed": 31.0, "capacity": 65.0, "cost_10m": 300, "upkeep_10m": 6, "sidewalks": false, "zoning": false
 	},
 	# Urban expressway (도시고속화도로, e.g. riverside 강변북로/올림픽대로): divided, sound walls, no frontage
 	RoadType.EXPRESSWAY: {
-		"name": "도시고속화도로", "asphalt_w": 16.0, "sidewalk_w": 1.2,
+		"name": "도시고속도로", "asphalt_w": 16.0, "sidewalk_w": 1.2,
 		"lanes": 4, "speed": 25.0, "capacity": 52.0, "cost_10m": 210, "upkeep_10m": 4, "sidewalks": false, "zoning": false, "walls": true
 	}
 }
