@@ -30,6 +30,7 @@ const AUTOSAVE_SECONDS: float = 300.0
 const REDEVELOP_R: float = 70.0
 const DISTRICT_R: float = 56.0
 var _uline_a: Vector3 = Vector3.INF
+var _peds_shot: bool = false   # screenshot preset: keep the camera on a walking pedestrian
 var _district_paint_id: int = 0
 const QUALITY_NAMES := ["낮음", "중간", "높음", "최고"]
 const SETTINGS_PATH := "user://settings.cfg"
@@ -461,6 +462,12 @@ func _cancel_draw() -> void:
 func _process(delta: float) -> void:
 	if _busy:
 		return
+	if _peds_shot:
+		for p in renderer._peds:
+			if p.has("wpos") and float(p["speed"]) > 0.0:
+				cam.target = (p["wpos"] as Vector3) + Vector3(0, 0.9, 0)
+				cam.snap_immediately()
+				break
 	if _zones_dirty:
 		_zones_dirty = false
 		renderer.refresh_zones(sim)
@@ -1727,6 +1734,11 @@ func _parse_cli_screenshot_args() -> void:
 				renderer.flush_build_queue(true)
 				cam.target = CityAITools.to_world(500, 100) + Vector3(0, 20, 0)
 				cam.yaw_deg = 200.0; cam.pitch_deg = 38.0; cam.distance = 480.0
+			"--preset=peds":
+				# close-up on a busy sidewalk downtown
+				_peds_shot = true
+				cam.yaw_deg = float(OS.get_environment("MV_YAW")) if OS.has_environment("MV_YAW") else 60.0
+				cam.pitch_deg = 10.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 9.0
 			"--preset=factory":
 				var west: Dictionary = {}
 				for b in sim.buildings:

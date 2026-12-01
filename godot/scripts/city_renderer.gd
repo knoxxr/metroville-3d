@@ -1413,14 +1413,16 @@ func _init_vehicle_multimeshes() -> void:
 	_ped_mm.transform_format = MultiMesh.TRANSFORM_3D
 	_ped_mm.use_custom_data = true
 	_ped_mm.use_colors = true
-	_ped_mm.mesh = DetailMeshes.person()
+	_ped_mm.mesh = DetailMeshes.person_detailed()
 	_ped_mm.instance_count = MAX_PEDS
 	_white_colors(_ped_mm)
 	_ped_mm.visible_instance_count = 0
 	var pmi := MultiMeshInstance3D.new()
 	pmi.name = "Pedestrians"
 	pmi.multimesh = _ped_mm
-	pmi.material_override = _veh_mat
+	var ped_mat := ShaderMaterial.new()
+	ped_mat.shader = load("res://shaders/pedestrian.gdshader")
+	pmi.material_override = ped_mat
 	pmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(pmi)
 	# Boats & wakes
@@ -1471,7 +1473,10 @@ func respawn_pedestrians(net: RoadNetwork) -> void:
 	rng.seed = net.segments.size() * 13 + 5
 	var n := mini(MAX_PEDS, int(total / 11.0))
 	var shirts := [Color(0.85, 0.20, 0.18), Color(0.20, 0.42, 0.80), Color(0.95, 0.95, 0.95), Color(0.15, 0.15, 0.17),
-		Color(0.95, 0.75, 0.15), Color(0.25, 0.60, 0.35), Color(0.60, 0.35, 0.65), Color(0.90, 0.55, 0.30), Color(0.55, 0.62, 0.70)]
+		Color(0.95, 0.75, 0.15), Color(0.25, 0.60, 0.35), Color(0.60, 0.35, 0.65), Color(0.90, 0.55, 0.30), Color(0.55, 0.62, 0.70),
+		Color(0.92, 0.88, 0.80), Color(0.30, 0.32, 0.38), Color(0.98, 0.62, 0.70)]
+	var pants := [Color(0.12, 0.14, 0.22), Color(0.10, 0.10, 0.11), Color(0.30, 0.38, 0.55), Color(0.55, 0.50, 0.42), Color(0.20, 0.22, 0.25),
+		Color(0.70, 0.68, 0.62)]
 	for i in range(n):
 		var pick := rng.randf() * total
 		var seg: Dictionary = segs[0]
@@ -1481,9 +1486,17 @@ func respawn_pedestrians(net: RoadNetwork) -> void:
 				seg = sg
 				break
 		var t0 := rng.randf_range(0.08, 0.92)
+		# a mix of adults, children (smaller, quicker steps), elderly (slower) and people standing still
+		var kind := rng.randf()
+		var sc := 1.0 if kind < 0.72 else (0.72 if kind < 0.86 else 0.95)
+		var spd := rng.randf_range(1.0, 1.6) * (1.0 if kind < 0.72 else (1.1 if kind < 0.86 else 0.7))
+		if rng.randf() < 0.1:
+			spd = 0.0
+		var shirt: Color = shirts[rng.randi_range(0, shirts.size() - 1)]
+		var phase := rng.randf()
 		_peds.append({"seg": seg["id"], "t": t0, "pos": net.sample_pos(seg, t0), "side": 1.0 if rng.randf() < 0.5 else -1.0,
-			"dir": 1.0 if rng.randf() < 0.5 else -1.0, "speed": rng.randf_range(1.0, 1.7), "lat": rng.randf_range(0.25, 0.85),
-			"col": shirts[rng.randi_range(0, shirts.size() - 1)], "ph": rng.randf() * TAU})
+			"dir": 1.0 if rng.randf() < 0.5 else -1.0, "speed": spd, "lat": rng.randf_range(0.25, 0.85), "scale": sc * rng.randf_range(0.94, 1.06),
+			"col": Color(shirt.r, shirt.g, shirt.b, phase), "pants": pants[rng.randi_range(0, pants.size() - 1)], "ph": phase * TAU})
 
 func update_ambient(dt: float, net: RoadNetwork) -> void:
 	_anim_t += dt
@@ -1522,10 +1535,14 @@ func update_ambient(dt: float, net: RoadNetwork) -> void:
 			p["pos"] = c
 			if not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
 				pos.y = RoadNetwork.deck_y(seg, c, r)
-			pos.y += 0.32 + absf(sin(_anim_t * 7.0 + float(p["ph"]))) * 0.05
+			pos.y += 0.32
 			var fwd: Vector3 = tan_v * float(p["dir"])
-			_ped_mm.set_instance_transform(count, Transform3D(Basis(Vector3.UP, atan2(fwd.x, fwd.z)), pos))
+			var sc: float = float(p.get("scale", 1.0))
+			p["wpos"] = pos
+			_ped_mm.set_instance_transform(count, Transform3D(Basis(Vector3.UP, atan2(fwd.x, fwd.z)).scaled(Vector3(sc, sc, sc)), pos))
 			_ped_mm.set_instance_custom_data(count, p["col"])
+			var pc: Color = p.get("pants", Color(0.15, 0.15, 0.2))
+			_ped_mm.set_instance_color(count, Color(pc.r, pc.g, pc.b, 1.0 if float(p["speed"]) > 0.0 else 0.0))
 			count += 1
 			if count >= MAX_PEDS:
 				break
