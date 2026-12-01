@@ -3523,15 +3523,116 @@ func _first_with_problem(p: String) -> Dictionary:
 # ---------------------------------------------------------------------------
 # Traffic agents
 # ---------------------------------------------------------------------------
+# Cars on the road: scales with population and follows the daily rhythm (출퇴근 rush hours, quiet nights).
+# The profile averages 1.0 over the day, so the day's total traffic matches the population.
+const TRAFFIC_PROFILE := [0.34, 0.3, 0.3, 0.3, 0.34, 0.55, 0.9, 1.7, 1.8, 1.3, 1.05, 1.05, 1.15, 1.05, 1.0, 1.05, 1.2, 1.7, 1.8, 1.4, 1.0, 0.8, 0.6, 0.45]
+
+func base_vehicle_count() -> int:
+	return clampi(12 + int(state["population"] / 55), 12, 200)
+
+static func traffic_factor(hours: float) -> float:
+	var h := int(floor(hours)) % 24
+	var f: float = hours - floor(hours)
+	return lerpf(float(TRAFFIC_PROFILE[h]), float(TRAFFIC_PROFILE[(h + 1) % 24]), f) / 1.0
+
 func target_vehicle_count() -> int:
-	return clampi(12 + int(state["population"] / 55), 12, 240)
+	return clampi(int(float(base_vehicle_count()) * traffic_factor(float(state["time_hours"]))), 8, 300)
+
+# Trip ends: homes, workplaces, shops (sampled from the buildings, refreshed when the city changes)
+var _trip_pool: Dictionary = {}
+var _spawn_acc: float = 0.0
+var _trip_pool_n: int = -1
+
+func _refresh_trip_pool() -> void:
+	if _trip_pool_n == buildings.size() and not _trip_pool.is_empty():
+		return
+	_trip_pool_n = buildings.size()
+	var homes: Array = []
+	var jobs: Array = []
+	var shops: Array = []
+	for b in buildings:
+		if b["status"] != "active":
+			continue
+		if int(b["residents"]) > 0:
+			homes.append(b)
+		if int(b["jobs"]) > 0:
+			jobs.append(b)
+		if is_com_type(b["type"]) or b["type"] == "market":
+			shops.append(b)
+	var gates: Array = []
+	for nid in roads.nodes.keys():
+		if roads.nodes[nid].get("hw_conn", false):
+			gates.append(int(nid))
+	_trip_pool = {"home": homes, "job": jobs, "shop": shops, "gate": gates}
+
+# Weighted pick: a few random candidates, the bigger one (more residents / jobs) wins
+func _pick(kind: String, near: Vector3 = Vector3.INF) -> Dictionary:
+	var arr: Array = _trip_pool.get(kind, [])
+	if arr.is_empty():
+		return {}
+	var best: Dictionary = {}
+	var best_s := -INF
+	for k in range(4):
+		var b: Dictionary = arr[rng.randi_range(0, arr.size() - 1)]
+		var w := float(b["residents"]) if kind == "home" else float(b["jobs"])
+		var s := log(1.0 + w)
+		if near != Vector3.INF:
+			s -= Vector2(b["pos"].x - near.x, b["pos"].z - near.z).length() / 1500.0   # people prefer nearer places
+		if s > best_s:
+			best_s = s
+			best = b
+	return best
+
+# A commuting trip for the current hour: 출근 (home → work) in the morning, 퇴근 back in the evening,
+# 장보기 (home ↔ shops) during the day; some people commute in from / out to other cities via the highway.
+func _plan_trip() -> Array:
+	_refresh_trip_pool()
+	var h := float(state["time_hours"])
+	var morning := h >= 6.0 and h < 10.0
+	var evening := h >= 16.0 and h < 20.0
+	var gates: Array = _trip_pool["gate"]
+	var outside := not gates.is_empty() and rng.randf() < 0.12
+	var purpose := "shop"
+	var a: Dictionary = {}
+	var b: Dictionary = {}
+	if morning or (not evening and rng.randf() < 0.35):
+		purpose = "work"
+		a = _pick("home")
+		b = _pick("job", a.get("pos", Vector3.INF))
+	elif evening:
+		purpose = "home"
+		a = _pick("job")
+		b = _pick("home", a.get("pos", Vector3.INF))
+	else:
+		a = _pick("home")
+		b = _pick("shop", a.get("pos", Vector3.INF))
+		if rng.randf() < 0.5:
+			var t := a
+			a = b
+			b = t
+	var from_n := ServiceFleet.node_of(self, a) if not a.is_empty() else -1
+	var to_n := ServiceFleet.node_of(self, b) if not b.is_empty() else -1
+	if outside:
+		var g: int = gates[rng.randi_range(0, gates.size() - 1)]
+		if purpose == "home" or rng.randf() < 0.5:
+			from_n = g
+		else:
+			to_n = g
+		purpose = "regional"
+	return [from_n, to_n, purpose]
 
 func _spawn_vehicle() -> bool:
 	var nids := roads.nodes.keys()
 	if nids.size() < 2:
 		return false
-	var a: int = nids[rng.randi_range(0, nids.size() - 1)]
-	var b: int = nids[rng.randi_range(0, nids.size() - 1)]
+	var trip := _plan_trip()
+	var a: int = trip[0]
+	var b: int = trip[1]
+	if a < 0 or b < 0:
+		# no homes or jobs yet: wander between random junctions like before
+		a = nids[rng.randi_range(0, nids.size() - 1)]
+		b = nids[rng.randi_range(0, nids.size() - 1)]
+		trip[2] = ""
 	if a == b:
 		return false
 	var route := roads.find_route(a, b)
@@ -3547,10 +3648,12 @@ func _spawn_vehicle() -> bool:
 		"idx": 0,
 		"seg_id": route["segments"][0],
 		"forward": roads.segments[route["segments"][0]]["start_id"] == route["nodes"][0],
-		"t": rng.randf(),
+		"t": rng.randf() * 0.3,
 		"pos": Vector3.ZERO,
 		"dir": Vector3.FORWARD
 	}
+	if trip[2] != "":
+		v["trip"] = trip[2]
 	var pose := roads.sample_lane_pose(roads.segments[v["seg_id"]], v["t"], v["forward"], v["lane"])
 	v["pos"] = pose["pos"]
 	v["dir"] = pose["dir"]
@@ -3584,16 +3687,33 @@ func _update_vehicles(dt: float) -> void:
 		seg["traffic"] = 0.0
 	var share: float = state["transit_share"]
 	var target := int(float(target_vehicle_count()) * (1.0 - 0.5 * share))
-	if vehicles.size() < target and rng.randf() < 0.3:
-		_spawn_vehicle()
-	elif vehicles.size() > target + 4:
+	if vehicles.size() < target:
+		# new trips start at a rate that closes the gap within a few seconds (independent of frame rate)
+		_spawn_acc += dt * (2.0 + float(target - vehicles.size()) * 0.4)
+		var tries := 0
+		while _spawn_acc >= 1.0 and tries < 12:
+			_spawn_acc -= 1.0
+			tries += 1
+			_spawn_vehicle()
+		_spawn_acc = minf(_spawn_acc, 3.0)
+	elif vehicles.size() > target * 3 / 2 + 6:
 		vehicles.pop_back()
 	var nids := roads.nodes.keys()
-	# Each simulated car stands for many trips; riders on transit take cars off the road
-	var trip_weight := maxf(1.0, float(state["population"]) / maxf(1.0, float(vehicles.size()) * 35.0)) * (1.0 - 0.85 * share)
+	# Each simulated car stands for many trips (fixed over the day, so rush hours really load the roads);
+	# riders on transit take cars off the road
+	var trip_weight := maxf(1.0, float(state["population"]) / maxf(1.0, float(base_vehicle_count()) * 35.0)) * (1.0 - 0.85 * share)
 	_pose_frame += 1
+	var any_done := false
 	for v in vehicles:
 		_step_vehicle(v, dt, trip_weight, nids)
+		if v.has("done"):
+			any_done = true
+	if any_done:
+		var keep: Array[Dictionary] = []
+		for v in vehicles:
+			if not v.has("done"):
+				keep.append(v)
+		vehicles = keep
 	for v in buses:
 		_step_vehicle(v, dt, 2.0, nids)
 
@@ -3649,6 +3769,9 @@ func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) ->
 					return
 				seg = roads.segments[v["seg_id"]]
 				v["forward"] = seg["start_id"] == v["nodes"][0]
+			elif v.has("trip"):
+				v["done"] = true   # arrived: the car parks and leaves the road
+				return
 			else:
 				var cur_n: int = v["nodes"][v["nodes"].size() - 1]
 				var tgt_n: int = nids[rng.randi_range(0, nids.size() - 1)]

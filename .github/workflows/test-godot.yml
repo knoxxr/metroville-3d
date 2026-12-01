@@ -1,0 +1,52 @@
+name: Headless tests (Godot 4.3)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'godot/**'
+      - '.github/workflows/test-godot.yml'
+  pull_request:
+    paths:
+      - 'godot/**'
+      - '.github/workflows/test-godot.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ci-checks:
+    name: Simulation & AI-tool regression checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GODOT_VERSION: 4.3-stable
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Godot 4.3 (Linux editor)
+        run: |
+          set -e
+          mkdir -p /tmp/godot
+          curl -sSL -o /tmp/godot/godot.zip \
+            "https://github.com/godotengine/godot/releases/download/$GODOT_VERSION/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -qo /tmp/godot/godot.zip -d /tmp/godot
+          chmod +x "/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+
+      - name: Import project (class cache) and fail on script parse errors
+        run: |
+          set -o pipefail
+          G="/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+          timeout 600 "$G" --headless --path godot --editor --quit 2>&1 | tee /tmp/import.log
+          if grep -E "SCRIPT ERROR|Parse Error" /tmp/import.log; then
+            echo "::error::GDScript parse errors"
+            exit 1
+          fi
+
+      - name: Run regression checks
+        run: |
+          set -o pipefail
+          G="/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+          timeout 900 "$G" --headless --path godot -s res://tools/ci_checks.gd 2>&1 | tee /tmp/checks.log | grep -E "^(PASS|FAIL|CI|FAILED)"
+          grep -q "^CI .* 0 failed" /tmp/checks.log
