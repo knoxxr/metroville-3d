@@ -143,7 +143,9 @@ func _ready() -> void:
 
 	sim.world_changed.connect(_on_world_changed)
 	sim.roads_changed.connect(func(): if not _busy: renderer.request_roads_rebuild(sim); _probe_dirty = true)
+	sim.roads_changed.connect(func(): renderer.mark_lines_dirty())
 	sim.building_added.connect(func(_b): _probe_dirty = true)
+	sim.building_added.connect(func(b): renderer.note_building(b))
 	hud.quality_changed.connect(func(q): _auto_q = false; _apply_quality(q, true))
 	hud.save_requested.connect(_save_slot)
 	hud.load_requested.connect(_load_slot)
@@ -156,7 +158,7 @@ func _ready() -> void:
 	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
 	sim.zones_changed.connect(func(): _zones_dirty = true)   # refreshed once per frame in _process
 	sim.districts_changed.connect(func(): renderer.refresh_districts(sim))
-	sim.utility_changed.connect(func(): renderer.refresh_utility(sim))
+	sim.utility_changed.connect(func(): renderer.mark_lines_dirty())
 	sim.building_added.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_updated.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_removed.connect(func(bid): if not _busy: renderer.remove_building(bid))

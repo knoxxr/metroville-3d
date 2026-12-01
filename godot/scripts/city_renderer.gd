@@ -700,7 +700,17 @@ func refresh_utility(sim: CitySimulation) -> void:
 		return
 	_util_ver = sim.util.lines_version
 	_clear_children(_util_root)
+	_bucket_buildings(sim)
+	_util_paths.clear()
+	var u_bases: Array = []
+	var u_dirs: Array = []
+	var u_tip_groups: Array = []
+	var saddle_st := SurfaceTool.new()
+	saddle_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var pipe_st := SurfaceTool.new()
+	pipe_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for l in sim.util.lines:
+		_util_paths.append([Vector2(l["a"].x, l["a"].z), Vector2(l["b"].x, l["b"].z)])
 		var a: Vector3 = l["a"]
 		var b: Vector3 = l["b"]
 		var a2 := Vector2(a.x, a.z)
@@ -731,15 +741,13 @@ func refresh_utility(sim: CitySimulation) -> void:
 					sp = _free_pylon_spot(sim, nominal, ad, 6.0, 60.0)
 				if sp != Vector2.INF and (spots.is_empty() or (spots[spots.size() - 1] as Vector2).distance_to(sp) > 25.0):
 					spots.append(sp)
-			var prev: Array = []
 			for p2 in spots:
 				var base := Vector3(p2.x, TerrainField.sample_height(p2.x, p2.y), p2.y)
-				var tops: Array = _spawn_pylon(_util_root, base, dir, side, 30.0)
+				u_bases.append(base)
+				u_dirs.append(dir)
 				tower_spots.append(base)
-				if prev.size() == tops.size():
-					_string_wires(_util_root, prev, tops, 4.0, 0.16)
-				prev = tops
 				_clear_trees_circle(base, 7.0)
+			u_tip_groups.append(spots.size())
 		else:
 			var n := maxi(1, int(ceil(ln / 24.0)))
 			var last := Vector3.INF
@@ -751,11 +759,22 @@ func refresh_utility(sim: CitySimulation) -> void:
 					continue
 				var gy := TerrainField.sample_height(p2.x, p2.y)
 				var cur := Vector3(p2.x, gy + 1.4, p2.y)
-				B.spawn_box(_util_root, Vector3(p2.x, gy + 0.45, p2.y), Vector3(1.6, 0.9, 0.7), atan2(dir.x, dir.z), B.mat_concrete)
+				_st_cuboid(saddle_st, Vector3(p2.x, gy + 0.45, p2.y), Vector3(1.6, 0.9, 0.7), atan2(dir.x, dir.z))
 				if last != Vector3.INF:
-					B.spawn_beam(_util_root, last, cur, 1.1, B.mat_bridge_steel)
+					_st_beam(pipe_st, last, cur, 1.1)
 				last = cur
-	B.batch(_util_root, 1024.0)
+	if not u_bases.is_empty():
+		var tips := _place_towers(_util_root, u_bases, u_dirs, 30.0)
+		var wst := SurfaceTool.new()
+		wst.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var idx := 0
+		for cnt in u_tip_groups:
+			for i in range(1, int(cnt)):
+				_string_wires_st(wst, tips[idx + i - 1], tips[idx + i], 4.0, 0.16)
+			idx += int(cnt)
+		_commit_st(_util_root, wst, B.mat_granite_dark, "Wires")
+	_commit_st(_util_root, saddle_st, B.mat_concrete, "PipeSaddles")
+	_commit_st(_util_root, pipe_st, B.mat_bridge_steel, "Pipes")
 
 # Everything the building mesh depends on. Updates that only change problems, occupancy or prices keep the mesh.
 static func _vis_sig(b: Dictionary) -> String:
@@ -2966,6 +2985,8 @@ func _animate_trains() -> void:
 var _deco_lines: Node3D
 
 func _build_power_lines(sim: CitySimulation) -> void:
+	_bucket_buildings(sim)
+	_line_paths.clear()
 	var cx := TerrainField.WORLD_CENTER
 	var cz := TerrainField.WORLD_CENTER
 	if _deco_lines != null and is_instance_valid(_deco_lines):
@@ -2975,10 +2996,15 @@ func _build_power_lines(sim: CitySimulation) -> void:
 	forest_root.add_child(root)
 	_deco_lines = root
 	tower_spots.clear()
+	var wire_st := SurfaceTool.new()
+	wire_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var sub_st := SurfaceTool.new()
+	sub_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for line in [[Vector2(cx + 3400.0, cz - 3200.0), Vector2(cx + 950.0, cz - 700.0)], [Vector2(cx - 4200.0, cz - 2600.0), Vector2(cx - 1300.0, cz - 650.0)],
 			[Vector2(cx + 1500.0, cz + 4200.0), Vector2(cx + 900.0, cz + 900.0)]]:
 		var a: Vector2 = line[0]
 		var b: Vector2 = line[1]
+		_line_paths.append([a, b])
 		var dir := Vector3(b.x - a.x, 0, b.y - a.y).normalized()
 		var side := Vector3(-dir.z, 0, dir.x)
 		var n := maxi(2, int(a.distance_to(b) / 330.0))
@@ -2991,25 +3017,105 @@ func _build_power_lines(sim: CitySimulation) -> void:
 			var p2 := _free_pylon_spot(sim, nominal, Vector2(dir.x, dir.z), 9.0, 90.0)
 			if p2 != Vector2.INF:
 				spots.append(p2)
-		var prev_tops: Array = []
+		var bases: Array = []
+		var dirs: Array = []
 		for p2 in spots:
 			var base := Vector3(p2.x, TerrainField.sample_height(p2.x, p2.y), p2.y)
-			var tops: Array = _spawn_pylon(root, base, dir, side, 54.0)
+			bases.append(base)
+			dirs.append(dir)
 			tower_spots.append(base)
-			if prev_tops.size() == tops.size():
-				_string_wires(root, prev_tops, tops, 9.0, 0.22)
-			prev_tops = tops
 			_clear_trees_circle(base, 9.0)
+		if not bases.is_empty():
+			var tips := _place_towers(root, bases, dirs, 54.0)
+			for i in range(1, tips.size()):
+				_string_wires_st(wire_st, tips[i - 1], tips[i], 9.0, 0.22)
 		if spots.size() >= 2:
 			var last: Vector2 = spots[spots.size() - 1]
 			var sub := last + Vector2(dir.x, dir.z) * 26.0
 			if _pylon_spot_ok(sim, sub, 18.0):
-				_build_substation(root, Vector3(sub.x, TerrainField.sample_height(sub.x, sub.y), sub.y), dir)
-	B.batch(root, 1024.0)
+				_build_substation(sub_st, Vector3(sub.x, TerrainField.sample_height(sub.x, sub.y), sub.y), dir)
+	_commit_st(root, wire_st, B.mat_granite_dark, "Wires")
+	_commit_st(root, sub_st, B.mat_aluminum, "Substations")
 
-# Sagging conductors between two pylons' arm tips
-func _string_wires(root: Node3D, a_tops: Array, b_tops: Array, sag: float, thick: float) -> void:
-	for k in range(a_tops.size()):
+# Fast line geometry: towers are instances of one cached tower mesh, wires and pipes are written straight into
+# a SurfaceTool (no per-beam nodes to merge), so a re-layout costs a few milliseconds.
+var _pylon_cache: Dictionary = {}   # height -> [mesh, local arm tips]
+
+func _pylon_proto(th: float) -> Array:
+	if _pylon_cache.has(th):
+		return _pylon_cache[th]
+	var tmp := Node3D.new()
+	var tops: Array = _spawn_pylon(tmp, Vector3.ZERO, Vector3(0, 0, 1), Vector3(1, 0, 0), th)
+	B.batch(tmp, 0.0)
+	var mesh: Mesh = null
+	for c in tmp.find_children("*", "MeshInstance3D", true, false):
+		mesh = (c as MeshInstance3D).mesh
+		break
+	tmp.free()
+	_pylon_cache[th] = [mesh, tops]
+	return _pylon_cache[th]
+
+# Places towers (one MultiMesh) and returns each tower's world arm tips
+func _place_towers(root: Node3D, bases: Array, dirs: Array, th: float) -> Array:
+	var proto := _pylon_proto(th)
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = proto[0]
+	mm.instance_count = bases.size()
+	var out: Array = []
+	for i in range(bases.size()):
+		var d: Vector3 = dirs[i]
+		var sd := Vector3(-d.z, 0, d.x)
+		var xf := Transform3D(Basis(sd, Vector3.UP, d), bases[i])
+		mm.set_instance_transform(i, xf)
+		var tips: Array = []
+		for t in proto[1]:
+			tips.append(xf * (t as Vector3))
+		out.append(tips)
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.material_override = B.mat_aluminum
+	root.add_child(mmi)
+	return out
+
+static func _st_beam(st: SurfaceTool, a: Vector3, b: Vector3, thick: float) -> void:
+	var d := b - a
+	if d.length_squared() < 1e-4:
+		return
+	var f := d.normalized()
+	var up := Vector3.UP if absf(f.y) < 0.99 else Vector3.RIGHT
+	var x := f.cross(up).normalized() * (thick * 0.5)
+	var y := x.cross(f).normalized() * (thick * 0.5)
+	var c := [a - x - y, a + x - y, a + x + y, a - x + y, b - x - y, b + x - y, b + x + y, b - x + y]
+	for q in [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [3, 2, 1, 0], [4, 5, 6, 7]]:
+		var n: Vector3 = ((c[q[1]] - c[q[0]]) as Vector3).cross(c[q[2]] - c[q[0]]).normalized()
+		for k in [0, 1, 2, 0, 2, 3]:
+			st.set_normal(n)
+			st.add_vertex(c[q[k]])
+
+static func _st_cuboid(st: SurfaceTool, center: Vector3, size: Vector3, yaw: float) -> void:
+	var f := Vector3(sin(yaw), 0, cos(yaw)) * (size.z * 0.5)
+	var r := Vector3(cos(yaw), 0, -sin(yaw)) * (size.x * 0.5)
+	var u := Vector3(0, size.y * 0.5, 0)
+	var c := [center - r - u - f, center + r - u - f, center + r + u - f, center - r + u - f,
+		center - r - u + f, center + r - u + f, center + r + u + f, center - r + u + f]
+	for q in [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [3, 2, 1, 0], [4, 5, 6, 7]]:
+		var n: Vector3 = ((c[q[1]] - c[q[0]]) as Vector3).cross(c[q[2]] - c[q[0]]).normalized()
+		for k in [0, 1, 2, 0, 2, 3]:
+			st.set_normal(n)
+			st.add_vertex(c[q[k]])
+
+static func _commit_st(root: Node3D, st: SurfaceTool, mat: Material, name: String) -> void:
+	var mi := MeshInstance3D.new()
+	mi.name = name
+	mi.mesh = st.commit()
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	root.add_child(mi)
+
+# Sagging conductors between two towers' arm tips
+static func _string_wires_st(st: SurfaceTool, a_tops: Array, b_tops: Array, sag: float, thick: float) -> void:
+	for k in range(mini(a_tops.size(), b_tops.size())):
 		var p0: Vector3 = a_tops[k]
 		var p1: Vector3 = b_tops[k]
 		var last := p0
@@ -3017,24 +3123,44 @@ func _string_wires(root: Node3D, a_tops: Array, b_tops: Array, sag: float, thick
 			var u := float(s) / 6.0
 			var cur := p0.lerp(p1, u)
 			cur.y -= 4.0 * sag * u * (1.0 - u)
-			B.spawn_beam(root, last, cur, thick, B.mat_granite_dark)
+			_st_beam(st, last, cur, thick)
 			last = cur
 
 # 변전소: fenced yard with transformers and gantries
-func _build_substation(root: Node3D, c: Vector3, dir: Vector3) -> void:
+func _build_substation(st: SurfaceTool, c: Vector3, dir: Vector3) -> void:
 	var yaw := atan2(dir.x, dir.z)
-	B.spawn_box(root, c + Vector3(0, 0.15, 0), Vector3(26, 0.3, 22), yaw, B.mat_paving)
+	_st_cuboid(st, c + Vector3(0, 0.15, 0), Vector3(26, 0.3, 22), yaw)
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var fwd := Vector3(sin(yaw), 0, cos(yaw))
 	for k in range(3):
 		var p := c + right * (float(k) - 1.0) * 6.0
-		B.spawn_box(root, p + Vector3(0, 1.5, 0), Vector3(3.0, 3.0, 4.0), yaw, B.mat_aluminum)
-		B.spawn_box(root, p + Vector3(0, 6.5, 0) - fwd * 6.0, Vector3(0.4, 13.0, 0.4), yaw, B.mat_aluminum)
-	B.spawn_box(root, c + Vector3(0, 12.8, 0) - fwd * 6.0, Vector3(16.0, 0.4, 0.4), yaw, B.mat_aluminum)
+		_st_cuboid(st, p + Vector3(0, 1.5, 0), Vector3(3.0, 3.0, 4.0), yaw)
+		_st_cuboid(st, p + Vector3(0, 6.5, 0) - fwd * 6.0, Vector3(0.4, 13.0, 0.4), yaw)
+	_st_cuboid(st, c + Vector3(0, 12.8, 0) - fwd * 6.0, Vector3(16.0, 0.4, 0.4), yaw)
 	for s in [-1.0, 1.0]:
-		B.spawn_box(root, c + right * s * 13.0 + Vector3(0, 1.1, 0), Vector3(0.12, 2.2, 22), yaw, B.mat_aluminum)
-		B.spawn_box(root, c + fwd * s * 11.0 + Vector3(0, 1.1, 0), Vector3(26, 2.2, 0.12), yaw, B.mat_aluminum)
+		_st_cuboid(st, c + right * s * 13.0 + Vector3(0, 1.1, 0), Vector3(0.12, 2.2, 22), yaw)
+		_st_cuboid(st, c + fwd * s * 11.0 + Vector3(0, 1.1, 0), Vector3(26, 2.2, 0.12), yaw)
 	_clear_trees_circle(c, 16.0)
+
+# Buildings bucketed on a 64 m grid while towers are being laid (rebuilt per layout pass)
+var _tb: Dictionary = {}
+
+func _bucket_buildings(sim: CitySimulation) -> void:
+	_tb.clear()
+	for b in sim.buildings:
+		var k := Vector2i(int(floor(b["pos"].x / 64.0)), int(floor(b["pos"].z / 64.0)))
+		if not _tb.has(k):
+			_tb[k] = []
+		_tb[k].append(b)
+
+func _buildings_near(p: Vector3, r: float) -> Array:
+	var out: Array = []
+	var k0 := Vector2i(int(floor((p.x - r) / 64.0)), int(floor((p.z - r) / 64.0)))
+	var k1 := Vector2i(int(floor((p.x + r) / 64.0)), int(floor((p.z + r) / 64.0)))
+	for kx in range(k0.x, k1.x + 1):
+		for kz in range(k0.y, k1.y + 1):
+			out.append_array(_tb.get(Vector2i(kx, kz), []))
+	return out
 
 # Open ground for a tower: dry land, clear of roads (incl. bridges and viaducts) and buildings
 func _pylon_spot_ok(sim: CitySimulation, p2: Vector2, clear: float) -> bool:
@@ -3044,7 +3170,7 @@ func _pylon_spot_ok(sim: CitySimulation, p2: Vector2, clear: float) -> bool:
 	var on := sim.roads.nearest_on_segments(p, 45.0)
 	if not on.is_empty() and float(on["dist"]) < RoadNetwork.half_total_width(sim.roads.segments[on["seg_id"]]["type"]) + clear:
 		return false
-	for b in sim.buildings:
+	for b in _buildings_near(p, 60.0 + clear):
 		var bp: Vector3 = b["pos"]
 		var rr: float = maxf(float(b["w"]), float(b["d"])) * 0.72 + clear
 		if absf(bp.x - p.x) < rr and absf(bp.z - p.z) < rr and Vector2(bp.x - p.x, bp.z - p.z).length() < rr:
@@ -3066,31 +3192,46 @@ func _near_development(sim: CitySimulation, p2: Vector2, r: float) -> bool:
 	var p := Vector3(p2.x, 0, p2.y)
 	if sim.roads.distance_to_roads(p, r) < r:
 		# lone highways through the countryside don't count, only streets with buildings near them
-		for b in sim.buildings:
+		for b in _buildings_near(p, r * 1.5):
 			if Vector2(b["pos"].x - p.x, b["pos"].z - p.z).length() < r * 1.5:
 				return true
-	for b in sim.buildings:
+	for b in _buildings_near(p, r):
 		if Vector2(b["pos"].x - p.x, b["pos"].z - p.z).length() < r:
 			return true
 	return false
 
-# Rebuilds the towers when roads or buildings change underneath them (checked once a second)
-var tower_spots: Array = []   # every tower placed (profiling / tests)
-var _lines_sig: String = ""
+# Re-lays the towers when a road changes or a building goes up next to a line (at most twice a second)
+var tower_spots: Array = []     # every tower placed (profiling / tests)
+var _line_paths: Array = []     # [a2, b2] of every transmission line, to test new buildings against
+var _util_paths: Array = []     # same for the city's own power lines / water mains
+var _lines_dirty: bool = false
 var _lines_check: int = 0
+
+func mark_lines_dirty() -> void:
+	_lines_dirty = true
+
+func note_building(b: Dictionary) -> void:
+	if _lines_dirty:
+		return
+	var p := Vector2(b["pos"].x, b["pos"].z)
+	var r: float = maxf(float(b["w"]), float(b["d"])) * 0.75 + 20.0
+	for ln in _line_paths + _util_paths:
+		if Geometry2D.get_closest_point_to_segment(p, ln[0], ln[1]).distance_to(p) < r:
+			_lines_dirty = true
+			return
 
 func refresh_lines_if_needed(sim: CitySimulation) -> void:
 	_lines_check += 1
-	if _lines_check % 60 != 0:
+	if not _lines_dirty or _lines_check % 30 != 0:
 		return
-	var sig := "%d|%d|%d|%d" % [sim.roads._next_seg_id, sim.roads.segments.size(), sim.buildings.size(), sim.util.lines_version]
-	if sig == _lines_sig:
-		return
-	_lines_sig = sig
+	_lines_dirty = false
+	var t0 := Time.get_ticks_usec()
 	_build_power_lines(sim)
+	var t1 := Time.get_ticks_usec()
 	_util_ver = -1
 	refresh_utility(sim)
 	if OS.has_environment("MV_PROFILE"):
+		print("TOWER_LAYOUT deco=%.1f util=%.1f ms" % [(t1 - t0) / 1000.0, (Time.get_ticks_usec() - t1) / 1000.0])
 		var bad := 0
 		for p in tower_spots:
 			var on := sim.roads.nearest_on_segments(p, 40.0)
