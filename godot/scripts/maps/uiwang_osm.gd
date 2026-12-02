@@ -89,19 +89,29 @@ static func _clip(pts: Array) -> Array:
 			out.append([float(p[0]), float(p[1])])
 	return out
 
-static func _road(sim: CitySimulation, tools: CityAITools, r: Array, kind: String, tol: float) -> int:
+# One OSM way as road pieces (legs over 400 m are cut so the road follows the terrain). Built straight into the
+# road network; the zone grid is rebuilt once after the whole import.
+static func _road(sim: CitySimulation, r: Array, rt: int, tol: float) -> int:
 	var pts := _clip(r[3])
 	if pts.size() < 2 or _len(pts) < 30.0 or _dup(sim, pts, tol):
 		return 0
-	var elev := "tunnel" if str(r[2]) == "tunnel" else "ground"
+	var elev := RoadNetwork.Elev.TUNNEL if str(r[2]) == "tunnel" else RoadNetwork.Elev.GROUND
 	var built := 0
-	var i := 0
-	while i < pts.size() - 1:
-		var chunk := pts.slice(i, mini(i + 40, pts.size()))
-		var out := tools.execute("build_road", {"points": chunk, "road_type": kind, "elevation": elev})
-		built += int(out.get("pieces_built", 0))
-		i += 39
+	for i in range(pts.size() - 1):
+		var a := Vector2(pts[i][0], pts[i][1])
+		var b := Vector2(pts[i + 1][0], pts[i + 1][1])
+		var pieces := maxi(1, int(ceil(a.distance_to(b) / 400.0)))
+		for k in range(pieces):
+			if _piece(sim, a.lerp(b, float(k) / float(pieces)), a.lerp(b, float(k + 1) / float(pieces)), rt, elev):
+				built += 1
 	return built
+
+static func _piece(sim: CitySimulation, a: Vector2, b: Vector2, rt: int, elev: int = 0) -> bool:
+	var wa := UiwangMap.to_world(a.x, a.y)
+	var wb := UiwangMap.to_world(b.x, b.y)
+	var res := sim.roads.build_road(Vector3(wa.x, TerrainField.sample_height(wa.x, wa.y), wa.y),
+		Vector3(wb.x, TerrainField.sample_height(wb.x, wb.y), wb.y), rt, null, elev)
+	return not (res.get("created", []) as Array).is_empty()
 
 # Trunk roads (국도) that are urban expressways (no frontage, interchanges only); the others are arterials
 static func _grade_separated(name: String) -> bool:
@@ -130,7 +140,7 @@ static func build_roads(sim: CitySimulation, tools: CityAITools) -> Dictionary:
 		for r in roads:
 			var cls := str(r[0])
 			var pts: Array = r[3]
-			var kind := ""
+			var kind := -1
 			var tol := 10.0
 			match pass_i:
 				0:
@@ -141,19 +151,19 @@ static func build_roads(sim: CitySimulation, tools: CityAITools) -> Dictionary:
 								near = true
 								break
 						if near:
-							kind = "four_lane"
+							kind = RoadNetwork.RoadType.FOUR_LANE
 							tol = 26.0
 				1:
 					if cls == "tertiary" and _any_in_city(pts):
-						kind = "two_lane"
+						kind = RoadNetwork.RoadType.TWO_LANE
 						tol = 14.0
 				2:
 					if (cls == "residential" or cls == "unclassified" or cls == "living_street") and _any_in_city(pts):
-						kind = "two_lane"
+						kind = RoadNetwork.RoadType.TWO_LANE
 						tol = 9.0
-			if kind == "":
+			if kind < 0:
 				continue
-			if _road(sim, tools, r, kind, tol) > 0:
+			if _road(sim, r, kind, tol) > 0:
 				stats[cls] = int(stats.get(cls, 0)) + 1
 	stats["stitched"] = _stitch(sim)
 	stats["islands"] = _join_islands(sim)
@@ -161,9 +171,11 @@ static func build_roads(sim: CitySimulation, tools: CityAITools) -> Dictionary:
 
 # Street pieces still cut off from the main network (OSM gaps, ways ending at a dropped carriageway) get a link
 # road to the nearest street of the main network
+static var _main_segs: Dictionary = {}
+
 static func _join_islands(sim: CitySimulation) -> int:
 	var joined := 0
-	for _round in range(3):
+	for _round in range(4):
 		var comp := {}
 		var comps: Array = []
 		for nid in sim.roads.nodes.keys():
@@ -188,12 +200,13 @@ static func _join_islands(sim: CitySimulation) -> int:
 							stack.append(m)
 			if not segs.is_empty():
 				comps.append({"nodes": members, "segs": segs})
-		if comps.size() < 2:
-			return joined
 		comps.sort_custom(func(a, b): return (a["segs"] as Array).size() > (b["segs"] as Array).size())
 		var main_segs := {}
 		for sid in comps[0]["segs"]:
 			main_segs[sid] = true
+		_main_segs = main_segs
+		if comps.size() < 2:
+			return joined
 		var any := false
 		for ci in range(1, comps.size()):
 			var c: Dictionary = comps[ci]
@@ -209,7 +222,7 @@ static func _join_islands(sim: CitySimulation) -> int:
 					from = p
 			if best.is_empty():
 				continue
-			if not sim.build_road(from, best["pos"], RoadNetwork.RoadType.TWO_LANE).is_empty():
+			if not (sim.roads.build_road(from, best["pos"], RoadNetwork.RoadType.TWO_LANE).get("created", []) as Array).is_empty():
 				joined += 1
 				any = true
 		if not any:
@@ -239,8 +252,8 @@ static func _stitch(sim: CitySimulation) -> int:
 		var q: Vector3 = hit["pos"]
 		if Vector2(q.x - p.x, q.z - p.z).length() < 2.0:
 			continue
-		var r := sim.build_road(p, q, RoadNetwork.RoadType.TWO_LANE)
-		if not r.is_empty():
+		var r := sim.roads.build_road(p, q, RoadNetwork.RoadType.TWO_LANE)
+		if not (r.get("created", []) as Array).is_empty():
 			n += 1
 	return n
 
@@ -358,6 +371,8 @@ static func zone_from_landuse(sim: CitySimulation) -> Dictionary:
 		var y := TerrainField.WORLD_CENTER - cp.z
 		if not in_city(x, y):
 			continue
+		if not _main_segs.is_empty() and not _main_segs.has(int(cell["seg_id"])):
+			continue      # a street piece cut off from the city network: no utilities, nothing to build
 		var seg: Dictionary = sim.roads.segments.get(int(cell["seg_id"]), {})
 		var arterial := not seg.is_empty() and int(seg["type"]) != RoadNetwork.RoadType.TWO_LANE
 		var id := landuse_at(x, y)
@@ -378,8 +393,11 @@ static func zone_from_landuse(sim: CitySimulation) -> Dictionary:
 			"industrial":
 				z = ZoneGrid.Zone.IND
 			"":
+				# streets in built-up areas whose land use is not mapped: 근린상가 on arterials, 빌라·주택 elsewhere
 				if arterial and _near_kind(x, y, ["residential", "apartments", "commercial", "retail"], 160.0):
 					z = ZoneGrid.Zone.COM_LOW
+				elif _near_kind(x, y, ["residential", "apartments", "commercial", "retail"], 70.0):
+					z = ZoneGrid.Zone.RES_LOW if h < 0.8 else ZoneGrid.Zone.RES_MID
 		if z != ZoneGrid.Zone.NONE:
 			cell["zone"] = z
 			count[z] = int(count.get(z, 0)) + 1

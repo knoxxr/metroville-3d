@@ -471,23 +471,37 @@ static func _place_on_city_street(sim: CitySimulation, tools: CityAITools, t: St
 
 static func _fill_gaps(sim: CitySimulation, tools: CityAITools, svc: String, want: float, cap: int) -> void:
 	var key: String = {"hospital": "health"}.get(svc, svc)
-	for i in range(cap):
+	var placed := 0
+	while placed < cap:
 		sim._recompute_maps()
-		var worst: Dictionary = {}
-		var wv := want
+		# the least covered complexes, at most four per map refresh and at least 1.2 km apart
+		var worst: Array = []
 		for b in sim.buildings:
-			if b["type"] != "apt_complex":
-				continue
-			var v := sim.sample_map(key, b["pos"])
-			if v < wv:
-				wv = v
-				worst = b
+			if b["type"] == "apt_complex" and not b.get("_gap_skip", false):
+				var v := sim.sample_map(key, b["pos"])
+				if v < want:
+					worst.append([v, b])
 		if worst.is_empty():
 			return
-		var p: Vector3 = worst["pos"]
-		var out := tools.execute("place_building", {"type": svc, "x": p.x - TerrainField.WORLD_CENTER, "y": TerrainField.WORLD_CENTER - p.z})
-		if not out.get("ok", false):
-			worst["_gap_skip"] = true
+		worst.sort_custom(func(a, c): return float(a[0]) < float(c[0]))
+		var picks: Array = []
+		for w in worst:
+			var p: Vector3 = w[1]["pos"]
+			var ok := true
+			for q in picks:
+				if Vector2(p.x - q.x, p.z - q.z).length() < 1200.0:
+					ok = false
+			if ok:
+				picks.append(p)
+				if picks.size() >= mini(4, cap - placed):
+					break
+		var any := false
+		for p in picks:
+			var out := tools.execute("place_building", {"type": svc, "x": p.x - TerrainField.WORLD_CENTER, "y": TerrainField.WORLD_CENTER - p.z})
+			if out.get("ok", false):
+				placed += 1
+				any = true
+		if not any:
 			return
 
 static func _facility(sim: CitySimulation, tools: CityAITools, f: Array) -> void:

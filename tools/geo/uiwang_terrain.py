@@ -181,6 +181,14 @@ def main():
     game[low] = OFFSET - 2.0 + 2.0 * np.exp((game[low] - OFFSET) / 2.0)
     # carve streams, wider downstream
     ch = km2 >= CHANNEL_KM2
+    # a diagonal D8 step leaves two water cells touching only at a corner (the water breaks into pools):
+    # carve the orthogonal cell in between as well
+    rs_, cs_ = np.where(ch)
+    rr, rc = np.divmod(rec[rs_ * N + cs_], N)
+    diag = (rec[rs_ * N + cs_] >= 0) & (rr != rs_) & (rc != cs_)
+    extra = np.zeros_like(ch)
+    extra[rs_[diag], rc[diag]] = True
+    ch = ch | extra
     half = np.where(ch, np.clip(3.0 + 7.0 * np.log10(np.maximum(km2 / CHANNEL_KM2, 1.0)), 3.0, 20.0), 0.0)
     sr, sc, dist = nearest(ch, 200.0)
     hw = np.where(sr >= 0, half[np.maximum(sr, 0), np.maximum(sc, 0)], 0.0)
