@@ -48,12 +48,19 @@ const BUILDING_SPECS := {
 	"landfill":    {"name": "쓰레기 매립지", "cost": 6000, "upkeep": 90, "w": 62.0, "d": 50.0, "base_h": 6.0, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -2.0, "wat": -1.0, "gar": 150.0, "gar_store": 7000.0, "nimby": 520.0, "ms": 0},
 	"incinerator": {"name": "자원회수시설 (소각장)", "cost": 42000, "upkeep": 520, "w": 36.0, "d": 28.0, "base_h": 24.0, "step_h": 0.0, "res": 0, "jobs": 30, "pow": 60.0, "wat": -4.0, "gar": 330.0, "nimby": 420.0, "ms": 3},
 	"sewage":      {"name": "물재생센터 (하수처리장)", "cost": 12000, "upkeep": 180, "w": 50.0, "d": 40.0, "base_h": 7.0, "step_h": 0.0, "res": 0, "jobs": 20, "pow": -10.0, "wat": 0.0, "sew": 700.0, "nimby": 380.0, "ms": 3},
+	"sewage_regional": {"name": "광역 물재생센터 (하수처리장)", "cost": 60000, "upkeep": 900, "w": 96.0, "d": 72.0, "base_h": 8.0, "step_h": 0.0, "res": 0, "jobs": 60, "pow": -40.0, "wat": 0.0, "sew": 3500.0, "nimby": 520.0, "ms": 5},
 	"drain_pump":  {"name": "빗물펌프장", "cost": 6000, "upkeep": 120, "w": 18.0, "d": 14.0, "base_h": 9.0, "step_h": 0.0, "res": 0, "jobs": 6, "pow": -6.0, "wat": 0.0, "svc": "drain", "radius": 460.0, "ms": 2},
 	"welfare":     {"name": "노인복지관", "cost": 8000, "upkeep": 200, "w": 22.0, "d": 18.0, "base_h": 10.0, "step_h": 0.0, "res": 0, "jobs": 18, "pow": -3.0, "wat": -2.0, "svc": "welfare", "radius": 380.0, "ms": 2},
 	# Transit
 	"metro_station": {"name": "지하철역", "cost": 14000, "upkeep": 420, "w": 16.0, "d": 11.0, "base_h": 5.5, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -6.0, "wat": -1.0, "ms": 4, "transit": "metro"},
 	"wind":      {"name": "풍력 발전기", "cost": 3200, "upkeep": 80, "w": 9.0, "d": 9.0, "base_h": 40.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": 90.0, "wat": 0.0, "ms": 0},
 	"solar":     {"name": "태양광 발전소", "cost": 16000, "upkeep": 360, "w": 26.0, "d": 22.0, "base_h": 7.0, "step_h": 0.0, "res": 0, "jobs": 14, "pow": 420.0, "wat": 0.0, "ms": 2},
+	"ktx":       {"name": "KTX 고속철도역", "cost": 120000, "upkeep": 1400, "w": 70.0, "d": 34.0, "base_h": 18.0, "step_h": 0.0, "res": 0, "jobs": 180, "pow": -20.0, "wat": -6.0, "svc": "park", "radius": 900.0, "ms": 7, "tourism": 30, "boost": {"o": 0.15, "c": 0.08}},
+	"convention": {"name": "컨벤션센터 (MICE)", "cost": 90000, "upkeep": 1100, "w": 60.0, "d": 44.0, "base_h": 22.0, "step_h": 0.0, "res": 0, "jobs": 240, "pow": -24.0, "wat": -8.0, "svc": "park", "radius": 600.0, "ms": 8, "tourism": 26, "boost": {"o": 0.12, "c": 0.12}},
+	"ballpark":  {"name": "프로야구장", "cost": 80000, "upkeep": 900, "w": 90.0, "d": 90.0, "base_h": 26.0, "step_h": 0.0, "res": 0, "jobs": 120, "pow": -16.0, "wat": -10.0, "svc": "park", "radius": 1300.0, "ms": 7, "tourism": 34, "boost": {"c": 0.10}},
+	"rail_museum": {"name": "철도박물관", "cost": 30000, "upkeep": 400, "w": 62.0, "d": 40.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 30, "pow": -6.0, "wat": -2.0, "svc": "park", "radius": 500.0, "ms": 3, "tourism": 20},
+	"substation": {"name": "변전소 (한전 계통 수전)", "cost": 30000, "upkeep": 1600, "w": 40.0, "d": 32.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 6, "pow": 1500.0, "wat": 0.0, "nimby": 150.0, "ms": 3},
+	"kwater":    {"name": "광역상수도 가압장·배수지", "cost": 25000, "upkeep": 1200, "w": 36.0, "d": 30.0, "base_h": 8.0, "step_h": 0.0, "res": 0, "jobs": 6, "pow": -10.0, "wat": 1500.0, "ms": 3},
 	"market":    {"name": "전통시장", "cost": 9000, "upkeep": 150, "w": 40.0, "d": 28.0, "base_h": 8.0, "step_h": 0.0, "res": 0, "jobs": 45, "pow": -4.0, "wat": -2.0, "svc": "park", "radius": 320.0, "ms": 1, "tourism": 6},
 	"community": {"name": "행정복지센터 (주민센터)", "cost": 6000, "upkeep": 140, "w": 22.0, "d": 18.0, "base_h": 13.0, "step_h": 0.0, "res": 0, "jobs": 16, "pow": -3.0, "wat": -2.0, "svc": "welfare", "radius": 420.0, "ms": 1},
 	"library":   {"name": "공공도서관", "cost": 7000, "upkeep": 160, "w": 24.0, "d": 20.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -3.0, "wat": -1.0, "svc": "edu", "radius": 300.0, "ms": 2},
@@ -101,7 +108,9 @@ const MILESTONES := [
 	{"pop": 6000,  "name": "시 승격",       "reward": 45000},
 	{"pop": 12000, "name": "중견 도시",     "reward": 70000},
 	{"pop": 24000, "name": "대도시(50만)", "reward": 110000},
-	{"pop": 48000, "name": "광역시",       "reward": 200000}
+	{"pop": 48000, "name": "광역시",       "reward": 200000},
+	{"pop": 100000, "name": "특례시",      "reward": 320000},
+	{"pop": 200000, "name": "메가시티",    "reward": 500000}
 ]
 
 const MAP_RES: int = 512
@@ -182,7 +191,7 @@ const BUS_CLASSES := ["간선", "지선", "순환", "광역"]
 # Land tiles (1 km) bought as the city grows
 const TILE: float = 1024.0
 const TILES_N: int = 16
-const TILE_LIMITS := [9, 11, 13, 15, 18, 22, 28, 36]   # max owned tiles per milestone
+const TILE_LIMITS := [9, 11, 13, 15, 18, 22, 28, 36, 46, 60]   # max owned tiles per milestone
 const TILE_BASE_COST: int = 40000
 
 var roads := RoadNetwork.new()
@@ -296,6 +305,7 @@ func _reset_state() -> void:
 		"env_grace": 0,
 		"policies": {},
 		"upkeep_policy": 0,
+		"svc_scale": 1.0, "outside_jobs": 0,
 		"upkeep_lines": 0, "util_nogrid": 0, "util_lowpress": 0, "power_grids": 0, "sewage_unserved": 0.0,
 		"loans": [], "upkeep_loans": 0, "credit": 2, "missed": 0, "loans_taken": 0, "income_tourism": 0,
 		"scenario": "", "sc_start": 0, "sc_bad": 0, "sc_done": {}, "sc_result": "", "sc_flooded": 0, "sc_pm_sum": 0.0, "sc_pm_n": 0,
@@ -1519,7 +1529,7 @@ func _recompute_maps() -> void:
 		var spec: Dictionary = BUILDING_SPECS[b["type"]]
 		if spec.has("svc"):
 			var key: String = spec["svc"]
-			_splat(key, bp, spec["radius"], 1.0 if key != "park" else (0.7 if b["type"] == "park" else 1.0), key == "park")
+			_splat(key, bp, float(spec["radius"]) * float(state.get("svc_scale", 1.0)), 1.0 if key != "park" else (0.7 if b["type"] == "park" else 1.0), key == "park")
 		if b["type"] == "ind" and b["status"] == "active":
 			_splat("poll", bp, 70.0 + 10.0 * float(b["level"]), 0.32 * _poll_mult(b), true)
 		if spec.has("nimby") and b["status"] == "active":
@@ -2246,6 +2256,13 @@ func _on_new_day() -> void:
 		state["pm_event_days"] = int(state["pm_event_days"]) - 1
 		if int(state["pm_event_days"]) == 0:
 			state["pm_event"] = 0.0
+	elif state["scenario"] == "dust":
+		# scenario: a fixed forecast (2-day episodes on days 3 and 8) so the result depends on the player, not luck
+		var sd := int(state["day"]) - int(state["sc_start"])
+		if sd == 3 or sd == 8:
+			state["pm_event"] = 58.0 if sd == 3 else 46.0
+			state["pm_event_days"] = 2
+			push_news("[%s] 초미세먼지 농도가 크게 높아졌습니다. 외출을 자제하세요." % ("황사 경보" if sd == 3 else "미세먼지 주의보"), state["event_pos"], -1, "warn")
 	elif (m <= 5 or m == 12) and rng.randf() < 0.10:
 		var yellow := m >= 3 and m <= 5 and rng.randf() < 0.5
 		state["pm_event"] = rng.randf_range(35.0, 80.0)
@@ -2354,7 +2371,8 @@ func _house_price(b: Dictionary, lv: float, sq: float, is_old: bool) -> float:
 func _update_environment(tick_dt: float) -> void:
 	# PM2.5: seasonal background + local industry/traffic/population - transit, plus episodes
 	var m := month() - 1
-	var local := (float(state["goods_prod"]) * 0.025 * (0.6 if policy("dust") else 1.0)) + (1.0 - float(state["traffic_flow"])) * 14.0 + float(state["population"]) / 12000.0 * 2.5 \
+	# local sources level off for big cities (emissions spread over a larger area)
+	var local := minf(float(state["goods_prod"]) * 0.025, 18.0) * (0.6 if policy("dust") else 1.0) + (1.0 - float(state["traffic_flow"])) * 14.0 + minf(float(state["population"]) / 12000.0 * 2.5, 9.0) \
 		- float(state["transit_share"]) * 4.0
 	var target: float = float(PM_BASE[m]) + maxf(0.0, local) * (0.6 if policy("dust") else 1.0) + float(state["pm_event"]) * (0.5 if policy("dust") else 1.0) \
 		- (4.0 if policy("greenbelt") else 0.0)
@@ -2749,6 +2767,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var gar_cap := 0.0
 	var sew_cap := 0.0
 	var sew_out := 0.0     # sewage produced out of reach of any treatment plant
+	util.reach = float(state.get("svc_scale", 1.0))
 	if util.update(self):
 		utility_changed.emit()
 	var uv := util.version
@@ -2786,7 +2805,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			var wu: float = -sp["wat"] * lvm
 			w_use += wu
 			wg_use[wg] = float(wg_use.get(wg, 0.0)) + wu
-			if float(b["sd"]) > UtilityNet.SEWER_REACH:
+			if float(b["sd"]) > util.sewer_reach():
 				sew_out += wu
 	state["power_prod"] = p_prod
 	state["power_use"] = p_use
@@ -2882,7 +2901,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			b["has_water"] = true
 		else:
 			var wr: float = wg_ratio.get(int(b["wg"]), 1.0)
-			var press: bool = float(b["wd"]) <= UtilityNet.WATER_REACH
+			var press: bool = float(b["wd"]) <= util.water_reach()
 			b["has_water"] = press and fposmod(hsh * 7.31, 1.0) < wr
 			if not press and wr > 0.0:
 				uwhy = "pressure" if uwhy == "" else uwhy
@@ -2948,7 +2967,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			b["has_goods"] = state["goods_ratio"] > 0.55 or hsh < state["goods_ratio"]
 			if not b["has_goods"]: probs.append("goods")
 		if is_res and poll > 0.62: probs.append("pollution")
-		var uncollected: bool = int(state["population"]) >= 1500 and not grace and float(b.get("gd", 0.0)) > UtilityNet.GARBAGE_REACH
+		var uncollected: bool = int(state["population"]) >= 1500 and not grace and float(b.get("gd", 0.0)) > util.garbage_reach()
 		if (g_ratio < 0.999 and fposmod(hsh * 3.71, 1.0) > g_ratio) or uncollected:
 			probs.append("garbage")
 		# 학원가: neighbourhood shops in strong school districts turn into cram-school clusters
@@ -3149,7 +3168,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["house_price"] = price_sum / price_w if price_w > 0.0 else 0.0
 	state["school_avg"] = school_sum / price_w if price_w > 0.0 else 0.0
 	_update_environment(tick_dt)
-	var emp: int = mini(workforce, jobs)
+	# residents of a commuter city also work in the neighbouring cities (서울·안양 등, reached by motorway and rail)
+	var emp: int = mini(workforce, jobs + int(state.get("outside_jobs", 0)))
 	state["population"] = pop
 	state["util_nogrid"] = n_nogrid
 	state["util_lowpress"] = n_lowpress
@@ -3233,6 +3253,14 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	if policy("greenbelt"): dr -= 0.05
 	if policy("edu_zone"): do_ += 0.05
 	if policy("local_currency"): dc += 0.10
+	# late-game landmarks pull business and visitors to the whole city (each kind counts once)
+	var seen_boost: Dictionary = {}
+	for lb in buildings:
+		var lsp: Dictionary = BUILDING_SPECS[lb["type"]]
+		if lsp.has("boost") and lb["status"] == "active" and not seen_boost.has(lb["type"]):
+			seen_boost[lb["type"]] = true
+			do_ += float(lsp["boost"].get("o", 0.0))
+			dc += float(lsp["boost"].get("c", 0.0))
 	if not is_zone_unlocked(ZoneGrid.Zone.OFFICE):
 		di += do_ * 0.5
 	state["demand_r"] = clampf(dr, 0.0, 1.0)
@@ -3306,6 +3334,41 @@ func _poll_mult(b: Dictionary) -> float:
 		m *= 0.8
 	return m
 
+# What a district's choices would do, for the district panel: policy cost per day and, for each industry
+# specialisation, the expected change in jobs, goods, industrial tax and factory pollution
+func district_preview(id: int) -> Dictionary:
+	var d := districts.get_d(id)
+	if d.is_empty():
+		return {}
+	var st: Dictionary = district_stats.get(id, {})
+	var people: float = float(st.get("pop", 0)) + float(st.get("jobs", 0))
+	var pol: Dictionary = {}
+	for k in Districts.POLICIES.keys():
+		var c: int = int(Districts.POLICIES[k]["cost"])
+		pol[k] = 0 if c <= 0 else maxi(20, int(float(c) * people / 1000.0))
+	var now: Dictionary = Districts.SPECS.get(str(d["spec"]), Districts.SPECS[""])
+	var jobs_here := 0.0
+	var jobs_all := 0.0
+	var n_ind := 0
+	for b in buildings:
+		if b["type"] != "ind" or b["status"] != "active":
+			continue
+		jobs_all += float(b["jobs"])
+		if int(b.get("did", 0)) == id:
+			jobs_here += float(b["jobs"])
+			n_ind += 1
+	var share := jobs_here / maxf(1.0, jobs_all)
+	var specs: Dictionary = {}
+	for sk in Districts.SPECS.keys():
+		var s: Dictionary = Districts.SPECS[sk]
+		var jm := float(s.get("jobs", 1.0)) / float(now.get("jobs", 1.0))
+		var gm := float(s.get("goods", 1.0)) / float(now.get("goods", 1.0))
+		var tm := float(s.get("tax", 1.0)) / float(now.get("tax", 1.0))
+		var pm := float(s.get("poll", 1.0)) / float(now.get("poll", 1.0))
+		specs[sk] = {"jobs": int(round(jobs_here * (jm - 1.0))), "goods": snappedf(float(state["goods_prod"]) * share * (gm - 1.0), 0.1),
+			"tax": int(round(float(state["income_ind"]) * share * (tm - 1.0))), "poll_pct": int(round((pm - 1.0) * 100.0))}
+	return {"policy_cost": pol, "factories": n_ind, "specs": specs, "current_spec": str(d["spec"])}
+
 func _district_policy_upkeep() -> int:
 	var total := 0
 	for d in districts.list:
@@ -3326,8 +3389,9 @@ func _tourism_income() -> int:
 			t += int(st.get("buildings", 0)) * 18
 	# traditional markets draw visitors (more in a bigger city)
 	for b in buildings:
-		if b["type"] == "market" and b["status"] == "active":
-			t += int(float(BUILDING_SPECS["market"]["tourism"]) * sqrt(maxf(1.0, float(state["population"]))))
+		var tsp: Dictionary = BUILDING_SPECS[b["type"]]
+		if tsp.has("tourism") and b["status"] == "active":
+			t += int(float(tsp["tourism"]) * sqrt(maxf(1.0, float(state["population"]))))
 	return t
 
 func _update_district_stats() -> void:
@@ -3516,15 +3580,116 @@ func _first_with_problem(p: String) -> Dictionary:
 # ---------------------------------------------------------------------------
 # Traffic agents
 # ---------------------------------------------------------------------------
+# Cars on the road: scales with population and follows the daily rhythm (출퇴근 rush hours, quiet nights).
+# The profile averages 1.0 over the day, so the day's total traffic matches the population.
+const TRAFFIC_PROFILE := [0.34, 0.3, 0.3, 0.3, 0.34, 0.55, 0.9, 1.7, 1.8, 1.3, 1.05, 1.05, 1.15, 1.05, 1.0, 1.05, 1.2, 1.7, 1.8, 1.4, 1.0, 0.8, 0.6, 0.45]
+
+func base_vehicle_count() -> int:
+	return clampi(12 + int(state["population"] / 55), 12, 200)
+
+static func traffic_factor(hours: float) -> float:
+	var h := int(floor(hours)) % 24
+	var f: float = hours - floor(hours)
+	return lerpf(float(TRAFFIC_PROFILE[h]), float(TRAFFIC_PROFILE[(h + 1) % 24]), f) / 1.0
+
 func target_vehicle_count() -> int:
-	return clampi(12 + int(state["population"] / 55), 12, 240)
+	return clampi(int(float(base_vehicle_count()) * traffic_factor(float(state["time_hours"]))), 8, 300)
+
+# Trip ends: homes, workplaces, shops (sampled from the buildings, refreshed when the city changes)
+var _trip_pool: Dictionary = {}
+var _spawn_acc: float = 0.0
+var _trip_pool_n: int = -1
+
+func _refresh_trip_pool() -> void:
+	if _trip_pool_n == buildings.size() and not _trip_pool.is_empty():
+		return
+	_trip_pool_n = buildings.size()
+	var homes: Array = []
+	var jobs: Array = []
+	var shops: Array = []
+	for b in buildings:
+		if b["status"] != "active":
+			continue
+		if int(b["residents"]) > 0:
+			homes.append(b)
+		if int(b["jobs"]) > 0:
+			jobs.append(b)
+		if is_com_type(b["type"]) or b["type"] == "market":
+			shops.append(b)
+	var gates: Array = []
+	for nid in roads.nodes.keys():
+		if roads.nodes[nid].get("hw_conn", false):
+			gates.append(int(nid))
+	_trip_pool = {"home": homes, "job": jobs, "shop": shops, "gate": gates}
+
+# Weighted pick: a few random candidates, the bigger one (more residents / jobs) wins
+func _pick(kind: String, near: Vector3 = Vector3.INF) -> Dictionary:
+	var arr: Array = _trip_pool.get(kind, [])
+	if arr.is_empty():
+		return {}
+	var best: Dictionary = {}
+	var best_s := -INF
+	for k in range(4):
+		var b: Dictionary = arr[rng.randi_range(0, arr.size() - 1)]
+		var w := float(b["residents"]) if kind == "home" else float(b["jobs"])
+		var s := log(1.0 + w)
+		if near != Vector3.INF:
+			s -= Vector2(b["pos"].x - near.x, b["pos"].z - near.z).length() / 1500.0   # people prefer nearer places
+		if s > best_s:
+			best_s = s
+			best = b
+	return best
+
+# A commuting trip for the current hour: 출근 (home → work) in the morning, 퇴근 back in the evening,
+# 장보기 (home ↔ shops) during the day; some people commute in from / out to other cities via the highway.
+func _plan_trip() -> Array:
+	_refresh_trip_pool()
+	var h := float(state["time_hours"])
+	var morning := h >= 6.0 and h < 10.0
+	var evening := h >= 16.0 and h < 20.0
+	var gates: Array = _trip_pool["gate"]
+	var outside := not gates.is_empty() and rng.randf() < 0.12
+	var purpose := "shop"
+	var a: Dictionary = {}
+	var b: Dictionary = {}
+	if morning or (not evening and rng.randf() < 0.35):
+		purpose = "work"
+		a = _pick("home")
+		b = _pick("job", a.get("pos", Vector3.INF))
+	elif evening:
+		purpose = "home"
+		a = _pick("job")
+		b = _pick("home", a.get("pos", Vector3.INF))
+	else:
+		a = _pick("home")
+		b = _pick("shop", a.get("pos", Vector3.INF))
+		if rng.randf() < 0.5:
+			var t := a
+			a = b
+			b = t
+	var from_n := ServiceFleet.node_of(self, a) if not a.is_empty() else -1
+	var to_n := ServiceFleet.node_of(self, b) if not b.is_empty() else -1
+	if outside:
+		var g: int = gates[rng.randi_range(0, gates.size() - 1)]
+		if purpose == "home" or rng.randf() < 0.5:
+			from_n = g
+		else:
+			to_n = g
+		purpose = "regional"
+	return [from_n, to_n, purpose]
 
 func _spawn_vehicle() -> bool:
 	var nids := roads.nodes.keys()
 	if nids.size() < 2:
 		return false
-	var a: int = nids[rng.randi_range(0, nids.size() - 1)]
-	var b: int = nids[rng.randi_range(0, nids.size() - 1)]
+	var trip := _plan_trip()
+	var a: int = trip[0]
+	var b: int = trip[1]
+	if a < 0 or b < 0:
+		# no homes or jobs yet: wander between random junctions like before
+		a = nids[rng.randi_range(0, nids.size() - 1)]
+		b = nids[rng.randi_range(0, nids.size() - 1)]
+		trip[2] = ""
 	if a == b:
 		return false
 	var route := roads.find_route(a, b)
@@ -3540,10 +3705,12 @@ func _spawn_vehicle() -> bool:
 		"idx": 0,
 		"seg_id": route["segments"][0],
 		"forward": roads.segments[route["segments"][0]]["start_id"] == route["nodes"][0],
-		"t": rng.randf(),
+		"t": rng.randf() * 0.3,
 		"pos": Vector3.ZERO,
 		"dir": Vector3.FORWARD
 	}
+	if trip[2] != "":
+		v["trip"] = trip[2]
 	var pose := roads.sample_lane_pose(roads.segments[v["seg_id"]], v["t"], v["forward"], v["lane"])
 	v["pos"] = pose["pos"]
 	v["dir"] = pose["dir"]
@@ -3577,16 +3744,33 @@ func _update_vehicles(dt: float) -> void:
 		seg["traffic"] = 0.0
 	var share: float = state["transit_share"]
 	var target := int(float(target_vehicle_count()) * (1.0 - 0.5 * share))
-	if vehicles.size() < target and rng.randf() < 0.3:
-		_spawn_vehicle()
-	elif vehicles.size() > target + 4:
+	if vehicles.size() < target:
+		# new trips start at a rate that closes the gap within a few seconds (independent of frame rate)
+		_spawn_acc += dt * (2.0 + float(target - vehicles.size()) * 0.4)
+		var tries := 0
+		while _spawn_acc >= 1.0 and tries < 12:
+			_spawn_acc -= 1.0
+			tries += 1
+			_spawn_vehicle()
+		_spawn_acc = minf(_spawn_acc, 3.0)
+	elif vehicles.size() > target * 3 / 2 + 6:
 		vehicles.pop_back()
 	var nids := roads.nodes.keys()
-	# Each simulated car stands for many trips; riders on transit take cars off the road
-	var trip_weight := maxf(1.0, float(state["population"]) / maxf(1.0, float(vehicles.size()) * 35.0)) * (1.0 - 0.85 * share)
+	# Each simulated car stands for many trips (fixed over the day, so rush hours really load the roads);
+	# riders on transit take cars off the road
+	var trip_weight := maxf(1.0, float(state["population"]) / maxf(1.0, float(base_vehicle_count()) * 35.0)) * (1.0 - 0.85 * share)
 	_pose_frame += 1
+	var any_done := false
 	for v in vehicles:
 		_step_vehicle(v, dt, trip_weight, nids)
+		if v.has("done"):
+			any_done = true
+	if any_done:
+		var keep: Array[Dictionary] = []
+		for v in vehicles:
+			if not v.has("done"):
+				keep.append(v)
+		vehicles = keep
 	for v in buses:
 		_step_vehicle(v, dt, 2.0, nids)
 
@@ -3642,6 +3826,9 @@ func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) ->
 					return
 				seg = roads.segments[v["seg_id"]]
 				v["forward"] = seg["start_id"] == v["nodes"][0]
+			elif v.has("trip"):
+				v["done"] = true   # arrived: the car parks and leaves the road
+				return
 			else:
 				var cur_n: int = v["nodes"][v["nodes"].size() - 1]
 				var tgt_n: int = nids[rng.randi_range(0, nids.size() - 1)]

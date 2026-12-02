@@ -313,7 +313,8 @@ func rebuild_world(sim: CitySimulation) -> void:
 	var t1 := Time.get_ticks_msec()
 	respawn_pedestrians(sim.roads)
 	_build_valley_forest(sim)
-	_build_power_lines()
+	_build_power_lines(sim)
+	_build_railways()
 	_road_flags_key = ""
 	var t2 := Time.get_ticks_msec()
 	for b in sim.buildings:
@@ -325,6 +326,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 	flush_shadow_proxies(true)
 	_district_ver = -1
 	refresh_districts(sim)
+	build_map_labels()
 	_util_ver = -1
 	refresh_utility(sim)
 	if OS.has_environment("MV_PROFILE"):
@@ -413,7 +415,8 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	if gen != _world_gen: return
 	respawn_pedestrians(sim.roads)
 	_build_valley_forest(sim)
-	_build_power_lines()
+	_build_power_lines(sim)
+	_build_railways()
 	_road_flags_key = ""
 	var list: Array = sim.buildings.duplicate()
 	var n := list.size()
@@ -434,6 +437,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	flush_shadow_proxies(true)
 	_district_ver = -1
 	refresh_districts(sim)
+	build_map_labels()
 	_util_ver = -1
 	refresh_utility(sim)
 	if OS.has_environment("MV_PROFILE"):
@@ -630,6 +634,59 @@ func set_district_overlay(on: bool, sim: CitySimulation) -> void:
 	_district_ver = -1
 	refresh_districts(sim)
 
+var _rails: RailLayer
+
+func _build_railways() -> void:
+	if _rails != null and is_instance_valid(_rails):
+		_rails.queue_free()
+	_rails = null
+	if TerrainField.map_id != "uiwang":
+		return
+	_rails = RailLayer.new()
+	_rails.name = "Railways"
+	add_child(_rails)
+	_rails.build(self, UiwangMap.rails(), UiwangMap.rail_stations())
+
+# Names of mountains, lakes and streams on real-city maps
+var _map_labels: Node3D
+
+func build_map_labels() -> void:
+	if _map_labels != null and is_instance_valid(_map_labels):
+		_map_labels.queue_free()
+	_map_labels = null
+	if TerrainField.map_id != "uiwang":
+		return
+	_map_labels = Node3D.new()
+	_map_labels.name = "MapLabels"
+	add_child(_map_labels)
+	var items: Array = []
+	for pk in UiwangGeo.PEAKS:
+		var p2 := UiwangMap.to_world(pk[0], pk[1])
+		var h := TerrainField.sample_height(p2.x, p2.y)
+		items.append([str(pk[3]) + "\n%dm" % int(pk[2]), Vector3(p2.x, h + 60.0, p2.y), Color(0.85, 1.0, 0.8)])
+	for lk in UiwangGeo.LAKES:
+		var p3 := UiwangMap.to_world(lk[0], lk[1])
+		items.append([str(lk[3]), Vector3(p3.x, TerrainField.WATER_LEVEL + 25.0, p3.y), Color(0.75, 0.9, 1.0)])
+	for s in UiwangGeo.STREAMS:
+		var pts: Array = s[1]
+		for f in [0.3, 0.75]:
+			var m: Array = pts[int(pts.size() * f)]
+			var p4 := UiwangMap.to_world(m[0], m[1])
+			items.append([str(s[0]), Vector3(p4.x, TerrainField.sample_height(p4.x, p4.y) + 20.0, p4.y), Color(0.7, 0.85, 1.0)])
+	for it in items:
+		var lb := Label3D.new()
+		lb.text = it[0]
+		lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lb.fixed_size = true
+		lb.pixel_size = 0.0009
+		lb.font_size = 28
+		lb.outline_size = 8
+		lb.modulate = it[2]
+		lb.outline_modulate = Color(0, 0, 0, 0.7)
+		lb.no_depth_test = true
+		lb.position = it[1]
+		_map_labels.add_child(lb)
+
 func refresh_districts(sim: CitySimulation) -> void:
 	if _district_root == null:
 		_district_root = Node3D.new()
@@ -700,7 +757,18 @@ func refresh_utility(sim: CitySimulation) -> void:
 		return
 	_util_ver = sim.util.lines_version
 	_clear_children(_util_root)
+	_bucket_buildings(sim)
+	_util_paths.clear()
+	var u_bases: Array = []
+	var u_dirs: Array = []
+	var u_tip_groups: Array = []
+	var u_risers: Array = []   # [tower index, direction toward the line end]
+	var saddle_st := SurfaceTool.new()
+	saddle_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var pipe_st := SurfaceTool.new()
+	pipe_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for l in sim.util.lines:
+		_util_paths.append([Vector2(l["a"].x, l["a"].z), Vector2(l["b"].x, l["b"].z)])
 		var a: Vector3 = l["a"]
 		var b: Vector3 = l["b"]
 		var a2 := Vector2(a.x, a.z)
@@ -709,48 +777,93 @@ func refresh_utility(sim: CitySimulation) -> void:
 		var dir := Vector3(b.x - a.x, 0, b.z - a.z).normalized()
 		var side := Vector3(-dir.z, 0, dir.x)
 		if l["kind"] == "power":
-			# end pylons stand beside a plant, not inside it
+			# towers stand on open ground only: the end towers step back from the plant / road they serve,
+			# the ones in between shift along the line to dodge roads, bridges and buildings (or are left out)
 			var ad := (b2 - a2).normalized()
-			for e in range(2):
-				var ep: Vector2 = a2 if e == 0 else b2
-				var bb := sim.find_building_at(Vector3(ep.x, 0, ep.y), 6.0)
-				if not bb.is_empty():
-					var push := minf(maxf(float(bb["w"]), float(bb["d"])) * 0.5 + (26.0 if bb["type"] == "wind" else 12.0), ln * 0.3)
-					if e == 0: a2 += ad * push
-					else: b2 -= ad * push
-			ln = a2.distance_to(b2)
+			var spots: Array = []
 			var n := maxi(1, int(ceil(ln / 160.0)))
-			var prev: Array = []
 			for i in range(n + 1):
-				var p2 := a2.lerp(b2, float(i) / float(n))
-				var gy := maxf(TerrainField.sample_height(p2.x, p2.y), TerrainField.WATER_LEVEL)
-				var base := Vector3(p2.x, gy, p2.y)
-				var tops: Array = _spawn_pylon(_util_root, base, dir, side, 30.0)
-				if prev.size() == tops.size():
-					for k in range(tops.size()):
-						var p0: Vector3 = prev[k]
-						var p1: Vector3 = tops[k]
-						var last := p0
-						for s in range(1, 6):
-							var u := float(s) / 5.0
-							var cur := p0.lerp(p1, u)
-							cur.y -= 3.0 * 4.0 * u * (1.0 - u)
-							B.spawn_beam(_util_root, last, cur, 0.16, B.mat_granite_dark)
-							last = cur
-				prev = tops
+				var t := float(i) / float(n)
+				var nominal := a2.lerp(b2, t)
+				var sp := Vector2.INF
+				if i == 0 or i == n:
+					# walk inward from the end
+					var into := ad if i == 0 else -ad
+					var dd := 0.0
+					while dd <= minf(120.0, ln * 0.45):
+						if _pylon_spot_ok(sim, nominal + into * dd, 6.0):
+							sp = nominal + into * dd
+							break
+						dd += 6.0
+				else:
+					sp = _free_pylon_spot(sim, nominal, ad, 6.0, 60.0)
+				if sp != Vector2.INF and (spots.is_empty() or (spots[spots.size() - 1] as Vector2).distance_to(sp) > 25.0):
+					spots.append(sp)
+			# where a tower had to step back from the end (dense city), the line drops to an underground
+			# cable at a riser pole (지중화 케이블 접속)
+			if not spots.is_empty():
+				var s0: Vector2 = spots[0]
+				var s1: Vector2 = spots[spots.size() - 1]
+				if s0.distance_to(a2) > 12.0:
+					u_risers.append([u_bases.size(), -ad])
+				if s1.distance_to(b2) > 12.0 or spots.size() == 1:
+					u_risers.append([u_bases.size() + spots.size() - 1, ad if s1.distance_to(b2) > 12.0 else -ad])
+			for p2 in spots:
+				var base := Vector3(p2.x, TerrainField.sample_height(p2.x, p2.y), p2.y)
+				u_bases.append(base)
+				u_dirs.append(dir)
+				tower_spots.append(base)
 				_clear_trees_circle(base, 7.0)
+			u_tip_groups.append(spots.size())
 		else:
 			var n := maxi(1, int(ceil(ln / 24.0)))
 			var last := Vector3.INF
 			for i in range(n + 1):
 				var p2 := a2.lerp(b2, float(i) / float(n))
-				var gy := maxf(TerrainField.sample_height(p2.x, p2.y), TerrainField.WATER_LEVEL + 0.4)
+				# the main dips underground under roads, buildings and rivers; only open stretches show
+				if not _pylon_spot_ok(sim, p2, 1.5):
+					last = Vector3.INF
+					continue
+				var gy := TerrainField.sample_height(p2.x, p2.y)
 				var cur := Vector3(p2.x, gy + 1.4, p2.y)
-				B.spawn_box(_util_root, Vector3(p2.x, gy + 0.45, p2.y), Vector3(1.6, 0.9, 0.7), atan2(dir.x, dir.z), B.mat_concrete)
+				_st_cuboid(saddle_st, Vector3(p2.x, gy + 0.45, p2.y), Vector3(1.6, 0.9, 0.7), atan2(dir.x, dir.z))
 				if last != Vector3.INF:
-					B.spawn_beam(_util_root, last, cur, 1.1, B.mat_bridge_steel)
+					_st_beam(pipe_st, last, cur, 1.1)
 				last = cur
-	B.batch(_util_root, 1024.0)
+	if not u_bases.is_empty():
+		var tips := _place_towers(_util_root, u_bases, u_dirs, 30.0)
+		var wst := SurfaceTool.new()
+		wst.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var idx := 0
+		for cnt in u_tip_groups:
+			for i in range(1, int(cnt)):
+				_string_wires_st(wst, tips[idx + i - 1], tips[idx + i], 4.0, 0.16)
+			idx += int(cnt)
+		for rs in u_risers:
+			var ti: int = rs[0]
+			var tow: Vector3 = u_bases[ti]
+			var to: Vector2 = rs[1]
+			var rp := Vector2(tow.x, tow.z) + to * 11.0
+			if not _pylon_spot_ok(sim, rp, 1.0):
+				rp = Vector2(tow.x, tow.z) + Vector2(-to.y, to.x) * 9.0
+			var gy := TerrainField.sample_height(rp.x, rp.y)
+			var top := Vector3(rp.x, gy + 12.0, rp.y)
+			_st_beam(saddle_st, Vector3(rp.x, gy, rp.y), top, 0.45)          # riser pole
+			_st_cuboid(saddle_st, Vector3(rp.x, gy + 0.6, rp.y) + Vector3(to.x, 0, to.y) * 1.2, Vector3(1.4, 1.2, 0.9), atan2(to.x, to.y))   # cable box
+			_st_beam(saddle_st, top + Vector3(-1.2, 0, 0), top + Vector3(1.2, 0, 0), 0.25)
+			for k in range(mini(3, (tips[ti] as Array).size())):
+				var tip: Vector3 = tips[ti][k * 2 + 1] if (tips[ti] as Array).size() > k * 2 + 1 else tips[ti][k]
+				var end := top + Vector3(float(k - 1) * 1.0, 0, 0)
+				var last := tip
+				for s in range(1, 5):
+					var u := float(s) / 4.0
+					var cur := tip.lerp(end, u)
+					cur.y -= 1.2 * u * (1.0 - u)
+					_st_beam(wst, last, cur, 0.14)
+					last = cur
+		_commit_st(_util_root, wst, B.mat_granite_dark, "Wires")
+	_commit_st(_util_root, saddle_st, B.mat_concrete, "PipeSaddles")
+	_commit_st(_util_root, pipe_st, B.mat_bridge_steel, "Pipes")
 
 # Everything the building mesh depends on. Updates that only change problems, occupancy or prices keep the mesh.
 static func _vis_sig(b: Dictionary) -> String:
@@ -1032,6 +1145,8 @@ const SVC_COLORS := {
 	"fire": Color(0.98, 0.42, 0.18), "police": Color(0.25, 0.48, 1.0), "health": Color(0.95, 0.28, 0.42),
 	"edu": Color(0.62, 0.42, 0.98), "park": Color(0.25, 0.85, 0.35)
 }
+const NET_COLORS := [Color(0.30, 0.75, 0.95), Color(0.45, 0.85, 0.40), Color(0.80, 0.55, 0.95), Color(0.95, 0.85, 0.30),
+	Color(0.35, 0.90, 0.80), Color(0.95, 0.55, 0.75), Color(0.60, 0.70, 1.0)]
 const SVC_TYPES := {
 	"fire": ["fire"], "police": ["police"], "health": ["hospital"], "edu": ["school", "university", "library"], "park": ["park", "landmark", "market"]
 }
@@ -1097,6 +1212,14 @@ func _building_overlay_color(b: Dictionary, mode: String) -> Color:
 			if not b["zoned"] or _sim_ref == null: return neutral
 			var a := float(_sim_ref.building_age(b)) / float(_sim_ref.old_days())
 			return Color(0.35, 0.85, 0.45).lerp(Color(0.95, 0.80, 0.30), clampf(a, 0.0, 1.0)).lerp(Color(0.55, 0.30, 0.15), clampf(a - 1.0, 0.0, 1.0))
+		"network":
+			var why := str(b.get("util_why", ""))
+			if why == "nogrid": return Color(0.95, 0.20, 0.18)
+			if why != "": return Color(1.0, 0.58, 0.12)
+			if float(b.get("sd", 0.0)) > UtilityNet.SEWER_REACH * (_sim_ref.util.reach if _sim_ref != null else 1.0) and float(spec["wat"]) < 0.0: return Color(0.45, 0.45, 0.47)
+			var pg: int = int(b.get("pg", 0))
+			if pg == 0: return neutral
+			return NET_COLORS[absi(pg * 2654435761) % NET_COLORS.size()]
 		"flood":
 			if b["status"] == "flooded": return Color(0.15, 0.40, 0.95)
 			if b["type"] == "drain_pump": return Color(0.25, 0.85, 0.55)
@@ -1260,6 +1383,7 @@ var _veh_frame: int = 0
 
 func sync_vehicles(sim: CitySimulation) -> void:
 	_update_signal_lamps(sim)
+	refresh_lines_if_needed(sim)
 	if _veh_mm.is_empty():
 		return
 	var now := Time.get_ticks_usec()
@@ -1346,14 +1470,16 @@ func _init_vehicle_multimeshes() -> void:
 	_ped_mm.transform_format = MultiMesh.TRANSFORM_3D
 	_ped_mm.use_custom_data = true
 	_ped_mm.use_colors = true
-	_ped_mm.mesh = DetailMeshes.person()
+	_ped_mm.mesh = DetailMeshes.person_detailed()
 	_ped_mm.instance_count = MAX_PEDS
 	_white_colors(_ped_mm)
 	_ped_mm.visible_instance_count = 0
 	var pmi := MultiMeshInstance3D.new()
 	pmi.name = "Pedestrians"
 	pmi.multimesh = _ped_mm
-	pmi.material_override = _veh_mat
+	var ped_mat := ShaderMaterial.new()
+	ped_mat.shader = load("res://shaders/pedestrian.gdshader")
+	pmi.material_override = ped_mat
 	pmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(pmi)
 	# Boats & wakes
@@ -1384,7 +1510,7 @@ func _init_vehicle_multimeshes() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 77
 	var boat_cols := [Color(0.95, 0.96, 0.97), Color(0.78, 0.16, 0.14), Color(0.12, 0.30, 0.58), Color(0.95, 0.80, 0.20)]
-	for i in range(BOAT_COUNT):
+	for i in range(BOAT_COUNT if TerrainField.has_river() else 0):
 		_boats.append({"z": TerrainField.WORLD_CENTER + rng.randf_range(-700.0, 4800.0), "dir": 1.0 if i % 2 == 0 else -1.0, "speed": rng.randf_range(5.0, 9.0), "col": boat_cols[i % boat_cols.size()]})
 
 # ---------------------------------------------------------------------------
@@ -1404,7 +1530,10 @@ func respawn_pedestrians(net: RoadNetwork) -> void:
 	rng.seed = net.segments.size() * 13 + 5
 	var n := mini(MAX_PEDS, int(total / 11.0))
 	var shirts := [Color(0.85, 0.20, 0.18), Color(0.20, 0.42, 0.80), Color(0.95, 0.95, 0.95), Color(0.15, 0.15, 0.17),
-		Color(0.95, 0.75, 0.15), Color(0.25, 0.60, 0.35), Color(0.60, 0.35, 0.65), Color(0.90, 0.55, 0.30), Color(0.55, 0.62, 0.70)]
+		Color(0.95, 0.75, 0.15), Color(0.25, 0.60, 0.35), Color(0.60, 0.35, 0.65), Color(0.90, 0.55, 0.30), Color(0.55, 0.62, 0.70),
+		Color(0.92, 0.88, 0.80), Color(0.30, 0.32, 0.38), Color(0.98, 0.62, 0.70)]
+	var pants := [Color(0.12, 0.14, 0.22), Color(0.10, 0.10, 0.11), Color(0.30, 0.38, 0.55), Color(0.55, 0.50, 0.42), Color(0.20, 0.22, 0.25),
+		Color(0.70, 0.68, 0.62)]
 	for i in range(n):
 		var pick := rng.randf() * total
 		var seg: Dictionary = segs[0]
@@ -1414,12 +1543,22 @@ func respawn_pedestrians(net: RoadNetwork) -> void:
 				seg = sg
 				break
 		var t0 := rng.randf_range(0.08, 0.92)
+		# a mix of adults, children (smaller, quicker steps), elderly (slower) and people standing still
+		var kind := rng.randf()
+		var sc := 1.0 if kind < 0.72 else (0.72 if kind < 0.86 else 0.95)
+		var spd := rng.randf_range(1.0, 1.6) * (1.0 if kind < 0.72 else (1.1 if kind < 0.86 else 0.7))
+		if rng.randf() < 0.1:
+			spd = 0.0
+		var shirt: Color = shirts[rng.randi_range(0, shirts.size() - 1)]
+		var phase := rng.randf()
 		_peds.append({"seg": seg["id"], "t": t0, "pos": net.sample_pos(seg, t0), "side": 1.0 if rng.randf() < 0.5 else -1.0,
-			"dir": 1.0 if rng.randf() < 0.5 else -1.0, "speed": rng.randf_range(1.0, 1.7), "lat": rng.randf_range(0.25, 0.85),
-			"col": shirts[rng.randi_range(0, shirts.size() - 1)], "ph": rng.randf() * TAU})
+			"dir": 1.0 if rng.randf() < 0.5 else -1.0, "speed": spd, "lat": rng.randf_range(0.25, 0.85), "scale": sc * rng.randf_range(0.94, 1.06),
+			"col": Color(shirt.r, shirt.g, shirt.b, phase), "pants": pants[rng.randi_range(0, pants.size() - 1)], "ph": phase * TAU})
 
 func update_ambient(dt: float, net: RoadNetwork) -> void:
 	_anim_t += dt
+	if _rails != null:
+		_rails.update(dt)
 	var cam := get_viewport().get_camera_3d()
 	var cam_h := 9999.0
 	if cam != null:
@@ -1455,10 +1594,14 @@ func update_ambient(dt: float, net: RoadNetwork) -> void:
 			p["pos"] = c
 			if not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
 				pos.y = RoadNetwork.deck_y(seg, c, r)
-			pos.y += 0.32 + absf(sin(_anim_t * 7.0 + float(p["ph"]))) * 0.05
+			pos.y += 0.32
 			var fwd: Vector3 = tan_v * float(p["dir"])
-			_ped_mm.set_instance_transform(count, Transform3D(Basis(Vector3.UP, atan2(fwd.x, fwd.z)), pos))
+			var sc: float = float(p.get("scale", 1.0))
+			p["wpos"] = pos
+			_ped_mm.set_instance_transform(count, Transform3D(Basis(Vector3.UP, atan2(fwd.x, fwd.z)).scaled(Vector3(sc, sc, sc)), pos))
 			_ped_mm.set_instance_custom_data(count, p["col"])
+			var pc: Color = p.get("pants", Color(0.15, 0.15, 0.2))
+			_ped_mm.set_instance_color(count, Color(pc.r, pc.g, pc.b, 1.0 if float(p["speed"]) > 0.0 else 0.0))
 			count += 1
 			if count >= MAX_PEDS:
 				break
@@ -1528,6 +1671,28 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 
 	# Korean countryside: rice paddies, greenhouse rows, riverside bike paths, hilltop pavilions
 	var farm := _place_korean_landscape(sim, bbk, rng, add)
+
+	# Real-city maps: the mountains are densely wooded (pine and oak), like Korea's forested hills
+	if TerrainField.map_id != "default":
+		var mp := 0
+		var ma := 0
+		while mp < 26000 and ma < 120000:
+			ma += 1
+			var x := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
+			var z := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
+			var y := TerrainField.sample_height(x, z)
+			if y < 56.0 + rng.randf() * 18.0 or y > 620.0:
+				continue
+			var p := Vector3(x, y, z)
+			if not _forest_spot_ok(sim, bbk, p, 2.0):
+				continue
+			var sc := rng.randf_range(0.9, 1.7)
+			var xf := Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)).scaled(Vector3(sc, sc * rng.randf_range(0.9, 1.2), sc)), Vector3(x, y - 0.35, z))
+			if rng.randf() < (0.7 if y > 140.0 else 0.45):
+				add.call("pine", xf, PINE_PALETTE[rng.randi() % PINE_PALETTE.size()])
+			else:
+				add.call("oak", xf, OAK_PALETTE[rng.randi() % OAK_PALETTE.size()])
+			mp += 1
 
 	# Trees: groves of conifers, broadleaf oaks and columnar poplars
 	var placed := 0
@@ -1666,6 +1831,35 @@ const PADDY_COLS := [Color(0.24, 0.42, 0.10), Color(0.30, 0.47, 0.12), Color(0.2
 
 # Places the countryside decoration through the same instancing as trees, so roads and buildings clear it.
 # Returns the 32 m cells taken by fields (trees skip them).
+# Bike / walking paths along polylines given in map-local coordinates (x east, y north), set a little off the water
+func _paths_along(sim: CitySimulation, bbk: Dictionary, add: Callable, polys: Array) -> void:
+	for poly in polys:
+		var pts: Array = []
+		for i in range(poly.size() - 1):
+			var a := Vector2(TerrainField.WORLD_CENTER + float(poly[i][0]), TerrainField.WORLD_CENTER - float(poly[i][1]))
+			var b := Vector2(TerrainField.WORLD_CENTER + float(poly[i + 1][0]), TerrainField.WORLD_CENTER - float(poly[i + 1][1]))
+			var n := maxi(1, int(a.distance_to(b) / 10.0))
+			var side := Vector2(-(b - a).y, (b - a).x).normalized()
+			for k in range(n):
+				var q := a.lerp(b, float(k) / float(n)) + side * 24.0
+				pts.append(q)
+		var prev := Vector3.INF
+		for q2 in pts:
+			var q: Vector2 = q2
+			var hy := TerrainField.sample_height(q.x, q.y)
+			var p := Vector3(q.x, hy + 0.08, q.y)
+			if hy < TerrainField.WATER_LEVEL + 0.3 or sim.roads.distance_to_roads(p, 10.0) < 10.0 or not _forest_spot_ok(sim, bbk, p, 2.0):
+				prev = Vector3.INF
+				continue
+			if prev != Vector3.INF:
+				var fwd := p - prev
+				var ln := fwd.length()
+				if ln > 0.5 and ln < 30.0:
+					fwd = fwd / ln
+					var rgt := Vector3.UP.cross(fwd).normalized()
+					add.call("bikepath", Transform3D(Basis(rgt * 3.0, fwd.cross(rgt) * 0.3, fwd * (ln + 0.6)), (p + prev) * 0.5), Color(0.50, 0.20, 0.16))
+			prev = p
+
 var landscape_spots: Dictionary = {}   # first farm / pavilion / bike path position (screenshots, camera jumps)
 
 func _place_korean_landscape(sim: CitySimulation, bbk: Dictionary, rng: RandomNumberGenerator, add: Callable) -> Dictionary:
@@ -1732,8 +1926,11 @@ func _place_korean_landscape(sim: CitySimulation, bbk: Dictionary, rng: RandomNu
 					continue
 				add.call("vinyl", Transform3D(Basis(fx * 3.2, Vector3.UP * 3.0, fz * 34.0), q), Color(1, 1, 1))
 				farm[Vector2i(int(q.x / 32.0), int(q.z / 32.0))] = true
-	# 둔치 자전거길: red-surfaced bike path along both river banks through and beyond the city
-	for side in [-1.0, 1.0]:
+	# 둔치 자전거길: red-surfaced bike path along both river banks through and beyond the city.
+	# Real-city maps have paths along their streams and around their lakes instead.
+	if TerrainField.map_id == "uiwang":
+		_paths_along(sim, bbk, add, UiwangMap.paths())
+	for side in ([-1.0, 1.0] if TerrainField.has_river() else []):
 		# bank offsets from the river centre, smoothed so the path runs in long gentle curves
 		var zs: Array = []
 		var offs: Array = []
@@ -2955,44 +3152,264 @@ func _animate_trains() -> void:
 				(tn as Node3D).rotation = Vector3(0, atan2(d.x, d.z), 0)
 
 # Transmission lines (송전탑) striding over the hills towards the city's substations
-func _build_power_lines() -> void:
+# Transmission lines (송전탑) stride over the hills and end at a substation (변전소) at the edge of the
+# built-up area; towers only stand on open ground (never on water, a road, a bridge or a building).
+var _deco_lines: Node3D
+
+func _build_power_lines(sim: CitySimulation) -> void:
+	_bucket_buildings(sim)
+	_line_paths.clear()
 	var cx := TerrainField.WORLD_CENTER
 	var cz := TerrainField.WORLD_CENTER
+	if _deco_lines != null and is_instance_valid(_deco_lines):
+		_deco_lines.queue_free()
 	var root := Node3D.new()
 	root.name = "PowerLines"
 	forest_root.add_child(root)
+	_deco_lines = root
+	tower_spots.clear()
+	var wire_st := SurfaceTool.new()
+	wire_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var sub_st := SurfaceTool.new()
+	sub_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for line in [[Vector2(cx + 3400.0, cz - 3200.0), Vector2(cx + 950.0, cz - 700.0)], [Vector2(cx - 4200.0, cz - 2600.0), Vector2(cx - 1300.0, cz - 650.0)],
 			[Vector2(cx + 1500.0, cz + 4200.0), Vector2(cx + 900.0, cz + 900.0)]]:
 		var a: Vector2 = line[0]
 		var b: Vector2 = line[1]
+		_line_paths.append([a, b])
+		var dir := Vector3(b.x - a.x, 0, b.y - a.y).normalized()
+		var side := Vector3(-dir.z, 0, dir.x)
 		var n := maxi(2, int(a.distance_to(b) / 330.0))
-		var prev_tops: Array = []
+		var spots: Array = []
 		for i in range(n + 1):
-			var p2 := a.lerp(b, float(i) / float(n)) + Vector2(sin(float(i) * 1.7) * 30.0, cos(float(i) * 1.3) * 30.0)
-			var gy := TerrainField.sample_height(p2.x, p2.y)
-			if gy < TerrainField.WATER_LEVEL + 0.5:
-				prev_tops = []
-				continue
-			var base := Vector3(p2.x, gy, p2.y)
-			var dir := Vector3(b.x - a.x, 0, b.y - a.y).normalized()
-			var side := Vector3(-dir.z, 0, dir.x)
-			var th := 54.0
-			var tops: Array = _spawn_pylon(root, base, dir, side, th)
-			if prev_tops.size() == tops.size():
-				for k in range(tops.size()):
-					var p0: Vector3 = prev_tops[k]
-					var p1: Vector3 = tops[k]
-					var steps := 6
-					var last := p0
-					for s in range(1, steps + 1):
-						var u := float(s) / float(steps)
-						var cur := p0.lerp(p1, u)
-						cur.y -= 4.0 * 9.0 * u * (1.0 - u)
-						B.spawn_beam(root, last, cur, 0.22, B.mat_granite_dark)
-						last = cur
-			prev_tops = tops
+			var nominal := a.lerp(b, float(i) / float(n)) + Vector2(sin(float(i) * 1.7) * 30.0, cos(float(i) * 1.3) * 30.0)
+			# stop before the city: the line ends at a substation outside the developed area
+			if _near_development(sim, nominal, 160.0):
+				break
+			var p2 := _free_pylon_spot(sim, nominal, Vector2(dir.x, dir.z), 9.0, 90.0)
+			if p2 != Vector2.INF:
+				spots.append(p2)
+		var bases: Array = []
+		var dirs: Array = []
+		for p2 in spots:
+			var base := Vector3(p2.x, TerrainField.sample_height(p2.x, p2.y), p2.y)
+			bases.append(base)
+			dirs.append(dir)
+			tower_spots.append(base)
 			_clear_trees_circle(base, 9.0)
-	B.batch(root, 1024.0)
+		if not bases.is_empty():
+			var tips := _place_towers(root, bases, dirs, 54.0)
+			for i in range(1, tips.size()):
+				_string_wires_st(wire_st, tips[i - 1], tips[i], 9.0, 0.22)
+		if spots.size() >= 2:
+			var last: Vector2 = spots[spots.size() - 1]
+			var sub := last + Vector2(dir.x, dir.z) * 26.0
+			if _pylon_spot_ok(sim, sub, 18.0):
+				_build_substation(sub_st, Vector3(sub.x, TerrainField.sample_height(sub.x, sub.y), sub.y), dir)
+	_commit_st(root, wire_st, B.mat_granite_dark, "Wires")
+	_commit_st(root, sub_st, B.mat_aluminum, "Substations")
+
+# Fast line geometry: towers are instances of one cached tower mesh, wires and pipes are written straight into
+# a SurfaceTool (no per-beam nodes to merge), so a re-layout costs a few milliseconds.
+var _pylon_cache: Dictionary = {}   # height -> [mesh, local arm tips]
+
+func _pylon_proto(th: float) -> Array:
+	if _pylon_cache.has(th):
+		return _pylon_cache[th]
+	var tmp := Node3D.new()
+	var tops: Array = _spawn_pylon(tmp, Vector3.ZERO, Vector3(0, 0, 1), Vector3(1, 0, 0), th)
+	B.batch(tmp, 0.0)
+	var mesh: Mesh = null
+	for c in tmp.find_children("*", "MeshInstance3D", true, false):
+		mesh = (c as MeshInstance3D).mesh
+		break
+	tmp.free()
+	_pylon_cache[th] = [mesh, tops]
+	return _pylon_cache[th]
+
+# Places towers (one MultiMesh) and returns each tower's world arm tips
+func _place_towers(root: Node3D, bases: Array, dirs: Array, th: float) -> Array:
+	var proto := _pylon_proto(th)
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = proto[0]
+	mm.instance_count = bases.size()
+	var out: Array = []
+	for i in range(bases.size()):
+		var d: Vector3 = dirs[i]
+		var sd := Vector3(-d.z, 0, d.x)
+		var xf := Transform3D(Basis(sd, Vector3.UP, d), bases[i])
+		mm.set_instance_transform(i, xf)
+		var tips: Array = []
+		for t in proto[1]:
+			tips.append(xf * (t as Vector3))
+		out.append(tips)
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.material_override = B.mat_aluminum
+	root.add_child(mmi)
+	return out
+
+static func _st_beam(st: SurfaceTool, a: Vector3, b: Vector3, thick: float) -> void:
+	var d := b - a
+	if d.length_squared() < 1e-4:
+		return
+	var f := d.normalized()
+	var up := Vector3.UP if absf(f.y) < 0.99 else Vector3.RIGHT
+	var x := f.cross(up).normalized() * (thick * 0.5)
+	var y := x.cross(f).normalized() * (thick * 0.5)
+	var c := [a - x - y, a + x - y, a + x + y, a - x + y, b - x - y, b + x - y, b + x + y, b - x + y]
+	for q in [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [3, 2, 1, 0], [4, 5, 6, 7]]:
+		var n: Vector3 = ((c[q[1]] - c[q[0]]) as Vector3).cross(c[q[2]] - c[q[0]]).normalized()
+		for k in [0, 1, 2, 0, 2, 3]:
+			st.set_normal(n)
+			st.add_vertex(c[q[k]])
+
+static func _st_cuboid(st: SurfaceTool, center: Vector3, size: Vector3, yaw: float) -> void:
+	var f := Vector3(sin(yaw), 0, cos(yaw)) * (size.z * 0.5)
+	var r := Vector3(cos(yaw), 0, -sin(yaw)) * (size.x * 0.5)
+	var u := Vector3(0, size.y * 0.5, 0)
+	var c := [center - r - u - f, center + r - u - f, center + r + u - f, center - r + u - f,
+		center - r - u + f, center + r - u + f, center + r + u + f, center - r + u + f]
+	for q in [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [3, 2, 1, 0], [4, 5, 6, 7]]:
+		var n: Vector3 = ((c[q[1]] - c[q[0]]) as Vector3).cross(c[q[2]] - c[q[0]]).normalized()
+		for k in [0, 1, 2, 0, 2, 3]:
+			st.set_normal(n)
+			st.add_vertex(c[q[k]])
+
+static func _commit_st(root: Node3D, st: SurfaceTool, mat: Material, name: String) -> void:
+	var mi := MeshInstance3D.new()
+	mi.name = name
+	mi.mesh = st.commit()
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	root.add_child(mi)
+
+# Sagging conductors between two towers' arm tips
+static func _string_wires_st(st: SurfaceTool, a_tops: Array, b_tops: Array, sag: float, thick: float) -> void:
+	for k in range(mini(a_tops.size(), b_tops.size())):
+		var p0: Vector3 = a_tops[k]
+		var p1: Vector3 = b_tops[k]
+		var last := p0
+		for s in range(1, 7):
+			var u := float(s) / 6.0
+			var cur := p0.lerp(p1, u)
+			cur.y -= 4.0 * sag * u * (1.0 - u)
+			_st_beam(st, last, cur, thick)
+			last = cur
+
+# 변전소: fenced yard with transformers and gantries
+func _build_substation(st: SurfaceTool, c: Vector3, dir: Vector3) -> void:
+	var yaw := atan2(dir.x, dir.z)
+	_st_cuboid(st, c + Vector3(0, 0.15, 0), Vector3(26, 0.3, 22), yaw)
+	var right := Vector3(cos(yaw), 0, -sin(yaw))
+	var fwd := Vector3(sin(yaw), 0, cos(yaw))
+	for k in range(3):
+		var p := c + right * (float(k) - 1.0) * 6.0
+		_st_cuboid(st, p + Vector3(0, 1.5, 0), Vector3(3.0, 3.0, 4.0), yaw)
+		_st_cuboid(st, p + Vector3(0, 6.5, 0) - fwd * 6.0, Vector3(0.4, 13.0, 0.4), yaw)
+	_st_cuboid(st, c + Vector3(0, 12.8, 0) - fwd * 6.0, Vector3(16.0, 0.4, 0.4), yaw)
+	for s in [-1.0, 1.0]:
+		_st_cuboid(st, c + right * s * 13.0 + Vector3(0, 1.1, 0), Vector3(0.12, 2.2, 22), yaw)
+		_st_cuboid(st, c + fwd * s * 11.0 + Vector3(0, 1.1, 0), Vector3(26, 2.2, 0.12), yaw)
+	_clear_trees_circle(c, 16.0)
+
+# Buildings bucketed on a 64 m grid while towers are being laid (rebuilt per layout pass)
+var _tb: Dictionary = {}
+
+func _bucket_buildings(sim: CitySimulation) -> void:
+	_tb.clear()
+	for b in sim.buildings:
+		var k := Vector2i(int(floor(b["pos"].x / 64.0)), int(floor(b["pos"].z / 64.0)))
+		if not _tb.has(k):
+			_tb[k] = []
+		_tb[k].append(b)
+
+func _buildings_near(p: Vector3, r: float) -> Array:
+	var out: Array = []
+	var k0 := Vector2i(int(floor((p.x - r) / 64.0)), int(floor((p.z - r) / 64.0)))
+	var k1 := Vector2i(int(floor((p.x + r) / 64.0)), int(floor((p.z + r) / 64.0)))
+	for kx in range(k0.x, k1.x + 1):
+		for kz in range(k0.y, k1.y + 1):
+			out.append_array(_tb.get(Vector2i(kx, kz), []))
+	return out
+
+# Open ground for a tower: dry land, clear of roads (incl. bridges and viaducts) and buildings
+func _pylon_spot_ok(sim: CitySimulation, p2: Vector2, clear: float) -> bool:
+	var p := Vector3(p2.x, 0, p2.y)
+	if TerrainField.is_water(p.x, p.z) or TerrainField.sample_height(p.x, p.z) < TerrainField.WATER_LEVEL + 0.6:
+		return false
+	var on := sim.roads.nearest_on_segments(p, 45.0)
+	if not on.is_empty() and float(on["dist"]) < RoadNetwork.half_total_width(sim.roads.segments[on["seg_id"]]["type"]) + clear:
+		return false
+	for b in _buildings_near(p, 60.0 + clear):
+		var bp: Vector3 = b["pos"]
+		var rr: float = maxf(float(b["w"]), float(b["d"])) * 0.72 + clear
+		if absf(bp.x - p.x) < rr and absf(bp.z - p.z) < rr and Vector2(bp.x - p.x, bp.z - p.z).length() < rr:
+			return false
+	return true
+
+# Nearest free spot to `nominal`, searching along the line direction (then sideways) up to `reach` metres
+func _free_pylon_spot(sim: CitySimulation, nominal: Vector2, along: Vector2, clear: float, reach: float) -> Vector2:
+	var lat := Vector2(-along.y, along.x)
+	var d := 0.0
+	while d <= reach:
+		for cand in [nominal + along * d, nominal - along * d, nominal + lat * d, nominal - lat * d]:
+			if _pylon_spot_ok(sim, cand, clear):
+				return cand
+		d += 8.0
+	return Vector2.INF
+
+func _near_development(sim: CitySimulation, p2: Vector2, r: float) -> bool:
+	var p := Vector3(p2.x, 0, p2.y)
+	if sim.roads.distance_to_roads(p, r) < r:
+		# lone highways through the countryside don't count, only streets with buildings near them
+		for b in _buildings_near(p, r * 1.5):
+			if Vector2(b["pos"].x - p.x, b["pos"].z - p.z).length() < r * 1.5:
+				return true
+	for b in _buildings_near(p, r):
+		if Vector2(b["pos"].x - p.x, b["pos"].z - p.z).length() < r:
+			return true
+	return false
+
+# Re-lays the towers when a road changes or a building goes up next to a line (at most twice a second)
+var tower_spots: Array = []     # every tower placed (profiling / tests)
+var _line_paths: Array = []     # [a2, b2] of every transmission line, to test new buildings against
+var _util_paths: Array = []     # same for the city's own power lines / water mains
+var _lines_dirty: bool = false
+var _lines_check: int = 0
+
+func mark_lines_dirty() -> void:
+	_lines_dirty = true
+
+func note_building(b: Dictionary) -> void:
+	if _lines_dirty:
+		return
+	var p := Vector2(b["pos"].x, b["pos"].z)
+	var r: float = maxf(float(b["w"]), float(b["d"])) * 0.75 + 20.0
+	for ln in _line_paths + _util_paths:
+		if Geometry2D.get_closest_point_to_segment(p, ln[0], ln[1]).distance_to(p) < r:
+			_lines_dirty = true
+			return
+
+func refresh_lines_if_needed(sim: CitySimulation) -> void:
+	_lines_check += 1
+	if not _lines_dirty or _lines_check % 30 != 0:
+		return
+	_lines_dirty = false
+	var t0 := Time.get_ticks_usec()
+	_build_power_lines(sim)
+	var t1 := Time.get_ticks_usec()
+	_util_ver = -1
+	refresh_utility(sim)
+	if OS.has_environment("MV_PROFILE"):
+		print("TOWER_LAYOUT deco=%.1f util=%.1f ms" % [(t1 - t0) / 1000.0, (Time.get_ticks_usec() - t1) / 1000.0])
+		var bad := 0
+		for p in tower_spots:
+			var on := sim.roads.nearest_on_segments(p, 40.0)
+			if TerrainField.is_water(p.x, p.z) or not sim.find_building_at(p, 0.5).is_empty() or (not on.is_empty() and float(on["dist"]) < RoadNetwork.half_total_width(sim.roads.segments[on["seg_id"]]["type"]) + 1.0):
+				bad += 1
+		print("TOWERS total=%d bad=%d" % [tower_spots.size(), bad])
 
 func _spawn_pylon(root: Node3D, base: Vector3, dir: Vector3, side: Vector3, th: float) -> Array:
 	var bw := 4.5

@@ -192,6 +192,53 @@ static func vehicle(kind: String) -> ArrayMesh:
 	st.index()
 	return st.commit()
 
+# Detailed walker for the animated pedestrian shader. UV.x = limb (0 body, 1 left leg, 2 right leg,
+# 3 left arm, 4 right arm) so the shader can swing it around the hip / shoulder; UV.y = surface
+# (0 skin, 1 shirt, 2 trousers, 3 hair, 4 shoes, 5 bag) coloured per instance in the shader.
+static func _pbox(st: SurfaceTool, c: Vector3, s: Vector3, limb: int, surf: int) -> void:
+	var h := s * 0.5
+	var p := [c + Vector3(-h.x, -h.y, -h.z), c + Vector3(h.x, -h.y, -h.z), c + Vector3(h.x, h.y, -h.z), c + Vector3(-h.x, h.y, -h.z),
+		c + Vector3(-h.x, -h.y, h.z), c + Vector3(h.x, -h.y, h.z), c + Vector3(h.x, h.y, h.z), c + Vector3(-h.x, h.y, h.z)]
+	for q in [[4, 5, 6, 7], [1, 0, 3, 2], [5, 1, 2, 6], [0, 4, 7, 3], [7, 6, 2, 3], [0, 1, 5, 4]]:
+		var a: Vector3 = p[q[0]]
+		var b: Vector3 = p[q[1]]
+		var cc: Vector3 = p[q[2]]
+		var d: Vector3 = p[q[3]]
+		var n := (b - a).cross(cc - a).normalized()
+		for v in [a, cc, b, a, d, cc]:
+			st.set_uv(Vector2(float(limb), float(surf)))
+			st.set_normal(n)
+			st.add_vertex(v)
+
+static func person_detailed() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# legs (pivot at the hip, y = 0.88): trousers, shoes
+	for side in [[-0.1, 1], [0.1, 2]]:
+		var x: float = side[0]
+		var limb: int = side[1]
+		_pbox(st, Vector3(x, 0.66, 0), Vector3(0.15, 0.44, 0.17), limb, 2)      # thigh
+		_pbox(st, Vector3(x, 0.27, 0), Vector3(0.13, 0.42, 0.14), limb, 2)      # shin
+		_pbox(st, Vector3(x, 0.04, 0.04), Vector3(0.13, 0.09, 0.26), limb, 4)   # shoe
+	# torso, hips and shoulders
+	_pbox(st, Vector3(0, 0.92, 0), Vector3(0.34, 0.14, 0.2), 0, 2)
+	_pbox(st, Vector3(0, 1.2, 0), Vector3(0.38, 0.46, 0.22), 0, 1)
+	_pbox(st, Vector3(0, 1.44, 0), Vector3(0.44, 0.08, 0.22), 0, 1)
+	_pbox(st, Vector3(0, 1.21, -0.16), Vector3(0.28, 0.34, 0.12), 0, 5)        # backpack / bag
+	# neck and head with hair
+	_pbox(st, Vector3(0, 1.52, 0), Vector3(0.1, 0.08, 0.1), 0, 0)
+	_pbox(st, Vector3(0, 1.66, 0.01), Vector3(0.21, 0.24, 0.22), 0, 0)
+	_pbox(st, Vector3(0, 1.79, -0.01), Vector3(0.23, 0.07, 0.24), 0, 3)
+	_pbox(st, Vector3(0, 1.69, -0.1), Vector3(0.23, 0.2, 0.05), 0, 3)
+	# arms (pivot at the shoulder, y = 1.42): sleeve, forearm, hand
+	for side in [[-0.25, 3], [0.25, 4]]:
+		var x: float = side[0]
+		var limb: int = side[1]
+		_pbox(st, Vector3(x, 1.28, 0), Vector3(0.1, 0.3, 0.11), limb, 1)
+		_pbox(st, Vector3(x, 1.02, 0.01), Vector3(0.085, 0.26, 0.09), limb, 0)
+		_pbox(st, Vector3(x, 0.86, 0.02), Vector3(0.08, 0.09, 0.07), limb, 0)
+	return st.commit()
+
 static func person() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)

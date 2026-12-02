@@ -13,6 +13,7 @@ signal event_clicked(pos: Vector3, bid: int)
 signal view_preset_requested(preset: String)
 signal new_city_requested
 signal demo_requested
+signal uiwang_requested
 signal quality_changed(level: int)
 signal save_requested(slot: String)
 signal load_requested(slot: String)
@@ -38,7 +39,7 @@ const INFOVIEWS := [
 	["landvalue", "지가", "landvalue"], ["happiness", "행복도", "happy"], ["pollution", "오염", "pollution"], ["level", "건물 등급", "level"],
 	["fire", "소방", "fire"], ["police", "치안", "police"], ["health", "의료", "health"], ["edu", "교육", "edu"],
 	["park", "여가", "park"], ["zoning", "용도지역", "zone"], ["transit", "대중교통", "bus"], ["price", "집값", "price"],
-	["school", "학군", "edu"], ["age", "건물 연령", "age"], ["flood", "침수 위험", "water"]
+	["school", "학군", "edu"], ["age", "건물 연령", "age"], ["flood", "침수 위험", "water"], ["network", "기반시설망", "power"]
 ]
 const INFO_LEGEND := {
 	"none": "", "power": "초록: 전력 공급 · 빨강: 정전 · 보라: 전력망 미연결 · 노랑: 발전소", "water": "파랑: 급수 · 빨강: 단수 · 주황: 수압 부족 · 하늘색: 취수장·배수지",
@@ -51,7 +52,8 @@ const INFO_LEGEND := {
 	"price": "주거 건물 평당 가격: 빨강 저렴 → 초록 고가 (지가·학군·역세권·신축)",
 	"school": "학군 점수: 학교·대학 통학권 + 학원가(분홍 상가). 보라: 학교",
 	"age": "초록 신축 → 노랑 → 갈색 노후 (재건축 대상)",
-	"flood": "파랑: 하천 범람 시 침수 위험 지역 · 초록: 빗물펌프장 보호 범위"
+	"flood": "파랑: 하천 범람 시 침수 위험 지역 · 초록: 빗물펌프장 보호 범위",
+	"network": "같은 색 = 같은 전력망(도로·송전선으로 이어진 구역) · 빨강: 전력망 미연결 · 주황: 수압 부족 · 회색: 하수 처리 구역 밖"
 }
 const ZONE_ICONS := {1: "res", 7: "villa", 2: "res_high", 8: "mixed", 3: "com", 4: "com_high", 5: "office", 6: "ind"}
 
@@ -728,11 +730,13 @@ func _select_category(cat: String) -> void:
 			_tray_title.text = "전력 — 배전선은 도로를 따라 깔립니다. 도로가 끊긴 곳·외딴 발전소는 송전선으로 이으세요"
 			_add_build_card("wind", "power")
 			_add_build_card("solar", "power")
+			_add_build_card("substation", "power")
 			_add_line_card("power")
 		"water":
 			_tray_title.text = "수도 — 상수도관은 도로를 따라 깔리고 수압은 취수장·배수지에서 %.1fkm까지 · 외딴 취수장은 상수도관으로" % (UtilityNet.WATER_REACH / 1000.0)
 			_add_build_card("water", "water")
 			_add_build_card("reservoir", "water")
+			_add_build_card("kwater", "water")
 			_add_line_card("water")
 			_add_build_card("drain_pump", "water")
 		"env":
@@ -740,6 +744,7 @@ func _select_category(cat: String) -> void:
 			_add_build_card("landfill", "recycle")
 			_add_build_card("incinerator", "recycle")
 			_add_build_card("sewage", "water")
+			_add_build_card("sewage_regional", "water")
 		"urban":
 			_tray_title.text = "도시개발 — 노후 주거지 재건축·재개발, 신도시 택지개발"
 			var rd := _item_card("redevelop", "age", "재건축·재개발", "₩1,500/동", "준공 %d일이 지난 노후 건물을 정비해 한 단계 높은 용도지역으로 다시 짓습니다\n클릭한 반경 70m 안의 노후 건물이 대상" % CitySimulation.OLD_DAYS, Color(0.95, 0.6, 0.25))
@@ -777,8 +782,12 @@ func _select_category(cat: String) -> void:
 			_add_build_card("park", "park")
 			_add_build_card("market", "city")
 		"landmark":
-			_tray_title.text = "랜드마크 — 넓은 범위의 여가·지가 보너스"
+			_tray_title.text = "랜드마크 — 넓은 범위의 여가·지가 보너스 · 광역시부터 KTX역·야구장, 특례시부터 컨벤션센터 (관광 수입, 업무·상업 수요)"
 			_add_build_card("landmark", "landmark")
+			_add_build_card("ktx", "bus")
+			_add_build_card("ballpark", "park")
+			_add_build_card("rail_museum", "bus")
+			_add_build_card("convention", "city")
 	_refresh_item_locks()
 
 var _last_road: String = "two_lane"
@@ -1255,6 +1264,11 @@ func _build_menu_panel() -> void:
 	_style_btn(b_demo, BTN_BG)
 	b_demo.pressed.connect(func(): _menu_panel.visible = false; demo_requested.emit())
 	vb.add_child(b_demo)
+	var b_uw := Button.new(); b_uw.text = "의왕시 (실제 지형 예제 도시)"; b_uw.custom_minimum_size = Vector2(220, 36)
+	b_uw.tooltip_text = "경기도 의왕시를 실제 지형·도로·동네 배치로 재현한 예제 도시\n모락산·백운산·청계산, 백운호수·왕송호수, 의왕역·의왕ICD·철도박물관 등"
+	_style_btn(b_uw, Color(0.10, 0.30, 0.48))
+	b_uw.pressed.connect(func(): _menu_panel.visible = false; uiwang_requested.emit())
+	vb.add_child(b_uw)
 	var b_tut := Button.new(); b_tut.text = "튜토리얼 시작 (처음 하는 분께 추천)"; b_tut.custom_minimum_size = Vector2(220, 36)
 	_style_btn(b_tut, Color(0.40, 0.30, 0.06))
 	b_tut.pressed.connect(func(): _menu_panel.visible = false; tutorial_requested.emit())
@@ -1385,12 +1399,13 @@ var _dist_name: LineEdit
 var _dist_stats: Label
 var _dist_checks: Dictionary = {}
 var _dist_spec: OptionButton
+var _dist_preview: Label
 var _dist_syncing: bool = false
 
 func _build_district_panel() -> void:
 	_dist_panel = _panel()
 	_dist_panel.anchor_left = 0.0; _dist_panel.anchor_top = 0.0
-	_dist_panel.offset_left = 14; _dist_panel.offset_top = 70; _dist_panel.offset_right = 404; _dist_panel.offset_bottom = 560
+	_dist_panel.offset_left = 14; _dist_panel.offset_top = 70; _dist_panel.offset_right = 404; _dist_panel.offset_bottom = 640
 	_dist_panel.visible = false
 	_root.add_child(_reg(_dist_panel))
 	var vb := VBoxContainer.new()
@@ -1441,6 +1456,13 @@ func _build_district_panel() -> void:
 			if not _sim.set_district_spec(_dist_id, str(_dist_spec.get_item_metadata(i))):
 				_sync_district())
 	vb.add_child(_dist_spec)
+	_dist_preview = _label("", 12, TEXT_DIM)
+	_dist_preview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_dist_preview.custom_minimum_size = Vector2(360, 0)
+	vb.add_child(_dist_preview)
+
+static func _signed(v: int) -> String:
+	return ("+" if v > 0 else "") + _fmt_num(v)
 
 func show_district(id: int) -> void:
 	_dist_id = id
@@ -1463,6 +1485,25 @@ func _sync_district() -> void:
 		if str(_dist_spec.get_item_metadata(i)) == str(d["spec"]):
 			_dist_spec.select(i)
 	_dist_syncing = false
+	# expected effects: policy cost for this district, and what each industry specialisation would change
+	var pv := _sim.district_preview(_dist_id)
+	if not pv.is_empty():
+		for k in _dist_checks.keys():
+			var p: Dictionary = Districts.POLICIES[k]
+			var c: int = int(pv["policy_cost"][k])
+			(_dist_checks[k] as CheckBox).text = "%s — %s%s" % [p["name"], p["desc"], (" · ₩%s/일" % _fmt_num(c)) if c > 0 else " · 무료"]
+		var lines: Array = []
+		if int(pv["factories"]) == 0:
+			lines.append("이 지구에는 아직 공장이 없습니다 (준공업 지역을 지정하면 특화 효과가 생깁니다)")
+		else:
+			lines.append("특화를 바꾸면 (공장 %d동 기준 · 하루 예상)" % int(pv["factories"]))
+			for sk in Districts.SPECS.keys():
+				if sk == str(pv["current_spec"]):
+					continue
+				var e: Dictionary = pv["specs"][sk]
+				lines.append("· %s: 일자리 %s · 상품 %s · 산업 세수 %s₩%s · 공장 오염 %s%%" % [Districts.SPECS[sk]["name"], _signed(int(e["jobs"])),
+					("%+.1f" % float(e["goods"])), "+" if int(e["tax"]) >= 0 else "-", _fmt_num(absi(int(e["tax"]))), _signed(int(e["poll_pct"]))])
+		_dist_preview.text = "\n".join(lines)
 	var st: Dictionary = _sim.district_stats.get(_dist_id, {})
 	var nb: int = int(st.get("buildings", 0))
 	_dist_stats.text = "면적 %.2f㎢ · 건물 %d동 · 인구 %s명 · 일자리 %s개\n평균 행복도 %d%% · 평균 지가 %d" % [
@@ -1773,11 +1814,11 @@ func _refresh_inspector(b: Dictionary) -> void:
 	lines.append("전력 %s · 수도 %s%s" % ["✔" if b["has_power"] else "✖ 부족", "✔" if b["has_water"] else "✖ 부족", (" · 상품 " + ("✔" if b["has_goods"] else "✖ 부족")) if CitySimulation.is_com_type(b["type"]) else ""])
 	match str(b.get("util_why", "")):
 		"nogrid": lines.append("⚠ 전력망 미연결 — 도로가 끊겼거나 발전소와 이어지지 않았습니다 (송전선으로 연결)")
-		"pressure": lines.append("⚠ 수압 부족 — 취수장·배수지에서 관로 %.1fkm 밖 (배수지를 가까이 지으세요)" % (UtilityNet.WATER_REACH / 1000.0))
+		"pressure": lines.append("⚠ 수압 부족 — 취수장·배수지에서 관로 %.1fkm 밖 (배수지를 가까이 지으세요)" % (_sim.util.water_reach() / 1000.0))
 		"nowater_net": lines.append("⚠ 상수도망 미연결 — 이 도로망에 연결된 취수장이 없습니다 (상수도관으로 연결)")
 	if sp.get("reservoir", false):
-		lines.append("배수지: 관로 %.1fkm까지 수압 공급 %s" % [UtilityNet.WATER_REACH / 1000.0, "✔" if float(b.get("wd", INF)) <= 0.5 else "✖ 취수장과 이어진 상수도망이 아닙니다"])
-	if float(b.get("sd", 0.0)) > UtilityNet.SEWER_REACH and float(CitySimulation.BUILDING_SPECS[b["type"]]["wat"]) < 0.0:
+		lines.append("배수지: 관로 %.1fkm까지 수압 공급 %s" % [_sim.util.water_reach() / 1000.0, "✔" if float(b.get("wd", INF)) <= 0.5 else "✖ 취수장과 이어진 상수도망이 아닙니다"])
+	if float(b.get("sd", 0.0)) > _sim.util.sewer_reach() and float(CitySimulation.BUILDING_SPECS[b["type"]]["wat"]) < 0.0:
 		lines.append("하수: 물재생센터 처리 구역 밖 (미처리 방류)")
 	var probs: Array = b["problems"]
 	if probs.has("pollution"):

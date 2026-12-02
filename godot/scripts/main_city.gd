@@ -30,6 +30,7 @@ const AUTOSAVE_SECONDS: float = 300.0
 const REDEVELOP_R: float = 70.0
 const DISTRICT_R: float = 56.0
 var _uline_a: Vector3 = Vector3.INF
+var _peds_shot: bool = false   # screenshot preset: keep the camera on a walking pedestrian
 var _district_paint_id: int = 0
 const QUALITY_NAMES := ["낮음", "중간", "높음", "최고"]
 const SETTINGS_PATH := "user://settings.cfg"
@@ -78,8 +79,17 @@ var _prof_acc: Dictionary = {}
 var _prof_frames: int = 0
 var _prof_t: float = 0.0
 
+static var _cli_map_done: bool = false
+
 func _ready() -> void:
 	var t_start := Time.get_ticks_msec()
+	if not _cli_map_done:
+		_cli_map_done = true
+		for arg in OS.get_cmdline_user_args():
+			if arg.begins_with("--map="):
+				TerrainField.set_map(arg.substr(6))
+				if TerrainField.boot_action == "" and TerrainField.map_id != "default":
+					TerrainField.boot_action = TerrainField.map_id
 	# Loading screen takes over from the engine boot splash (same artwork); 3D is off until the world exists.
 	loading = LoadingScreen.new()
 	add_child(loading)
@@ -87,7 +97,7 @@ func _ready() -> void:
 	get_viewport().disable_3d = true
 	await get_tree().process_frame
 	_setup_environment_and_sun()
-	loading.set_progress(0.06, "지형 생성 중… (16 km × 16 km)")
+	loading.set_progress(0.06, "지형 생성 중… (16 km × 16 km · %s)" % TerrainField.MAP_NAMES[TerrainField.map_id])
 	await get_tree().process_frame
 	_setup_terrain_and_water()
 	var t_terrain := Time.get_ticks_msec()
@@ -129,6 +139,7 @@ func _ready() -> void:
 	hud.lighting_cycled.connect(_cycle_lighting)
 	hud.new_city_requested.connect(func(): _start_new_city())
 	hud.demo_requested.connect(func(): _start_demo())
+	hud.uiwang_requested.connect(func(): _start_uiwang())
 	hud.infoview_changed.connect(_set_infoview)
 	hud.tool_selected.connect(_on_tool_selected)
 	hud.road_curve_changed.connect(func(c): _curved = c; _cancel_draw())
@@ -143,7 +154,9 @@ func _ready() -> void:
 
 	sim.world_changed.connect(_on_world_changed)
 	sim.roads_changed.connect(func(): if not _busy: renderer.request_roads_rebuild(sim); _probe_dirty = true)
+	sim.roads_changed.connect(func(): renderer.mark_lines_dirty())
 	sim.building_added.connect(func(_b): _probe_dirty = true)
+	sim.building_added.connect(func(b): renderer.note_building(b))
 	hud.quality_changed.connect(func(q): _auto_q = false; _apply_quality(q, true))
 	hud.save_requested.connect(_save_slot)
 	hud.load_requested.connect(_load_slot)
@@ -156,7 +169,7 @@ func _ready() -> void:
 	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
 	sim.zones_changed.connect(func(): _zones_dirty = true)   # refreshed once per frame in _process
 	sim.districts_changed.connect(func(): renderer.refresh_districts(sim))
-	sim.utility_changed.connect(func(): renderer.refresh_utility(sim))
+	sim.utility_changed.connect(func(): renderer.mark_lines_dirty())
 	sim.building_added.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_updated.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_removed.connect(func(bid): if not _busy: renderer.remove_building(bid))
@@ -176,7 +189,7 @@ func _ready() -> void:
 	loading.set_progress(0.24, "도시 시뮬레이션 생성 중…")
 	await get_tree().process_frame
 	var t_pre := Time.get_ticks_msec()
-	sim.reset_and_build_demo()
+	var boot_extra := _boot_world()
 	var t_sim := Time.get_ticks_msec()
 	await renderer.rebuild_world_async(sim, func(f: float, t: String): loading.set_progress(0.28 + 0.66 * f, t))
 	if OS.has_environment("MV_PROFILE"):
@@ -184,9 +197,80 @@ func _ready() -> void:
 	_apply_lighting()
 	hud.refresh_telemetry(sim)
 	_booting = false
+	_after_boot(boot_extra)
 	await _end_loading(_load_gen)
 	print("STARTUP_MS terrain=%d total=%d (%s)" % [t_terrain - t_start, Time.get_ticks_msec() - t_start, GameVersion.display()])
 	_parse_cli_screenshot_args()
+
+# Builds the first city of this scene: the map's example city, a pending action from a map switch, or the demo
+func _boot_world() -> Dictionary:
+	var act := TerrainField.boot_action
+	TerrainField.boot_action = ""
+	if act.begins_with("load:"):
+		var extra := {}
+		var err := SaveSystem.load_into(sim, act.substr(5), extra)
+		if err == "" or err == "OK_TERRAIN":
+			return {"load": extra}
+		act = ""
+	if act.begins_with("scenario:"):
+		sim.start_scenario(act.substr(9))
+		return {"scenario": act.substr(9)}
+	match act:
+		"new", "tutorial":
+			sim.new_city()
+			return {"action": act}
+	if TerrainField.map_id == "uiwang":
+		UiwangMap.build(sim)
+		return {"action": "uiwang"}
+	sim.reset_and_build_demo()
+	return {}
+
+func _after_boot(extra: Dictionary) -> void:
+	if extra.has("load"):
+		var e: Dictionary = extra["load"]
+		if e.has("cam"):
+			var c: Array = e["cam"]
+			cam.target = Vector3(c[0], c[1], c[2])
+			cam.yaw_deg = c[3]; cam.pitch_deg = c[4]; cam.distance = c[5]
+			cam.snap_immediately()
+		hud.toast("불러오기 완료: %s" % sim.state["city_name"])
+	elif extra.has("scenario"):
+		cam.set_downtown_view()
+	match str(extra.get("action", "")):
+		"new":
+			cam.target = Vector3(TerrainField.WORLD_CENTER - 175.0, 24.0, TerrainField.WORLD_CENTER + 200.0)
+			cam.distance = 340.0
+			cam.pitch_deg = 40.0
+		"tutorial":
+			call_deferred("_start_tutorial")
+		"uiwang":
+			_uiwang_view()
+
+func _uiwang_view() -> void:
+	cam.target = CityAITools.to_world(600.0, 600.0) + Vector3(0, 30, 0)
+	cam.yaw_deg = 200.0
+	cam.pitch_deg = 48.0
+	cam.distance = 5200.0
+	cam.snap_immediately()
+
+# Changing the terrain needs a fresh scene (terrain meshes, water, forest are built from the grid once)
+func _switch_map(id: String, action: String) -> void:
+	TerrainField.set_map(id)
+	TerrainField.boot_action = action
+	get_tree().call_deferred("reload_current_scene")
+
+func _start_uiwang() -> void:
+	if TerrainField.map_id != "uiwang":
+		_switch_map("uiwang", "uiwang")
+	else:
+		_rebuild_uiwang()
+
+func _rebuild_uiwang() -> void:
+	_cancel_draw()
+	hud.reset_tools()
+	hud.show_inspector({})
+	UiwangMap.build(sim)
+	_uiwang_view()
 
 func _on_world_changed() -> void:
 	_probe_dirty = true
@@ -265,6 +349,9 @@ func _update_weather(delta: float) -> void:
 		_apply_lighting()
 
 func _start_scenario(id: String) -> void:
+	if TerrainField.map_id != "default":
+		_switch_map("default", "scenario:" + id)
+		return
 	_cancel_draw()
 	hud.reset_tools()
 	hud.show_inspector({})
@@ -280,6 +367,9 @@ func _start_scenario(id: String) -> void:
 	hud.refresh_telemetry(sim)
 
 func _start_tutorial() -> void:
+	if TerrainField.map_id != "default":
+		_switch_map("default", "tutorial")
+		return
 	_start_new_city()
 	sim.state["treasury"] = 90000
 	tutorial = Tutorial.new()
@@ -296,6 +386,9 @@ func _advance_tutorial() -> void:
 		hud.show_tutorial_step(tutorial.idx, tutorial.steps.size(), tutorial.current())
 
 func _start_new_city() -> void:
+	if TerrainField.map_id != "default":
+		_switch_map("default", "new")
+		return
 	_cancel_draw()
 	hud.reset_tools()
 	hud.show_inspector({})
@@ -305,6 +398,9 @@ func _start_new_city() -> void:
 	cam.pitch_deg = 40.0
 
 func _start_demo() -> void:
+	if TerrainField.map_id != "default":
+		_switch_map("default", "demo")
+		return
 	_cancel_draw()
 	hud.reset_tools()
 	hud.show_inspector({})
@@ -459,6 +555,12 @@ func _cancel_draw() -> void:
 func _process(delta: float) -> void:
 	if _busy:
 		return
+	if _peds_shot:
+		for p in renderer._peds:
+			if p.has("wpos") and float(p["speed"]) > 0.0:
+				cam.target = (p["wpos"] as Vector3) + Vector3(0, 0.9, 0)
+				cam.snap_immediately()
+				break
 	if _zones_dirty:
 		_zones_dirty = false
 		renderer.refresh_zones(sim)
@@ -1275,6 +1377,7 @@ func _setup_terrain_and_water() -> void:
 	terrain_mat.set_shader_parameter("grid_step", TerrainField.GRID_STEP)
 	terrain_mat.set_shader_parameter("grid_n", TerrainField.GRID_N)
 	terrain_mat.set_shader_parameter("use_heightmap", true)
+	terrain_mat.set_shader_parameter("real_map", 0.0 if TerrainField.map_id == "default" else 1.0)
 
 	# 16 x 16 chunks of 1 km, three LODs each switched by engine visibility ranges
 	var terrain_root := Node3D.new()
@@ -1410,6 +1513,9 @@ func _load_slot(slot: String) -> void:
 	hud.show_inspector({})
 	var extra := {}
 	var err := SaveSystem.load_into(sim, slot, extra)
+	if err.begins_with("MAP:"):
+		_switch_map(err.substr(4), "load:" + slot)
+		return
 	if err != "" and err != "OK_TERRAIN":
 		hud.toast(err)
 		return
@@ -1545,12 +1651,15 @@ func _apply_quality(q: int, save: bool) -> void:
 # Headless screenshot presets (CI / docs)
 # ---------------------------------------------------------------------------
 func _parse_cli_screenshot_args() -> void:
-	cam.set_downtown_view()
+	if TerrainField.map_id == "uiwang":
+		_uiwang_view()
+	else:
+		cam.set_downtown_view()
 	cam.snap_immediately()
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--screenshot="):
 			_shot_path = arg.substr(13)
-			_shot_frames_left = 40
+			_shot_frames_left = int(OS.get_environment("MV_SHOT_FRAMES")) if OS.has_environment("MV_SHOT_FRAMES") else 40
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--cam="):
 			# --cam=dx,dz,yaw,pitch,dist (offsets from the map centre) for precise debug shots
@@ -1569,6 +1678,8 @@ func _parse_cli_screenshot_args() -> void:
 						(l as Node3D).visible = false
 				elif renderer.has_node(nm):
 					(renderer.get_node(nm) as Node3D).visible = false
+		if arg.begins_with("--info="):
+			call_deferred("_set_infoview", arg.substr(7))
 		if arg.begins_with("--speed="):
 			_set_speed(float(arg.substr(8)))
 		if arg.begins_with("--month="):
@@ -1656,6 +1767,8 @@ func _parse_cli_screenshot_args() -> void:
 				sim.set_district_policy(did2, "walk", true)
 				renderer.flush_build_queue(true)
 				_on_tool_selected("district", "paint")
+				if not sim.districts.list.is_empty():
+					hud.show_district(int(sim.districts.list[1]["id"]) if sim.districts.list.size() > 1 else int(sim.districts.list[0]["id"]))
 				cam.target = centre + Vector3(0, 20, 0)
 				cam.yaw_deg = 200.0; cam.pitch_deg = 34.0; cam.distance = 330.0
 			"--preset=utility":
@@ -1710,6 +1823,29 @@ func _parse_cli_screenshot_args() -> void:
 					renderer.flush_build_queue(true)
 					cam.target = hc + Vector3(0, 10, 0)
 				cam.yaw_deg = float(OS.get_environment("MV_YAW")) if OS.has_environment("MV_YAW") else 210.0; cam.pitch_deg = 50.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 150.0
+			"--preset=late":
+				# late-game landmarks on open land east of the river
+				sim.state["unlock_all"] = true
+				sim.state["treasury"] = 5000000
+				var lt := CityAITools.new(sim, null)
+				for spec in [["ktx", 520, 200], ["ballpark", 560, -120], ["convention", 380, 320]]:
+					print("LATE ", spec[0], " ", CityAITools.summarize(lt.execute("place_building", {"type": spec[0], "x": spec[1], "y": spec[2]})))
+				sim.run_tick(0.0)
+				renderer.flush_build_queue(true)
+				cam.target = CityAITools.to_world(500, 100) + Vector3(0, 20, 0)
+				cam.yaw_deg = 200.0; cam.pitch_deg = 38.0; cam.distance = 480.0
+			"--preset=peds":
+				# close-up on a busy sidewalk downtown
+				_peds_shot = true
+				cam.yaw_deg = float(OS.get_environment("MV_YAW")) if OS.has_environment("MV_YAW") else 60.0
+				cam.pitch_deg = 10.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 9.0
+			"--preset=uw_naeson", "--preset=uw_baegun", "--preset=uw_station", "--preset=uw_hall", "--preset=uw_icd", "--preset=uw_sat":
+				# 의왕시 views: [x, y, yaw, pitch, distance]
+				var v: Array = {"--preset=uw_naeson": [800, 4500, 210, 40, 1400], "--preset=uw_baegun": [2900, 4100, 200, 30, 1700],
+					"--preset=uw_station": [-1700, -2700, 20, 36, 1300], "--preset=uw_hall": [0, 0, 200, 42, 1000],
+					"--preset=uw_icd": [-1000, -1350, 330, 40, 1100], "--preset=uw_sat": [1200, 1000, 0, 72, 10500]}[arg]
+				cam.target = CityAITools.to_world(float(v[0]), float(v[1])) + Vector3(0, 20, 0)
+				cam.yaw_deg = float(v[2]); cam.pitch_deg = float(v[3]); cam.distance = float(v[4])
 			"--preset=factory":
 				var west: Dictionary = {}
 				for b in sim.buildings:

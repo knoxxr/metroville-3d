@@ -12,6 +12,7 @@ uniform vec3 sand_col : source_color = vec3(0.74, 0.66, 0.50);
 uniform vec3 snow_col : source_color = vec3(0.90, 0.93, 0.97);
 uniform vec2 city_center = vec2(8192.0, 8192.0);
 uniform vec3 forest_col : source_color = vec3(0.10, 0.22, 0.09);
+uniform float real_map = 0.0;   // 1 on real-city maps: forested mountains everywhere, no generic farm patchwork or mudflats
 uniform vec3 mudflat_col : source_color = vec3(0.42, 0.38, 0.32);
 
 // GPU displacement from the 16 m height grid (flat chunk meshes; border vertices with y = -1 are skirts)
@@ -119,7 +120,7 @@ void fragment() {
 
 	// Countryside farmland patchwork far from downtown
 	float dc = length(xz - city_center);
-	float farm_mask = smoothstep(2000.0, 2600.0, dc) * smoothstep(90.0, 60.0, h) * smoothstep(0.965, 0.99, up);
+	float farm_mask = smoothstep(2000.0, 2600.0, dc) * smoothstep(90.0, 60.0, h) * smoothstep(0.965, 0.99, up) * (1.0 - real_map);
 	farm_mask *= smoothstep(0.38, 0.52, fbm(xz * 0.0021 + 7.0));
 	if (farm_mask > 0.001) {
 		float ang = (hash21(floor(xz / 900.0)) - 0.5) * 0.9;
@@ -165,6 +166,9 @@ void fragment() {
 	float grove = sin(xz.x * 0.0042) * cos(xz.y * 0.0045) + sin((xz.x + xz.y) * 0.008) * 0.5 + sin(xz.x * 0.019 + xz.y * 0.013) * 0.3;
 	float forest = (h > 40.0 ? 1.0 : smoothstep(-0.25, 0.05, grove)) * smoothstep(0.6, 0.85, up) * (1.0 - snow_mask) * smoothstep(20.0, 34.0, h);
 	forest *= smoothstep(1800.0, 4200.0, cam_d) * smoothstep(1400.0, 2400.0, dc);
+	// real maps: wooded slopes from the foothills up (Korean hills are almost entirely forest)
+	float mount = smoothstep(52.0, 75.0, h) * smoothstep(0.5, 0.8, up) * (1.0 - snow_mask);
+	forest = mix(forest, max(forest, mount * mix(0.82, 1.0, smoothstep(300.0, 1500.0, cam_d))), real_map);
 	vec3 fcol_s = forest_col;
 	fcol_s = mix(fcol_s, vec3(0.42, 0.20, 0.07) + vec3(0.12, 0.08, 0.0) * mid, season.y * 0.75);
 	fcol_s = mix(fcol_s, mix(vec3(0.20, 0.18, 0.15), snow_col * 0.85, season.z * 0.6), season.w * 0.6);
@@ -172,7 +176,7 @@ void fragment() {
 
 	// Tidal mudflats on the south-west coast (Yellow Sea style)
 	float u = ((xz.y - city_center.y) - (xz.x - city_center.x)) * 0.7071;
-	float flat_m = smoothstep(5600.0, 6300.0, u) * smoothstep(19.0, 17.0, h) * smoothstep(water_level - 1.0, water_level + 0.2, h);
+	float flat_m = (1.0 - real_map) * smoothstep(5600.0, 6300.0, u) * smoothstep(19.0, 17.0, h) * smoothstep(water_level - 1.0, water_level + 0.2, h);
 	col = mix(col, mudflat_col * (0.85 + 0.25 * mid) * (0.9 + 0.2 * sin(xz.x * 0.05 + xz.y * 0.03 + mid * 6.0)), flat_m);
 
 	// Beaches & damp shoreline
