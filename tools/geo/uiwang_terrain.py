@@ -9,8 +9,10 @@ The game has one global water level, but 의왕's streams and lakes lie between 
 level. So heights are taken relative to the local stream level: the elevation of the nearest main
 channel (flow accumulation >= 6 km^2), widely smoothed, is subtracted and the valley floors land just
 above the water. Every local slope and the relief of each ridge above its valley is kept; only the slow
-regional tilt of the valley floors (about 1 %) is removed. Streams are carved along the D8 flow paths and
-the two reservoirs along their DEM shorelines.
+regional tilt of the valley floors (about 1 %) is removed. Streams are carved along the D8 flow paths (mapped
+roads stay on dry embankments over them, bridges excepted) and
+the two reservoirs along their mapped shorelines (OpenStreetMap, from godot/data/maps/uiwang_osm.json when
+present; otherwise the flat water surface in the DEM).
 
 Outputs
   godot/data/terrain_v3_uiwang.bin    float32 grid (row = world z / 16, column = world x / 16)
@@ -19,9 +21,9 @@ Outputs
 Usage: python3 tools/geo/uiwang_terrain.py <tile cache dir>   (downloads missing tiles)
 Needs numpy and Pillow.
 """
-import collections, heapq, math, os, sys, urllib.request
+import collections, heapq, json, math, os, sys, urllib.request
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LAT0, LON0 = 37.3447, 126.9683
@@ -183,19 +185,46 @@ def main():
     sr, sc, dist = nearest(ch, 200.0)
     hw = np.where(sr >= 0, half[np.maximum(sr, 0), np.maximum(sc, 0)], 0.0)
     game = np.minimum(game, np.where(sr >= 0, BED + np.maximum(dist - hw, 0.0) * 0.32, 1e9))
-    # reservoirs along their DEM shorelines, with gently shelving banks
+    # reservoirs along their mapped (or DEM) shorelines, with gently shelving banks
     lake_out = []
     lake_mask = np.zeros((N, N), bool)
+    osm = os.path.join(ROOT, "godot/data/maps/uiwang_osm.json")
+    osm_water = json.load(open(osm, encoding="utf-8")).get("water", []) if os.path.exists(osm) else []
     for name, (x0, x1, y0, y1), surf in LAKES:
         m = np.zeros((N, N), bool)
-        r0, c0 = cell(x0, y1)
-        r1, c1 = cell(x1, y0)
-        m[r0:r1 + 1, c0:c1 + 1] = real[r0:r1 + 1, c0:c1 + 1] <= surf
+        shore = [w[4] for w in osm_water if w[0] in (name, name.replace("호수", "호")) and len(w) > 4]
+        if shore:
+            # the mapped shoreline (OpenStreetMap), rasterised onto the grid
+            img = Image.new("L", (N, N), 0)
+            ImageDraw.Draw(img).polygon([((C + x) / STEP, (C - y) / STEP) for x, y in max(shore, key=len)], fill=1)
+            m = np.asarray(img).astype(bool)
+        else:
+            r0, c0 = cell(x0, y1)
+            r1, c1 = cell(x1, y0)
+            m[r0:r1 + 1, c0:c1 + 1] = real[r0:r1 + 1, c0:c1 + 1] <= surf
         lake_mask |= m
         rs, cs = np.where(m)
         lake_out.append((name, float(cs.mean() * STEP - C), float(C - rs.mean() * STEP), int(m.sum() * STEP * STEP)))
+    # the other mapped reservoirs on the map (광교저수지, 일월저수지, 축만제, 반월호수 …)
+    for w in osm_water:
+        nm = w[0]
+        if len(w) > 4 and w[1] > 40000 and nm not in [l[0] for l in LAKES] + ["왕송호"] \
+                and any(nm.endswith(k) for k in ("저수지", "호수", "호", "거", "제", "지")):
+            img = Image.new("L", (N, N), 0)
+            ImageDraw.Draw(img).polygon([((C + x) / STEP, (C - y) / STEP) for x, y in w[4]], fill=1)
+            lake_mask |= np.asarray(img).astype(bool)
     _, _, ld = nearest(lake_mask, 220.0)
     game = np.minimum(game, np.where(ld < 1e8, BED - 1.5 + np.maximum(ld - 8.0, 0.0) * 0.12 + np.maximum(ld - 60.0, 0.0) * 0.25, 1e9))
+    # roads along the water run on embankments: keep the ground under every mapped road (bridges excepted) dry
+    if os.path.exists(osm):
+        img = Image.new("L", (N, N), 0)
+        dr = ImageDraw.Draw(img)
+        for r in json.load(open(osm, encoding="utf-8")).get("roads", []):
+            if r[2] in ("bridge", "tunnel"):
+                continue
+            dr.line([((C + x) / STEP, (C - y) / STEP) for x, y in r[3]], fill=1, width=3)
+        road = np.asarray(img).astype(bool)
+        game = np.where(road, np.maximum(game, OFFSET - 2.5), game)
     game = game.astype(np.float32)
     game.tofile(os.path.join(ROOT, "godot/data/terrain_v3_uiwang.bin"))
 

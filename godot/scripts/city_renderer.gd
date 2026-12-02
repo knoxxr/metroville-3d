@@ -645,7 +645,7 @@ func _build_railways() -> void:
 	_rails = RailLayer.new()
 	_rails.name = "Railways"
 	add_child(_rails)
-	_rails.build(self, UiwangMap.RAILS, UiwangMap.RAIL_STATIONS)
+	_rails.build(self, UiwangMap.rails(), UiwangMap.rail_stations())
 
 # Names of mountains, lakes and streams on real-city maps
 var _map_labels: Node3D

@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""Convert OpenStreetMap data around 의왕시 into the game's map layout file.
+
+Input: either an Overpass JSON answer ("out geom") or an .osm.pbf extract (needs pyosmium).
+Output: godot/data/maps/uiwang_osm.json in local metres from 의왕시청 (x = east, y = north):
+
+  roads     [[class, name, bridge|tunnel|"", [[x, y], ...]], ...]  simplified centrelines
+  rails     [[name, [[x, y], ...]], ...]
+  stations  [[x, y, name], ...]
+  landuse   [[kind, name, area_m2, cx, cy, [[x, y], ...]], ...]       outer rings, simplified;
+            kind "apartments" = residential land holding an apartment complex
+  amenities [[kind, name, x, y], ...]
+  dongs     [[name, [[x, y], ...]], ...]                              행정동 (admin_level 8)
+  city      [[x, y], ...]                                             의왕시 boundary (admin_level 6)
+  water     [[name, area_m2, cx, cy, [[x, y], ...]], ...]                lakes and reservoirs
+
+Map data © OpenStreetMap contributors, ODbL 1.0.
+Usage: python3 tools/geo/uiwang_osm.py <overpass.json | extract.osm.pbf>
+"""
+import json, math, os, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+LAT0, LON0 = 37.3447, 126.9683
+MLAT = 111132.92 - 559.82 * math.cos(2 * math.radians(LAT0)) + 1.175 * math.cos(4 * math.radians(LAT0))
+MLON = 111412.84 * math.cos(math.radians(LAT0)) - 93.5 * math.cos(3 * math.radians(LAT0))
+HALF = 8150.0
+BBOX = (37.271, 126.876, 37.418, 127.061)
+
+ROAD_CLASSES = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
+                "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link", "living_street"}
+LANDUSE = {"residential", "commercial", "retail", "industrial", "railway", "military", "cemetery",
+           "construction", "education", "religious", "farmland", "orchard", "greenhouse_horticulture",
+           "forest", "grass", "meadow", "recreation_ground", "park", "brownfield", "garages"}
+AMENITY = {"school": "school", "university": "university", "college": "university", "hospital": "hospital",
+           "clinic": "clinic", "police": "police", "fire_station": "fire", "library": "library",
+           "townhall": "community", "community_centre": "community", "marketplace": "market",
+           "kindergarten": "kindergarten"}
+
+
+def local(lat, lon):
+    return ((lon - LON0) * MLON, (lat - LAT0) * MLAT)
+
+
+def inside(p, margin=0.0):
+    return abs(p[0]) <= HALF + margin and abs(p[1]) <= HALF + margin
+
+
+def simplify(pts, tol):
+    if len(pts) < 3:
+        return pts
+    ax, ay = pts[0]
+    bx, by = pts[-1]
+    L = math.hypot(bx - ax, by - ay)
+    best, k = -1.0, 0
+    for i in range(1, len(pts) - 1):
+        px, py = pts[i]
+        d = abs((bx - ax) * (py - ay) - (by - ay) * (px - ax)) / L if L > 1e-6 else math.hypot(px - ax, py - ay)
+        if d > best:
+            best, k = d, i
+    if best <= tol:
+        return [pts[0], pts[-1]]
+    return simplify(pts[:k + 1], tol)[:-1] + simplify(pts[k:], tol)
+
+
+def area_centroid(ring):
+    a = cx = cy = 0.0
+    for i in range(len(ring)):
+        x0, y0 = ring[i]
+        x1, y1 = ring[(i + 1) % len(ring)]
+        c = x0 * y1 - x1 * y0
+        a += c
+        cx += (x0 + x1) * c
+        cy += (y0 + y1) * c
+    if abs(a) < 1e-9:
+        xs = [p[0] for p in ring]
+        ys = [p[1] for p in ring]
+        return 0.0, sum(xs) / len(xs), sum(ys) / len(ys)
+    return abs(a) / 2.0, cx / (3.0 * a), cy / (3.0 * a)
+
+
+def join_rings(segments):
+    """Joins open member ways (lists of points) into closed rings."""
+    segs = [list(s) for s in segments if len(s) >= 2]
+    rings = []
+    while segs:
+        ring = segs.pop(0)
+        changed = True
+        while ring[0] != ring[-1] and changed:
+            changed = False
+            for i, s in enumerate(segs):
+                if s[0] == ring[-1]:
+                    ring += s[1:]
+                elif s[-1] == ring[-1]:
+                    ring += s[::-1][1:]
+                elif s[-1] == ring[0]:
+                    ring = s[:-1] + ring
+                elif s[0] == ring[0]:
+                    ring = s[::-1][:-1] + ring
+                else:
+                    continue
+                segs.pop(i)
+                changed = True
+                break
+        if len(ring) >= 4:
+            rings.append(ring)
+    return rings
+
+
+def chain(lines):
+    """Joins polylines sharing endpoints (within 2 m) into longer polylines."""
+    lines = [list(map(tuple, l)) for l in lines if len(l) >= 2]
+    near = lambda a, b: abs(a[0] - b[0]) < 2.0 and abs(a[1] - b[1]) < 2.0
+    out = []
+    while lines:
+        cur = lines.pop(0)
+        grown = True
+        while grown:
+            grown = False
+            for i, l in enumerate(lines):
+                if near(l[0], cur[-1]):
+                    cur += l[1:]
+                elif near(l[-1], cur[-1]):
+                    cur += l[::-1][1:]
+                elif near(l[-1], cur[0]):
+                    cur = l[:-1] + cur
+                elif near(l[0], cur[0]):
+                    cur = l[::-1][:-1] + cur
+                else:
+                    continue
+                lines.pop(i)
+                grown = True
+                break
+        out.append(cur)
+    return out
+
+
+def plen(l):
+    return sum(math.dist(l[i], l[i + 1]) for i in range(len(l) - 1))
+
+
+def seg_dist(p, a, b):
+    ax, ay = a
+    bx, by = b
+    dx, dy = bx - ax, by - ay
+    L = dx * dx + dy * dy
+    t = 0.0 if L < 1e-9 else max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / L))
+    return math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy)
+
+
+def merge_rails(rails):
+    by = {}
+    for n, pts in rails:
+        by.setdefault(n, []).append(pts)
+    main = max(chain(by.get("경부선", [])), key=plen) if by.get("경부선") else []
+    main = [p for p in main if inside(p, 150.0)]
+    kept = [main] if main else []
+    res = [["경부선 · 1호선", [[round(x), round(y)] for x, y in simplify(main, 4.0)]]] if main else []
+    for n in ["남부화물기지선", "안산선", "과천선", "경부고속선", "경부선"]:
+        for l in sorted(chain(by.get(n, [])), key=plen, reverse=True):
+            if plen(l) < 400.0:
+                continue
+            samples = l[::max(1, len(l) // 12)]
+            alongside = sum(1 for p in samples if any(seg_dist(p, k[i], k[i + 1]) < 25.0 for k in kept for i in range(len(k) - 1)))
+            if alongside > len(samples) * 0.5:
+                continue
+            kept.append(l)
+            res.append([n, [[round(x), round(y)] for x, y in simplify(l, 4.0)]])
+    return res
+
+
+def point_in(x, y, poly):
+    c = False
+    j = len(poly) - 1
+    for i in range(len(poly)):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi:
+            c = not c
+        j = i
+    return c
+
+
+# ---------------------------------------------------------------------------
+# readers -> features: dicts {type: "node"|"way"|"area", tags, pts (node: [p]; way: line; area: [rings])}
+def read_overpass(path):
+    data = json.load(open(path, encoding="utf-8"))
+    for el in data.get("elements", []):
+        tags = el.get("tags", {})
+        if el["type"] == "node":
+            yield {"type": "node", "tags": tags, "pts": [(el["lat"], el["lon"])]}
+        elif el["type"] == "way" and "geometry" in el:
+            line = [(g["lat"], g["lon"]) for g in el["geometry"]]
+            closed = len(line) > 3 and line[0] == line[-1]
+            is_area = closed and "highway" not in tags and "waterway" not in tags and "railway" not in tags
+            yield {"type": "area" if is_area else "way", "tags": tags, "pts": [line] if is_area else line}
+        elif el["type"] == "relation":
+            outers = [[(g["lat"], g["lon"]) for g in m["geometry"]] for m in el.get("members", [])
+                      if m.get("type") == "way" and m.get("role") in ("outer", "") and "geometry" in m]
+            rings = join_rings(outers)
+            if rings:
+                yield {"type": "area", "tags": tags, "pts": rings}
+            elif "center" in el:
+                yield {"type": "node", "tags": tags, "pts": [(el["center"]["lat"], el["center"]["lon"])]}
+
+
+def read_pbf(path):
+    import osmium
+    s, w, n, e = BBOX
+
+    def ok(tags):
+        return ("highway" in tags and tags["highway"] in ROAD_CLASSES) or ("railway" in tags) or ("waterway" in tags) \
+            or ("landuse" in tags) or ("amenity" in tags and tags["amenity"] in AMENITY) or ("leisure" in tags) \
+            or ("natural" in tags and tags["natural"] == "water") or ("boundary" in tags and tags["boundary"] == "administrative") \
+            or ("building" in tags)
+
+    fp = osmium.FileProcessor(path).with_locations().with_areas()
+    for o in fp:
+        tags = dict(o.tags)
+        if not ok(tags):
+            continue
+        if o.is_node():
+            if s <= o.location.lat <= n and w <= o.location.lon <= e and ("amenity" in tags or tags.get("railway") == "station"):
+                yield {"type": "node", "tags": tags, "pts": [(o.location.lat, o.location.lon)]}
+        elif o.is_way():
+            try:
+                line = [(nd.location.lat, nd.location.lon) for nd in o.nodes]
+            except Exception:
+                continue
+            if not any(s <= la <= n and w <= lo <= e for la, lo in line):
+                continue
+            if "highway" in tags or "railway" in tags or "waterway" in tags:
+                yield {"type": "way", "tags": tags, "pts": line}
+        elif o.is_area():
+            rings = []
+            for outer in o.outer_rings():
+                ring = [(nd.lat, nd.lon) for nd in outer]
+                if any(s <= la <= n and w <= lo <= e for la, lo in ring):
+                    rings.append(ring)
+            if rings:
+                yield {"type": "area", "tags": tags, "pts": rings}
+
+
+# ---------------------------------------------------------------------------
+def main():
+    src = sys.argv[1]
+    feats = read_pbf(src) if src.endswith(".pbf") else read_overpass(src)
+    out = {"source": "© OpenStreetMap contributors (ODbL)", "roads": [], "rails": [], "stations": [], "landuse": [],
+           "amenities": [], "dongs": [], "city": [], "water": []}
+    seen_am = set()
+    for f in feats:
+        t = f["tags"]
+        name = t.get("name:ko", t.get("name", ""))
+        if f["type"] == "way":
+            line = [local(la, lo) for la, lo in f["pts"]]
+            if not any(inside(p) for p in line):
+                continue
+            hw = t.get("highway", "")
+            if hw in ROAD_CLASSES:
+                tol = 6.0 if hw in ("residential", "living_street", "unclassified") else 4.0
+                pts = simplify(line, tol)
+                kind = "bridge" if t.get("bridge") not in (None, "no") else ("tunnel" if t.get("tunnel") not in (None, "no") else "")
+                out["roads"].append([hw, name, kind, [[round(x, 1), round(y, 1)] for x, y in pts]])
+            elif t.get("railway") in ("rail", "subway", "light_rail") and t.get("service") not in ("yard", "siding", "spur") \
+                    and t.get("tunnel") in (None, "no"):
+                out["rails"].append([name, [[round(x, 1), round(y, 1)] for x, y in simplify(line, 5.0)]])
+        elif f["type"] == "node":
+            x, y = local(*f["pts"][0])
+            if not inside((x, y)):
+                continue
+            if t.get("railway") == "station" and name:
+                out["stations"].append([round(x), round(y), name])
+            am = AMENITY.get(t.get("amenity", ""))
+            if am and (am, round(x, -1), round(y, -1)) not in seen_am:
+                seen_am.add((am, round(x, -1), round(y, -1)))
+                out["amenities"].append([am, name, round(x), round(y)])
+        else:
+            rings = [[local(la, lo) for la, lo in r] for r in f["pts"]]
+            ring = max(rings, key=lambda r: area_centroid(r)[0])
+            a, cx, cy = area_centroid(ring)
+            simp = [[round(x), round(y)] for x, y in simplify(ring, 8.0)]
+            if t.get("boundary") == "administrative":
+                lvl = t.get("admin_level", "")
+                if lvl == "6" and "의왕" in name:
+                    out["city"] = simp
+                elif lvl == "8" and inside((cx, cy), -1500):
+                    out["dongs"].append([name, simp])
+                continue
+            if not inside((cx, cy)):
+                continue
+            am = AMENITY.get(t.get("amenity", ""))
+            if am:
+                if (am, round(cx, -1), round(cy, -1)) not in seen_am:
+                    seen_am.add((am, round(cx, -1), round(cy, -1)))
+                    out["amenities"].append([am, name, round(cx), round(cy)])
+                continue
+            lu = t.get("landuse", "")
+            if lu in LANDUSE and a > 2000:
+                out["landuse"].append([lu, name, round(a), round(cx), round(cy), simp])
+            elif t.get("leisure") in ("park", "stadium", "golf_course") and a > 3000:
+                out["landuse"].append([t["leisure"], name, round(a), round(cx), round(cy), simp])
+            elif t.get("natural") == "water" and a > 3000:
+                out["water"].append([name, round(a), round(cx), round(cy), [[round(x), round(y)] for x, y in simplify(ring, 3.0)]])
+            elif t.get("building") == "apartments" and a > 150:
+                out["landuse"].append(["apartments_bldg", name, round(a), round(cx), round(cy), []])
+    # railways: the longest continuous 경부선 chain is the main line (trains run on it); other lines are kept
+    # where they do not just run alongside a track already drawn
+    out["rails"] = merge_rails(out["rails"])
+    # apartment complexes: residential land named …아파트, or holding three or more apartment blocks
+    blds = [(l[3], l[4]) for l in out["landuse"] if l[0] == "apartments_bldg"]
+    out["landuse"] = [l for l in out["landuse"] if l[0] != "apartments_bldg"]
+    for l in out["landuse"]:
+        if l[0] != "residential" or len(l[5]) < 3:
+            continue
+        xs = [p[0] for p in l[5]]
+        ys = [p[1] for p in l[5]]
+        n = sum(1 for bx, by in blds if min(xs) <= bx <= max(xs) and min(ys) <= by <= max(ys) and point_in(bx, by, l[5]))
+        if "아파트" in l[1] or n >= 3:
+            l[0] = "apartments"
+    os.makedirs(os.path.join(ROOT, "godot/data/maps"), exist_ok=True)
+    dst = os.path.join(ROOT, "godot/data/maps/uiwang_osm.json")
+    with open(dst, "w", encoding="utf-8") as fo:
+        json.dump(out, fo, ensure_ascii=False, separators=(",", ":"))
+    from collections import Counter
+    print(dst, os.path.getsize(dst), "bytes")
+    print("roads", Counter(r[0] for r in out["roads"]))
+    print("landuse", Counter(l[0] for l in out["landuse"]))
+    print("amenities", Counter(a[0] for a in out["amenities"]))
+    print("rails", len(out["rails"]), "stations", [s[2] for s in out["stations"]])
+    print("dongs", [d[0] for d in out["dongs"]], "city", len(out["city"]))
+
+
+if __name__ == "__main__":
+    main()

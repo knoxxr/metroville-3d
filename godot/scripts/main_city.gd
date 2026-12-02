@@ -1841,9 +1841,9 @@ func _parse_cli_screenshot_args() -> void:
 				cam.pitch_deg = 10.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 9.0
 			"--preset=uw_naeson", "--preset=uw_baegun", "--preset=uw_station", "--preset=uw_hall", "--preset=uw_icd", "--preset=uw_sat":
 				# 의왕시 views: [x, y, yaw, pitch, distance]
-				var v: Array = {"--preset=uw_naeson": [300, 3900, 210, 40, 1300], "--preset=uw_baegun": [2900, 4100, 200, 30, 1700],
-					"--preset=uw_station": [-1500, -3300, 20, 34, 1700], "--preset=uw_hall": [0, -100, 200, 42, 900],
-					"--preset=uw_icd": [500, -3600, 330, 40, 900], "--preset=uw_sat": [1200, 1000, 0, 72, 10500]}[arg]
+				var v: Array = {"--preset=uw_naeson": [800, 4500, 210, 40, 1400], "--preset=uw_baegun": [2900, 4100, 200, 30, 1700],
+					"--preset=uw_station": [-1700, -2700, 20, 36, 1300], "--preset=uw_hall": [0, 0, 200, 42, 1000],
+					"--preset=uw_icd": [-1000, -1350, 330, 40, 1100], "--preset=uw_sat": [1200, 1000, 0, 72, 10500]}[arg]
 				cam.target = CityAITools.to_world(float(v[0]), float(v[1])) + Vector3(0, 20, 0)
 				cam.yaw_deg = float(v[2]); cam.pitch_deg = float(v[3]); cam.distance = float(v[4])
 			"--preset=factory":

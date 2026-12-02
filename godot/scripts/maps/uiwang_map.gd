@@ -19,10 +19,17 @@ const RAILS := [
 ]
 const RAIL_STATIONS := [[-2200, 3050, "금정역"], [-1730, 990, "군포역"], [-1770, -110, "당정역"], [-1770, -2660, "의왕역"], [260, -4940, "성균관대역"]]
 
+# Railways and stations: from OpenStreetMap when the data file is there, else the sketch above
+static func rails() -> Array:
+	return UiwangOsm.rails() if UiwangOsm.available() else RAILS
+
+static func rail_stations() -> Array:
+	return UiwangOsm.rail_stations() if UiwangOsm.available() else RAIL_STATIONS
+
 # Distance (m) from a local point to the nearest railway
 static func rail_dist(x: float, y: float) -> float:
 	var d := INF
-	for rl in RAILS:
+	for rl in rails():
 		d = minf(d, _poly_dist(Vector2(x, y), rl[1]))
 	return d
 
@@ -81,7 +88,7 @@ static func _road(tools: CityAITools, pts: Array, kind: String = "four_lane") ->
 	_run(tools, "build_road", {"points": pts, "road_type": kind})
 
 # Regional motorway (maintained by the state, not the city): chain of six-lane segments, ends are outside links
-static func _motorway(sim: CitySimulation, pts: Array, rtype: int) -> void:
+static func _motorway(sim: CitySimulation, pts: Array, rtype: int, force_elev: int = -99) -> void:
 	var w: Array = []
 	for q in pts:
 		var p2 := to_world(q[0], q[1])
@@ -97,6 +104,8 @@ static func _motorway(sim: CitySimulation, pts: Array, rtype: int) -> void:
 			dev = maxf(dev, absf(TerrainField.sample_height(p.x, p.z) - p.y))
 			wet = wet or TerrainField.is_water(p.x, p.z)
 		var elev := RoadNetwork.Elev.GRADE if dev > 12.0 else RoadNetwork.Elev.GROUND
+		if force_elev != -99:
+			elev = force_elev
 		sim.roads.add_segment(a, b, rtype, null, 14.0, elev)
 	for sid in sim.roads.segments.keys():
 		if int(sid) >= before:
@@ -173,6 +182,72 @@ static func build(sim: CitySimulation) -> void:
 	sim.begin_batch()
 	var tools := CityAITools.new(sim, null)
 
+	if UiwangOsm.available():
+		_build_osm(sim, tools)
+	else:
+		_build_handmade(sim, tools)
+
+	# keep the railway corridor free of buildings
+	for cell in sim.zones.cells.values():
+		var cp: Vector3 = cell["pos"]
+		if int(cell["zone"]) != ZoneGrid.Zone.NONE and rail_dist(cp.x - TerrainField.WORLD_CENTER, TerrainField.WORLD_CENTER - cp.z) < 18.0:
+			cell["zone"] = ZoneGrid.Zone.NONE
+	sim.end_batch()
+	sim._recompute_maps()
+	sim._revalidate_bus_lines()
+	# ---- The city as it stands today: built out, mature buildings
+	for _pass in range(3):
+		sim._grow_all_instant()
+	for b in sim.buildings:
+		if b["type"] == "apt_complex":
+			b["status"] = "active"
+			b["level"] = sim.rng.randi_range(2, 3)
+		b["fill"] = 1.0
+		b["lvl_progress"] = sim.rng.randf_range(0.0, 0.9)
+		if b["zoned"] and b["type"] != "apt_complex":
+			var lv := sim.sample_map("lv", b["pos"])
+			b["level"] = clampi(sim._target_level(b, lv) - sim.rng.randi_range(0, 1), 1, CitySimulation.BUILDING_SPECS[b["type"]].get("max_lvl", 1))
+		sim._apply_level_stats(b)
+		if b["zoned"]:
+			b["born"] = int(sim.state["day"]) - (sim.rng.randi_range(5, 60) if b["type"] == "apt_complex" else sim.rng.randi_range(0, 90))
+
+	# ---- 행정동 (지구) and their policies
+	var dids: Dictionary = UiwangOsm.paint_dongs(sim) if UiwangOsm.available() else _handmade_dongs(sim)
+	for dn in dids.keys():
+		var did: int = dids[dn]
+		match dn:
+			"부곡동":
+				sim.set_district_spec(did, "logistics")    # 의왕ICD · 철도 물류
+			"청계동":
+				sim.set_district_policy(did, "height", true)   # 개발제한구역·경관 보호
+				sim.set_district_policy(did, "noise", true)
+			"내손1동", "내손2동":
+				sim.set_district_policy(did, "walk", true)
+	sim.util.auto_link(sim)
+	for pol in ["recycling", "transit_free", "smart_signal"]:
+		sim.set_policy(pol, true)
+	sim.state["treasury"] = 850000
+	sim.state["outside_jobs"] = int(float(sim.state["population"]) * 0.33)
+	sim.state["market"] = 1.18
+	sim.state["tax_res"] = 0.10
+	sim._recompute_maps()
+	sim._instant_tick()
+	var pop0 := float(sim.state["population"])
+	sim.state["n_child"] = pop0 * 0.11
+	sim.state["n_work"] = pop0 * 0.72
+	sim.state["n_old"] = pop0 * 0.17
+	sim.state["fertility"] = sim._fertility()
+	sim._instant_tick()
+	sim._update_milestones(true)
+	sim._spawn_initial_vehicles(150)
+	sim.push_news("#의왕시 — 모락산과 백운호수 사이, 철도와 물류의 도시에 오신 것을 환영합니다. 실측 지형과 OpenStreetMap의 실제 도로·단지 배치로 재현한 예제 도시입니다. (지도 데이터 © OpenStreetMap 기여자, ODbL)" if UiwangOsm.available() else "#의왕시 — 모락산과 백운호수 사이, 철도와 물류의 도시에 오신 것을 환영합니다. 실제 지형을 재현한 예제 도시입니다.", Vector3(TerrainField.WORLD_CENTER, 40, TerrainField.WORLD_CENTER), -1, "info")
+	print("UIWANG built in %d ms · buildings=%d pop=%d roads=%d failed=%d" % [Time.get_ticks_msec() - t0, sim.buildings.size(), int(sim.state["population"]), sim.roads.segments.size(), _log.size()])
+	for l in _log:
+		print("  UIWANG skip: ", l)
+	sim.world_changed.emit()
+
+# The hand-placed layout (used when the OpenStreetMap data file is missing)
+static func _build_handmade(sim: CitySimulation, tools: CityAITools) -> void:
 	# ---- Regional motorways (outside connections)
 	# 수도권제1순환고속도로: 판교 → 청계요금소 → 학의JC → 평촌IC → 산본
 	_motorway(sim, [[8190, 4300], [6200, 4800], [4300, 5150], [2900, 5350], [1600, 5050], [300, 4980], [-1100, 5150], [-3500, 5250], [-8190, 4700]], RoadNetwork.RoadType.SIX_LANE_HIGHWAY)
@@ -301,31 +376,142 @@ static func build(sim: CitySimulation) -> void:
 	_run(tools, "build_bus_line", {"stops": [[-250, -350], [-450, -1500], [-1000, -2150], [-1650, -2450], [-2050, -1300]]})
 	_run(tools, "build_bus_line", {"stops": [[450, 250], [1350, 900], [2400, 1500], [3300, 2600], [3400, 3500]]})
 
-	# keep the railway corridor free of buildings
-	for cell in sim.zones.cells.values():
-		var cp: Vector3 = cell["pos"]
-		if rail_dist(cp.x - TerrainField.WORLD_CENTER, TerrainField.WORLD_CENTER - cp.z) < 18.0:
-			cell["zone"] = ZoneGrid.Zone.NONE
-	sim.end_batch()
-	sim._recompute_maps()
-	sim._revalidate_bus_lines()
-	# ---- The city as it stands today: built out, mature buildings
-	for _pass in range(3):
-		sim._grow_all_instant()
-	for b in sim.buildings:
-		if b["type"] == "apt_complex":
-			b["status"] = "active"
-			b["level"] = sim.rng.randi_range(2, 3)
-		b["fill"] = 1.0
-		b["lvl_progress"] = sim.rng.randf_range(0.0, 0.9)
-		if b["zoned"] and b["type"] != "apt_complex":
-			var lv := sim.sample_map("lv", b["pos"])
-			b["level"] = clampi(sim._target_level(b, lv) - sim.rng.randi_range(0, 1), 1, CitySimulation.BUILDING_SPECS[b["type"]].get("max_lvl", 1))
-		sim._apply_level_stats(b)
-		if b["zoned"]:
-			b["born"] = int(sim.state["day"]) - (sim.rng.randi_range(5, 60) if b["type"] == "apt_complex" else sim.rng.randi_range(0, 90))
 
-	# ---- 행정동 (지구) and their policies
+# The real layout from OpenStreetMap
+static func _build_osm(sim: CitySimulation, tools: CityAITools) -> void:
+	# roads are built across the whole map (links to 안양·군포·수원); afterwards the city owns the tiles
+	# that the 의왕시 boundary touches, plus the 4호선 stations at its northern edge
+	for tx in range(CitySimulation.TILES_N):
+		for tz in range(CitySimulation.TILES_N):
+			sim.owned_tiles[Vector2i(tx, tz)] = true
+	var rs := UiwangOsm.build_roads(sim, tools)
+	sim.owned_tiles.clear()
+	for nm in ["평촌", "인덕원"]:
+		var st := UiwangOsm.station(nm)
+		if not st.is_empty():
+			var sw := to_world(st[0], st[1])
+			sim.owned_tiles[CitySimulation.tile_of(Vector3(sw.x, 0, sw.y))] = true
+	for tx in range(CitySimulation.TILES_N):
+		for tz in range(CitySimulation.TILES_N):
+			var hit := false
+			for fx in [0.1, 0.5, 0.9]:
+				for fz in [0.1, 0.5, 0.9]:
+					var wx: float = (float(tx) + float(fx)) * CitySimulation.TILE
+					var wz: float = (float(tz) + float(fz)) * CitySimulation.TILE
+					if UiwangOsm.in_city(wx - TerrainField.WORLD_CENTER, TerrainField.WORLD_CENTER - wz):
+						hit = true
+			if hit:
+				sim.owned_tiles[Vector2i(tx, tz)] = true
+	sim._rebuild_all_zones()
+	var nc := UiwangOsm.place_complexes(sim)
+	var zc := UiwangOsm.zone_from_landuse(sim)
+	print("UIWANG osm roads=%s segments=%d complexes=%d zones=%s" % [str(rs), sim.roads.segments.size(), nc, str(zc)])
+	# public facilities where they really are (named), then the city-wide utilities OSM does not map
+	for f in UiwangOsm.amenities():
+		_facility(sim, tools, f)
+	for f in [
+		["rail_museum", -1500, -3000, "철도박물관"], ["park", 0, 250, "시청 앞 광장"],
+		["hospital", 500, 3900, ""], ["hospital", -1200, -2600, ""],
+		["welfare", 350, 4050, ""], ["welfare", -1100, -2700, ""], ["welfare", 0, 1300, ""], ["welfare", 2600, 4900, ""],
+		["substation", -2500, -500, "신의왕변전소"], ["substation", 1700, -3900, ""], ["substation", 1900, 1300, ""], ["substation", -600, 4700, ""],
+		["substation", 2000, 5300, ""], ["substation", -1500, -3900, ""], ["substation", 3600, 2100, ""], ["substation", -900, 3300, ""],
+		["kwater", -600, 1500, "광역상수도 배수지"], ["kwater", 900, 4500, ""], ["kwater", -1400, -1800, ""], ["kwater", 3500, 3300, ""],
+		["kwater", 1800, 6200, ""], ["kwater", 300, -1300, ""], ["kwater", -1900, 300, ""],
+		["water", -1600, -4300, "왕송호수 취수장"], ["water", 2800, 3800, ""],
+		["reservoir", 1600, -1400, ""], ["reservoir", 2300, 1500, ""], ["reservoir", 1900, 5900, ""],
+		["sewage_regional", -1600, -4800, "의왕 물재생센터"], ["sewage_regional", -1500, 6000, "안양 박달 물재생센터 (광역)"],
+		["sewage_regional", 2600, 1700, ""], ["sewage", 2000, 2000, ""], ["sewage", -2700, -200, ""],
+		["incinerator", 1300, -4100, "의왕 자원회수시설"], ["incinerator", -1300, 5800, "안양 자원회수시설 (광역)"],
+		["incinerator", -2800, 0, ""], ["incinerator", 2300, -4300, ""], ["incinerator", 2600, 5800, ""], ["incinerator", 1500, -2500, ""], ["landfill", 2200, -3300, ""],
+		["drain_pump", -400, -2900, ""], ["drain_pump", 900, 5300, ""], ["drain_pump", 2100, 3900, ""],
+	]:
+		_facility(sim, tools, f)
+	# 지구대 · 119안전센터 · 병의원 · 공원 that OSM does not map: added where the apartment complexes are least covered
+	for gap in [["police", 0.45, 10], ["fire", 0.5, 10], ["hospital", 0.45, 8], ["park", 0.35, 10], ["welfare", 0.3, 4]]:
+		_fill_gaps(sim, tools, gap[0], gap[1], gap[2])
+	# 수도권 전철 1호선 · 4호선 stations where they really are
+	for line in [["1호선", ["군포", "당정", "의왕", "성균관대"]], ["4호선", ["평촌", "인덕원"]]]:
+		var pts: Array = []
+		var names: Array = []
+		for nm in line[1]:
+			var st := UiwangOsm.station(nm)
+			if not st.is_empty():
+				pts.append(st)
+				names.append(nm + "역")
+		if pts.size() < 2:
+			continue
+		var out := _run(tools, "build_metro_line", {"stations": pts})
+		if out.get("ok", false):
+			var ml: Dictionary = sim.metro_lines[sim.metro_lines.size() - 1]
+			var sts: Array = ml["stations"]
+			for i in range(mini(sts.size(), names.size())):
+				var sb := sim.get_building(int(sts[i]))
+				if not sb.is_empty():
+					sb["name"] = names[i]
+	# 시내버스: 시청 ↔ 오전 ↔ 내손 ↔ 인덕원 / 시청 ↔ 부곡 ↔ 의왕역 / 시청 ↔ 백운밸리 ↔ 청계
+	_run(tools, "build_bus_line", {"stops": [[0, 150], [0, 1300], [600, 3700], [1100, 4800], [768, 6200]]})
+	_run(tools, "build_bus_line", {"stops": [[0, -150], [-700, -1500], [-1000, -2900], [-1700, -2600], [-1300, -3400]]})
+	_run(tools, "build_bus_line", {"stops": [[500, 100], [1500, 1200], [2600, 2900], [2450, 4800]]})
+
+# A facility must front a city street (a motorway has no utility mains or kerb access)
+static func _place_on_city_street(sim: CitySimulation, tools: CityAITools, t: String, x: float, y: float) -> Dictionary:
+	var out := {}
+	for off in [Vector2.ZERO, Vector2(90, 0), Vector2(-90, 0), Vector2(0, 90), Vector2(0, -90), Vector2(160, 160), Vector2(-160, -160), Vector2(160, -160), Vector2(-160, 160)]:
+		out = tools.execute("place_building", {"type": t, "x": x + off.x, "y": y + off.y})
+		if not out.get("ok", false):
+			continue
+		var b := sim.get_building(int(out.get("building_id", -1)))
+		var acc := sim.util.access_of(sim, b)
+		if acc.is_empty() or sim.roads.segments.get(int(acc[0]), {}).get("regional", false):
+			sim.bulldoze_by_id(int(b["id"]))
+			out = {"ok": false, "error": "고속도로변"}
+			continue
+		return out
+	return out
+
+static func _fill_gaps(sim: CitySimulation, tools: CityAITools, svc: String, want: float, cap: int) -> void:
+	var key: String = {"hospital": "health"}.get(svc, svc)
+	for i in range(cap):
+		sim._recompute_maps()
+		var worst: Dictionary = {}
+		var wv := want
+		for b in sim.buildings:
+			if b["type"] != "apt_complex":
+				continue
+			var v := sim.sample_map(key, b["pos"])
+			if v < wv:
+				wv = v
+				worst = b
+		if worst.is_empty():
+			return
+		var p: Vector3 = worst["pos"]
+		var out := tools.execute("place_building", {"type": svc, "x": p.x - TerrainField.WORLD_CENTER, "y": TerrainField.WORLD_CENTER - p.z})
+		if not out.get("ok", false):
+			worst["_gap_skip"] = true
+			return
+
+static func _facility(sim: CitySimulation, tools: CityAITools, f: Array) -> void:
+	var out := _place_on_city_street(sim, tools, f[0], float(f[1]), float(f[2]))
+	# big plants that find no room in the built-up blocks move out to the nearest open land
+	var ring := 1
+	while not out.get("ok", false) and ring <= 4 and not ["school", "hospital", "police", "fire", "library", "community", "market", "university", "park"].has(str(f[0])):
+		for k in range(8):
+			var a := TAU * float(k) / 8.0
+			out = _place_on_city_street(sim, tools, f[0], float(f[1]) + cos(a) * 450.0 * ring, float(f[2]) + sin(a) * 450.0 * ring)
+			if out.get("ok", false):
+				break
+		ring += 1
+	if not out.get("ok", false):
+		if str(f[3]) != "":
+			_log.append("%s %s: %s" % [f[0], f[3], str(out.get("error", ""))])
+		return
+	if str(f[3]) != "":
+		var b := sim.get_building(int(out.get("building_id", -1)))
+		if not b.is_empty():
+			b["name"] = f[3]
+
+static func _handmade_dongs(sim: CitySimulation) -> Dictionary:
+	var ids := {}
 	var dongs := {
 		"고천동": [[300, -250, 650], [-100, 300, 400]],
 		"오전동": [[-1250, 650, 650], [-2300, 200, 450]],
@@ -343,33 +529,5 @@ static func build(sim: CitySimulation) -> void:
 			var ck: Array = discs[k]
 			var pk := to_world(ck[0], ck[1])
 			sim.paint_district(Vector3(pk.x, 0, pk.y), float(ck[2]), did)
-		match dn:
-			"부곡동":
-				sim.set_district_spec(did, "logistics")    # 의왕ICD · 철도 물류
-			"청계동":
-				sim.set_district_policy(did, "height", true)   # 개발제한구역·경관 보호
-				sim.set_district_policy(did, "noise", true)
-			"내손1동", "내손2동":
-				sim.set_district_policy(did, "walk", true)
-	sim.util.auto_link(sim)
-	for pol in ["recycling", "transit_free", "smart_signal"]:
-		sim.set_policy(pol, true)
-	sim.state["treasury"] = 850000
-	sim.state["outside_jobs"] = int(float(sim.state["population"]) * 0.33)
-	sim.state["market"] = 1.18
-	sim.state["tax_res"] = 0.10
-	sim._recompute_maps()
-	sim._instant_tick()
-	var pop0 := float(sim.state["population"])
-	sim.state["n_child"] = pop0 * 0.11
-	sim.state["n_work"] = pop0 * 0.72
-	sim.state["n_old"] = pop0 * 0.17
-	sim.state["fertility"] = sim._fertility()
-	sim._instant_tick()
-	sim._update_milestones(true)
-	sim._spawn_initial_vehicles(150)
-	sim.push_news("#의왕시 — 모락산과 백운호수 사이, 철도와 물류의 도시에 오신 것을 환영합니다. 실제 지형을 재현한 예제 도시입니다.", Vector3(TerrainField.WORLD_CENTER, 40, TerrainField.WORLD_CENTER), -1, "info")
-	print("UIWANG built in %d ms · buildings=%d pop=%d roads=%d failed=%d" % [Time.get_ticks_msec() - t0, sim.buildings.size(), int(sim.state["population"]), sim.roads.segments.size(), _log.size()])
-	for l in _log:
-		print("  UIWANG skip: ", l)
-	sim.world_changed.emit()
+		ids[dn] = did
+	return ids

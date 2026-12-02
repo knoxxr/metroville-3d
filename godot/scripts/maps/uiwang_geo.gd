@@ -18,8 +18,8 @@ const PEAKS := [
 
 # Reservoirs: [x, y, area (m2), name]
 const LAKES := [
-	[-1847, -4410, 462336, "왕송호수"],
-	[3051, 3890, 229888, "백운호수"],
+	[-1860, -4245, 758016, "왕송호수"],
+	[3105, 3917, 287488, "백운호수"],
 ]
 
 # Main streams (downstream polylines): [name, [[x, y], ...]]
