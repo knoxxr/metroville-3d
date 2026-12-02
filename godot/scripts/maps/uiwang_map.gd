@@ -424,6 +424,11 @@ static func _build_osm(sim: CitySimulation, tools: CityAITools) -> void:
 		["incinerator", 1300, -4100, "의왕 자원회수시설"], ["incinerator", -1300, 5800, "안양 자원회수시설 (광역)"],
 		["incinerator", -2800, 0, ""], ["incinerator", 2300, -4300, ""], ["incinerator", 2600, 5800, ""], ["incinerator", 1500, -2500, ""], ["landfill", 2200, -3300, ""],
 		["drain_pump", -400, -2900, ""], ["drain_pump", 900, 5300, ""], ["drain_pump", 2100, 3900, ""],
+		# capacity for the whole built-up city (빌라·주택가 included)
+		["substation", -500, -3500, ""], ["substation", 1500, 4200, ""], ["substation", -1000, 2500, ""], ["substation", 600, -1800, ""],
+		["kwater", 0, -2500, ""], ["kwater", 1200, 3000, ""], ["kwater", 2800, 2500, ""], ["kwater", -1200, 1800, ""],
+		["sewage_regional", -2300, -3000, ""], ["sewage_regional", -1500, 2800, ""],
+		["incinerator", 1800, -1000, ""], ["incinerator", -2200, 1500, ""], ["landfill", 3000, -2500, ""],
 	]:
 		_facility(sim, tools, f)
 	# 지구대 · 119안전센터 · 병의원 · 공원 that OSM does not map: added where the apartment complexes are least covered
