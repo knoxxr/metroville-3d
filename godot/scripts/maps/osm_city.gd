@@ -1,23 +1,28 @@
-class_name UiwangOsm
+class_name OsmCity
 extends RefCounted
 
-# Builds 의왕시's real urban layout from OpenStreetMap data (data/maps/uiwang_osm.json, made by
-# tools/geo/uiwang_osm.py; map data © OpenStreetMap contributors, ODbL): the actual road network,
+# Builds a real city's urban layout from OpenStreetMap data (data/maps/<map>_osm.json, made by
+# tools/geo/real_osm.py; map data © OpenStreetMap contributors, ODbL): the actual road network,
 # apartment complexes on their real sites, zoning from land use, named public facilities, railways
-# and the six 행정동 with their real boundaries. Local coordinates as in UiwangMap (x east, y north).
+# and districts with their real boundaries. Local coordinates: metres from the map's origin (x east, y north).
 
-const PATH := "res://data/maps/uiwang_osm.json"
 const BUCKET := 400.0
 
 static var _d: Dictionary = {}
+static var _d_map := ""
 static var _city := PackedVector2Array()
 
 static func data() -> Dictionary:
-	if _d.is_empty() and FileAccess.file_exists(PATH):
-		var v = JSON.parse_string(FileAccess.get_file_as_string(PATH))
-		if v is Dictionary:
-			_d = v
-			_city = _poly(_d.get("city", []))
+	if _d_map != TerrainField.map_id:
+		_d_map = TerrainField.map_id
+		_d = {}
+		_city = PackedVector2Array()
+		var path := "res://data/maps/%s_osm.json" % _d_map
+		if FileAccess.file_exists(path):
+			var v = JSON.parse_string(FileAccess.get_file_as_string(path))
+			if v is Dictionary:
+				_d = v
+				_city = _poly(_d.get("city", []))
 	return _d
 
 static func available() -> bool:
@@ -54,7 +59,7 @@ static func rail_stations() -> Array:
 	for s in data().get("stations", []):
 		var p := Vector2(float(s[0]), float(s[1]))
 		for rl in rails():
-			if UiwangMap._poly_dist(p, rl[1]) < 70.0:
+			if RealCities.poly_dist(p, rl[1]) < 70.0:
 				out.append([s[0], s[1], str(s[2]) + "역"])
 				break
 	return out
@@ -76,7 +81,7 @@ static func _dup(sim: CitySimulation, pts: Array, tol: float) -> bool:
 		var k := maxi(1, int(a.distance_to(b) / 40.0))
 		for j in range(k):
 			var q := a.lerp(b, (float(j) + 0.5) / float(k))
-			var w := UiwangMap.to_world(q.x, q.y)
+			var w := RealCities.to_world(q.x, q.y)
 			n += 1
 			if sim.roads.distance_to_roads(Vector3(w.x, TerrainField.sample_height(w.x, w.y), w.y), tol) < tol:
 				hit += 1
@@ -107,15 +112,15 @@ static func _road(sim: CitySimulation, r: Array, rt: int, tol: float) -> int:
 	return built
 
 static func _piece(sim: CitySimulation, a: Vector2, b: Vector2, rt: int, elev: int = 0) -> bool:
-	var wa := UiwangMap.to_world(a.x, a.y)
-	var wb := UiwangMap.to_world(b.x, b.y)
+	var wa := RealCities.to_world(a.x, a.y)
+	var wb := RealCities.to_world(b.x, b.y)
 	var res := sim.roads.build_road(Vector3(wa.x, TerrainField.sample_height(wa.x, wa.y), wa.y),
 		Vector3(wb.x, TerrainField.sample_height(wb.x, wb.y), wb.y), rt, null, elev)
 	return not (res.get("created", []) as Array).is_empty()
 
 # Trunk roads (국도) that are urban expressways (no frontage, interchanges only); the others are arterials
 static func _grade_separated(name: String) -> bool:
-	return name == "봉담과천로" or name == "수원북부순환로" or name.ends_with("지하도로")
+	return (RealCities.cfg().get("grade_separated", []) as Array).has(name) or name.ends_with("지하도로")
 
 static func build_roads(sim: CitySimulation, tools: CityAITools) -> Dictionary:
 	var stats := {}
@@ -132,7 +137,7 @@ static func build_roads(sim: CitySimulation, tools: CityAITools) -> Dictionary:
 		var pts := _clip(r[3])
 		if pts.size() < 2 or _len(pts) < 40.0 or _dup(sim, pts, 34.0):
 			continue
-		UiwangMap._motorway(sim, pts, RoadNetwork.RoadType.SIX_LANE_HIGHWAY if cls == "motorway" else RoadNetwork.RoadType.EXPRESSWAY,
+		RealCities.motorway(sim, pts, RoadNetwork.RoadType.SIX_LANE_HIGHWAY if cls == "motorway" else RoadNetwork.RoadType.EXPRESSWAY,
 			RoadNetwork.Elev.TUNNEL if str(r[2]) == "tunnel" else -99)
 		stats[cls] = int(stats.get(cls, 0)) + 1
 	# 2) arterials (국도·지방도·시도) in and around the city, 3) collector and local streets inside it
@@ -337,7 +342,7 @@ static func place_complexes(sim: CitySimulation) -> int:
 			if got >= units or tries > 70:
 				break
 			tries += 1
-			var w := UiwangMap.to_world(c[1], c[2])
+			var w := RealCities.to_world(c[1], c[2])
 			var p := Vector3(w.x, TerrainField.sample_height(w.x, w.y), w.y)
 			var ev := sim.evaluate_complex(size, p, 0.0)
 			if not ev["valid"]:

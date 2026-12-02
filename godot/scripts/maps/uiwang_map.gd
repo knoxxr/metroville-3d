@@ -1,77 +1,28 @@
 class_name UiwangMap
 extends RefCounted
 
-# 의왕시 (Uiwang-si, Gyeonggi-do) as a playable example city, laid out on its real geography.
-# Local coordinates: metres from 의왕시청 (고천동), x = east, y = north (world z = centre - y).
-# Terrain: real elevation data (SRTM), baked into data/terrain_v3_uiwang.bin by tools/geo/uiwang_terrain.py,
-# with heights taken relative to the local stream level so 안양천 · 학의천 · 황구지천 and the two reservoirs
-# sit at the game's water level. Summits, lakes and streams found in the data are in UiwangGeo.
-# Positions of roads, stations and buildings come from map coordinates (37.3447°N 126.9683°E = origin,
-# 1° lat ≈ 111 km, 1° lon ≈ 88.5 km) and are rounded.
+# 의왕시 (Uiwang-si, Gyeonggi-do), a real-city map (see RealCities): real terrain (tools/geo/real_terrain.py) and
+# the real urban structure from OpenStreetMap (OsmCity). Local coordinates: metres from 의왕시청 (고천동), x = east,
+# y = north. Without the OSM data file the city falls back to the hand-placed layout below.
 
 const ORIGIN_LATLON := Vector2(37.3447, 126.9683)
 
-# Surface railways: 경부선 (수도권 전철 1호선) up the 안양천 valley past 의왕역 and 왕송호수, and the
-# freight siding into 의왕ICD. Stations: [x, y, name]
+# Hand-placed layout only: 경부선 (수도권 전철 1호선) and the freight siding into 의왕ICD. Stations: [x, y, name]
 const RAILS := [
 	["경부선 · 1호선", [[-5300, 8190], [-4800, 7600], [-4100, 6800], [-3300, 6100], [-2900, 5200], [-2200, 3050], [-1730, 990], [-1770, -110], [-1770, -2660], [-1720, -3000], [-1300, -3750], [-900, -4350], [-300, -4650], [260, -4940], [700, -5600], [1100, -8190]]],
 	["의왕ICD 인입선", [[-1740, -2850], [-1200, -3950], [-500, -3880], [100, -3700], [800, -3780]]],
 ]
-const RAIL_STATIONS := [[-2200, 3050, "금정역"], [-1730, 990, "군포역"], [-1770, -110, "당정역"], [-1770, -2660, "의왕역"], [260, -4940, "성균관대역"]]
-
-# Railways and stations: from OpenStreetMap when the data file is there, else the sketch above
-static func rails() -> Array:
-	return UiwangOsm.rails() if UiwangOsm.available() else RAILS
-
-static func rail_stations() -> Array:
-	return UiwangOsm.rail_stations() if UiwangOsm.available() else RAIL_STATIONS
-
-# Distance (m) from a local point to the nearest railway
-static func rail_dist(x: float, y: float) -> float:
-	var d := INF
-	for rl in rails():
-		d = minf(d, _poly_dist(Vector2(x, y), rl[1]))
-	return d
 
 static func to_world(x: float, y: float) -> Vector2:
-	return Vector2(TerrainField.WORLD_CENTER + x, TerrainField.WORLD_CENTER - y)
+	return RealCities.to_world(x, y)
 
-static func _seg_dist(p: Vector2, a: Vector2, b: Vector2) -> float:
-	return Geometry2D.get_closest_point_to_segment(p, a, b).distance_to(p)
-
-static func _poly_dist(p: Vector2, pts: Array) -> float:
+static func rail_dist(x: float, y: float) -> float:
+	if OsmCity.available():
+		return RealCities.rail_dist(x, y)
 	var d := INF
-	for i in range(pts.size() - 1):
-		d = minf(d, _seg_dist(p, Vector2(pts[i][0], pts[i][1]), Vector2(pts[i + 1][0], pts[i + 1][1])))
+	for rl in RAILS:
+		d = minf(d, RealCities.poly_dist(Vector2(x, y), rl[1]))
 	return d
-
-# The terrain is the baked real-elevation grid; nothing to precompute
-static func prepare() -> void:
-	pass
-
-# Height at a world position (beyond the map: the nearest edge height, the outer ring adds distant ranges)
-static func height(wx: float, wz: float) -> float:
-	if not TerrainField.is_ready():
-		return 30.0
-	return TerrainField.sample_height(clampf(wx, 0.0, TerrainField.WORLD_SIZE), clampf(wz, 0.0, TerrainField.WORLD_SIZE))
-
-# Pedestrian / bike paths along the streams and around the reservoirs (local coords)
-static func paths() -> Array:
-	var out: Array = []
-	for s in UiwangGeo.STREAMS:
-		out.append(s[1])
-	for lk in UiwangGeo.LAKES:
-		var ring: Array = []
-		var c := to_world(float(lk[0]), float(lk[1]))
-		for k in range(49):
-			var a := TAU * float(k % 48) / 48.0
-			var d := Vector2(cos(a), sin(a))
-			var r := 30.0
-			while r < 900.0 and TerrainField.is_water(c.x + d.x * r, c.y - d.y * r):
-				r += 10.0
-			ring.append([float(lk[0]) + d.x * (r + 6.0), float(lk[1]) + d.y * (r + 6.0)])
-		out.append(ring)
-	return out
 
 # ---------------------------------------------------------------------------
 # City build
@@ -88,32 +39,8 @@ static func _road(tools: CityAITools, pts: Array, kind: String = "four_lane") ->
 	_run(tools, "build_road", {"points": pts, "road_type": kind})
 
 # Regional motorway (maintained by the state, not the city): chain of six-lane segments, ends are outside links
-static func _motorway(sim: CitySimulation, pts: Array, rtype: int, force_elev: int = -99) -> void:
-	var w: Array = []
-	for q in pts:
-		var p2 := to_world(q[0], q[1])
-		w.append(Vector3(p2.x, TerrainField.sample_height(p2.x, p2.y) + 0.22, p2.y))
-	var before := sim.roads._next_seg_id
-	for i in range(w.size() - 1):
-		var a: Vector3 = w[i]
-		var b: Vector3 = w[i + 1]
-		var dev := 0.0
-		var wet := false
-		for k in range(1, 32):
-			var p := a.lerp(b, float(k) / 32.0)
-			dev = maxf(dev, absf(TerrainField.sample_height(p.x, p.z) - p.y))
-			wet = wet or TerrainField.is_water(p.x, p.z)
-		var elev := RoadNetwork.Elev.GRADE if dev > 12.0 else RoadNetwork.Elev.GROUND
-		if force_elev != -99:
-			elev = force_elev
-		sim.roads.add_segment(a, b, rtype, null, 14.0, elev)
-	for sid in sim.roads.segments.keys():
-		if int(sid) >= before:
-			sim.roads.segments[sid]["regional"] = true
-	for e in [w[0], w[w.size() - 1]]:
-		var p: Vector3 = e
-		if absf(p.x - TerrainField.WORLD_CENTER) > 7000.0 or absf(p.z - TerrainField.WORLD_CENTER) > 7000.0:
-			sim.roads.get_or_create_node(p, 14.0, true)
+static func _motorway(sim: CitySimulation, pts: Array, rtype: int) -> void:
+	RealCities.motorway(sim, pts, rtype)
 
 # Fills a neighbourhood's blocks with complexes, nearest the centre first (big ones where they fit)
 static func _fill_complexes(sim: CitySimulation, cx: float, cy: float, r: float, want: Dictionary) -> void:
@@ -182,7 +109,7 @@ static func build(sim: CitySimulation) -> void:
 	sim.begin_batch()
 	var tools := CityAITools.new(sim, null)
 
-	if UiwangOsm.available():
+	if OsmCity.available():
 		_build_osm(sim, tools)
 	else:
 		_build_handmade(sim, tools)
@@ -212,7 +139,7 @@ static func build(sim: CitySimulation) -> void:
 			b["born"] = int(sim.state["day"]) - (sim.rng.randi_range(5, 60) if b["type"] == "apt_complex" else sim.rng.randi_range(0, 90))
 
 	# ---- 행정동 (지구) and their policies
-	var dids: Dictionary = UiwangOsm.paint_dongs(sim) if UiwangOsm.available() else _handmade_dongs(sim)
+	var dids: Dictionary = OsmCity.paint_dongs(sim) if OsmCity.available() else _handmade_dongs(sim)
 	for dn in dids.keys():
 		var did: int = dids[dn]
 		match dn:
@@ -240,7 +167,7 @@ static func build(sim: CitySimulation) -> void:
 	sim._instant_tick()
 	sim._update_milestones(true)
 	sim._spawn_initial_vehicles(150)
-	sim.push_news("#의왕시 — 모락산과 백운호수 사이, 철도와 물류의 도시에 오신 것을 환영합니다. 실측 지형과 OpenStreetMap의 실제 도로·단지 배치로 재현한 예제 도시입니다. (지도 데이터 © OpenStreetMap 기여자, ODbL)" if UiwangOsm.available() else "#의왕시 — 모락산과 백운호수 사이, 철도와 물류의 도시에 오신 것을 환영합니다. 실제 지형을 재현한 예제 도시입니다.", Vector3(TerrainField.WORLD_CENTER, 40, TerrainField.WORLD_CENTER), -1, "info")
+	sim.push_news("#의왕시 — 모락산과 백운호수 사이, 철도와 물류의 도시에 오신 것을 환영합니다. 실측 지형과 OpenStreetMap의 실제 도로·단지 배치로 재현한 예제 도시입니다. (지도 데이터 © OpenStreetMap 기여자, ODbL)" if OsmCity.available() else "#의왕시 — 모락산과 백운호수 사이, 철도와 물류의 도시에 오신 것을 환영합니다. 실제 지형을 재현한 예제 도시입니다.", Vector3(TerrainField.WORLD_CENTER, 40, TerrainField.WORLD_CENTER), -1, "info")
 	print("UIWANG built in %d ms · buildings=%d pop=%d roads=%d failed=%d" % [Time.get_ticks_msec() - t0, sim.buildings.size(), int(sim.state["population"]), sim.roads.segments.size(), _log.size()])
 	for l in _log:
 		print("  UIWANG skip: ", l)
@@ -384,10 +311,10 @@ static func _build_osm(sim: CitySimulation, tools: CityAITools) -> void:
 	for tx in range(CitySimulation.TILES_N):
 		for tz in range(CitySimulation.TILES_N):
 			sim.owned_tiles[Vector2i(tx, tz)] = true
-	var rs := UiwangOsm.build_roads(sim, tools)
+	var rs := OsmCity.build_roads(sim, tools)
 	sim.owned_tiles.clear()
 	for nm in ["평촌", "인덕원"]:
-		var st := UiwangOsm.station(nm)
+		var st := OsmCity.station(nm)
 		if not st.is_empty():
 			var sw := to_world(st[0], st[1])
 			sim.owned_tiles[CitySimulation.tile_of(Vector3(sw.x, 0, sw.y))] = true
@@ -398,16 +325,16 @@ static func _build_osm(sim: CitySimulation, tools: CityAITools) -> void:
 				for fz in [0.1, 0.5, 0.9]:
 					var wx: float = (float(tx) + float(fx)) * CitySimulation.TILE
 					var wz: float = (float(tz) + float(fz)) * CitySimulation.TILE
-					if UiwangOsm.in_city(wx - TerrainField.WORLD_CENTER, TerrainField.WORLD_CENTER - wz):
+					if OsmCity.in_city(wx - TerrainField.WORLD_CENTER, TerrainField.WORLD_CENTER - wz):
 						hit = true
 			if hit:
 				sim.owned_tiles[Vector2i(tx, tz)] = true
 	sim._rebuild_all_zones()
-	var nc := UiwangOsm.place_complexes(sim)
-	var zc := UiwangOsm.zone_from_landuse(sim)
+	var nc := OsmCity.place_complexes(sim)
+	var zc := OsmCity.zone_from_landuse(sim)
 	print("UIWANG osm roads=%s segments=%d complexes=%d zones=%s" % [str(rs), sim.roads.segments.size(), nc, str(zc)])
 	# public facilities where they really are (named), then the city-wide utilities OSM does not map
-	for f in UiwangOsm.amenities():
+	for f in OsmCity.amenities():
 		_facility(sim, tools, f)
 	for f in [
 		["rail_museum", -1500, -3000, "철도박물관"], ["park", 0, 250, "시청 앞 광장"],
@@ -439,7 +366,7 @@ static func _build_osm(sim: CitySimulation, tools: CityAITools) -> void:
 		var pts: Array = []
 		var names: Array = []
 		for nm in line[1]:
-			var st := UiwangOsm.station(nm)
+			var st := OsmCity.station(nm)
 			if not st.is_empty():
 				pts.append(st)
 				names.append(nm + "역")

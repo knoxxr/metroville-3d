@@ -640,12 +640,12 @@ func _build_railways() -> void:
 	if _rails != null and is_instance_valid(_rails):
 		_rails.queue_free()
 	_rails = null
-	if TerrainField.map_id != "uiwang":
+	if not RealCities.is_real() or RealCities.rails().is_empty():
 		return
 	_rails = RailLayer.new()
 	_rails.name = "Railways"
 	add_child(_rails)
-	_rails.build(self, UiwangMap.rails(), UiwangMap.rail_stations())
+	_rails.build(self, RealCities.rails(), RealCities.rail_stations())
 
 # Names of mountains, lakes and streams on real-city maps
 var _map_labels: Node3D
@@ -654,25 +654,29 @@ func build_map_labels() -> void:
 	if _map_labels != null and is_instance_valid(_map_labels):
 		_map_labels.queue_free()
 	_map_labels = null
-	if TerrainField.map_id != "uiwang":
+	if not RealCities.is_real():
 		return
 	_map_labels = Node3D.new()
 	_map_labels.name = "MapLabels"
 	add_child(_map_labels)
 	var items: Array = []
-	for pk in UiwangGeo.PEAKS:
-		var p2 := UiwangMap.to_world(pk[0], pk[1])
+	var geo := RealCities.geo()
+	for pk in geo.get("peaks", []):
+		var p2 := RealCities.to_world(pk[0], pk[1])
 		var h := TerrainField.sample_height(p2.x, p2.y)
 		items.append([str(pk[3]) + "\n%dm" % int(pk[2]), Vector3(p2.x, h + 60.0, p2.y), Color(0.85, 1.0, 0.8)])
-	for lk in UiwangGeo.LAKES:
-		var p3 := UiwangMap.to_world(lk[0], lk[1])
+	for lk in geo.get("lakes", []):
+		var p3 := RealCities.to_world(lk[0], lk[1])
 		items.append([str(lk[3]), Vector3(p3.x, TerrainField.WATER_LEVEL + 25.0, p3.y), Color(0.75, 0.9, 1.0)])
-	for s in UiwangGeo.STREAMS:
+	for s in geo.get("streams", []):
 		var pts: Array = s[1]
 		for f in [0.3, 0.75]:
 			var m: Array = pts[int(pts.size() * f)]
-			var p4 := UiwangMap.to_world(m[0], m[1])
+			var p4 := RealCities.to_world(m[0], m[1])
 			items.append([str(s[0]), Vector3(p4.x, TerrainField.sample_height(p4.x, p4.y) + 20.0, p4.y), Color(0.7, 0.85, 1.0)])
+	for lb0 in geo.get("labels", []):
+		var p5 := RealCities.to_world(lb0[0], lb0[1])
+		items.append([str(lb0[2]), Vector3(p5.x, maxf(TerrainField.sample_height(p5.x, p5.y), TerrainField.WATER_LEVEL) + 40.0, p5.y), Color(0.8, 0.92, 1.0)])
 	for it in items:
 		var lb := Label3D.new()
 		lb.text = it[0]
@@ -1928,8 +1932,8 @@ func _place_korean_landscape(sim: CitySimulation, bbk: Dictionary, rng: RandomNu
 				farm[Vector2i(int(q.x / 32.0), int(q.z / 32.0))] = true
 	# 둔치 자전거길: red-surfaced bike path along both river banks through and beyond the city.
 	# Real-city maps have paths along their streams and around their lakes instead.
-	if TerrainField.map_id == "uiwang":
-		_paths_along(sim, bbk, add, UiwangMap.paths())
+	if RealCities.is_real():
+		_paths_along(sim, bbk, add, RealCities.paths())
 	for side in ([-1.0, 1.0] if TerrainField.has_river() else []):
 		# bank offsets from the river centre, smoothed so the path runs in long gentle curves
 		var zs: Array = []

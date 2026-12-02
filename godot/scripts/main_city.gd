@@ -139,7 +139,7 @@ func _ready() -> void:
 	hud.lighting_cycled.connect(_cycle_lighting)
 	hud.new_city_requested.connect(func(): _start_new_city())
 	hud.demo_requested.connect(func(): _start_demo())
-	hud.uiwang_requested.connect(func(): _start_uiwang())
+	hud.real_city_requested.connect(func(id: String): _start_real(id))
 	hud.infoview_changed.connect(_set_infoview)
 	hud.tool_selected.connect(_on_tool_selected)
 	hud.road_curve_changed.connect(func(c): _curved = c; _cancel_draw())
@@ -219,9 +219,9 @@ func _boot_world() -> Dictionary:
 		"new", "tutorial":
 			sim.new_city()
 			return {"action": act}
-	if TerrainField.map_id == "uiwang":
-		UiwangMap.build(sim)
-		return {"action": "uiwang"}
+	if RealCities.is_real():
+		RealCities.build(sim)
+		return {"action": "real"}
 	sim.reset_and_build_demo()
 	return {}
 
@@ -243,14 +243,16 @@ func _after_boot(extra: Dictionary) -> void:
 			cam.pitch_deg = 40.0
 		"tutorial":
 			call_deferred("_start_tutorial")
-		"uiwang":
-			_uiwang_view()
+		"real":
+			_real_view()
 
-func _uiwang_view() -> void:
-	cam.target = CityAITools.to_world(600.0, 600.0) + Vector3(0, 30, 0)
-	cam.yaw_deg = 200.0
-	cam.pitch_deg = 48.0
-	cam.distance = 5200.0
+# Overview of a real-city map
+func _real_view() -> void:
+	var v: Array = RealCities.cfg().get("view", [0, 0, 200, 48, 5200])
+	cam.target = CityAITools.to_world(float(v[0]), float(v[1])) + Vector3(0, 30, 0)
+	cam.yaw_deg = float(v[2])
+	cam.pitch_deg = float(v[3])
+	cam.distance = float(v[4])
 	cam.snap_immediately()
 
 # Changing the terrain needs a fresh scene (terrain meshes, water, forest are built from the grid once)
@@ -259,18 +261,18 @@ func _switch_map(id: String, action: String) -> void:
 	TerrainField.boot_action = action
 	get_tree().call_deferred("reload_current_scene")
 
-func _start_uiwang() -> void:
-	if TerrainField.map_id != "uiwang":
-		_switch_map("uiwang", "uiwang")
+func _start_real(id: String) -> void:
+	if TerrainField.map_id != id:
+		_switch_map(id, "real")
 	else:
-		_rebuild_uiwang()
+		_rebuild_real()
 
-func _rebuild_uiwang() -> void:
+func _rebuild_real() -> void:
 	_cancel_draw()
 	hud.reset_tools()
 	hud.show_inspector({})
-	UiwangMap.build(sim)
-	_uiwang_view()
+	RealCities.build(sim)
+	_real_view()
 
 func _on_world_changed() -> void:
 	_probe_dirty = true
@@ -1651,8 +1653,8 @@ func _apply_quality(q: int, save: bool) -> void:
 # Headless screenshot presets (CI / docs)
 # ---------------------------------------------------------------------------
 func _parse_cli_screenshot_args() -> void:
-	if TerrainField.map_id == "uiwang":
-		_uiwang_view()
+	if RealCities.is_real():
+		_real_view()
 	else:
 		cam.set_downtown_view()
 	cam.snap_immediately()
