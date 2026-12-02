@@ -119,7 +119,9 @@ func build_building(b: Dictionary) -> Node3D:
 	rng.seed = int(b["id"]) * 7919 + style * 31 + lvl
 
 	smoke_enabled = particles_enabled and b["status"] == "active"
-	if btype == "apt_complex":
+	if simple and b["zoned"] and SIMPLE_TYPES.has(btype) and b["status"] != "building":
+		_build_simple(root, b, w, d, h, rng)
+	elif btype == "apt_complex":
 		_build_complex(root, b, rng)
 	elif b["status"] == "building":
 		_build_construction(root, w, d, h, rng)
@@ -149,8 +151,12 @@ func build_building(b: Dictionary) -> Node3D:
 					_:
 						_build_factory_detail(root, w * 0.92, d * 0.86, h, style)
 						_build_ind_yard(root, w, d, rng)
+			"tower", "tower_res": _build_tower(root, b, w, d, h, rng)
+			"transfer_station":
+				_build_logistics_hub(root, w, d, h, rng)
 			"res_low":
 				if b.get("hanok", false): _build_hanok(root, w, d, false, rng)
+				elif us_style(): _build_brownstone(root, w, d, h, style, rng)
 				else: _build_house(root, w, d, h, style, lvl, rng)
 			"com_low":
 				if b.get("hanok", false): _build_hanok(root, w, d, true, rng)
@@ -166,7 +172,9 @@ func build_building(b: Dictionary) -> Node3D:
 			"substation": _build_substation_bld(root, w, d)
 			"kwater": _build_kwater(root, w, d)
 			"res_high": _build_apartment(root, w, d, h, pick_facade_mat(b), style, rng)
-			"res_mid": _build_villa(root, w, d, h, style, rng)
+			"res_mid":
+				if us_style(): _build_brownstone(root, w, d, h, style, rng)
+				else: _build_villa(root, w, d, h, style, rng)
 			"mixed": _build_mixed(root, w, d, h, pick_facade_mat(b), style, rng)
 			"metro_station": _build_metro_entrance(root, w, d)
 			"landfill": _build_landfill(root, w, d, float(b.get("fill_amt", 0.0)) / CitySimulation.BUILDING_SPECS["landfill"]["gar_store"], rng)
@@ -179,7 +187,7 @@ func build_building(b: Dictionary) -> Node3D:
 				_build_skyscraper_detail(root, fw * 0.92, fw * 0.92, h, pick_facade_mat(b), btype, lvl, style)
 				if btype != "landmark":
 					_build_plaza_props(root, w, d, rng)
-	if b["status"] == "active" or b["status"] == "abandoned":
+	if (b["status"] == "active" or b["status"] == "abandoned") and not us_style():
 		_korean_details(root, b, w, d, h, rng)
 	if b["status"] == "burning" and particles_enabled:
 		_add_smoke(root, Vector3(0, h + 1.0, 0), 1.8, true)
@@ -198,11 +206,114 @@ func build_building(b: Dictionary) -> Node3D:
 	batch(root, 0.0, attr)
 	return root
 
+# Metropolis maps (tens of thousands of buildings): ordinary zoned buildings as a facade block with a roof cap,
+# so the city builds in reasonable time; towers, landmarks and services keep their full models
+var simple := false
+const SIMPLE_TYPES := ["res_low", "res_mid", "res_high", "mixed", "com_low", "com_high", "office", "ind"]
+
+func _build_simple(root: Node3D, b: Dictionary, w: float, d: float, h: float, rng: RandomNumberGenerator) -> void:
+	var fmat: Material = pick_facade_mat(b)
+	if us_style() and (b["type"] == "res_low" or b["type"] == "res_mid"):
+		fmat = [mat_brick_red, mat_terracotta, mat_house_wall][int(b["style"]) % 3]
+	var bw := w * 0.94
+	var bd := d * 0.90
+	if h > 45.0 and int(b["style"]) % 2 == 0:
+		# a setback: lower block and a slimmer upper part
+		var h1 := h * 0.6
+		spawn_box(root, Vector3(0, h1 * 0.5, 0), Vector3(bw, h1, bd), 0.0, fmat)
+		spawn_box(root, Vector3(0, h1 + (h - h1) * 0.5, 0), Vector3(bw * 0.72, h - h1, bd * 0.72), 0.0, fmat)
+		spawn_box(root, Vector3(0, h + 0.4, 0), Vector3(bw * 0.74, 0.8, bd * 0.74), 0.0, mat_concrete)
+	else:
+		spawn_box(root, Vector3(0, h * 0.5, 0), Vector3(bw, h, bd), 0.0, fmat)
+		spawn_box(root, Vector3(0, h + 0.4, 0), Vector3(bw + 0.4, 0.8, bd + 0.4), 0.0, mat_concrete)
+	if us_style() and h < 60.0 and rng.randf() < 0.3:
+		_water_tower(root, Vector3(bw * 0.2, h + 0.8, -bd * 0.2))
+
+# American city look (real-city maps abroad): brownstone row houses, no Korean shop signs
+static func us_style() -> bool:
+	return str(RealCities.cfg().get("style", "kr")) == "us"
+
+# A real tower at its mapped height: podium, shaft with setbacks by height class, crown or spire
+func _build_tower(root: Node3D, b: Dictionary, w: float, d: float, h: float, rng: RandomNumberGenerator) -> void:
+	var fmat := pick_facade_mat(b)
+	var res: bool = b["type"] == "tower_res"
+	var st: int = b["style"]
+	if h < 90.0 or res and h < 160.0:
+		# mid-rise slab: stone or glass box with a cornice and rooftop plant (and a timber water tank in NYC)
+		_build_skyscraper_detail(root, w * 0.96, d * 0.96, h, fmat, "office", 3, 3 if res else (st % 4))
+		if us_style() and rng.randf() < 0.55:
+			_water_tower(root, Vector3(w * 0.18, h + 1.0, -d * 0.15))
+		return
+	var pod_h := minf(28.0, h * 0.14)
+	spawn_box(root, Vector3(0, pod_h * 0.5, 0), Vector3(w, pod_h, d), 0.0, mat_granite_dark if res else fmat)
+	spawn_box(root, Vector3(0, pod_h + 0.5, 0), Vector3(w + 0.8, 1.0, d + 0.8), 0.0, mat_concrete)
+	if st % 3 == 0 and h >= 180.0:
+		# Art-deco setbacks: the shaft narrows in three steps to a crown and mast
+		var y := pod_h
+		var tiers := [[0.88, 0.46], [0.70, 0.30], [0.50, 0.24]]
+		for t in tiers:
+			var th: float = (h - pod_h) * float(t[1])
+			spawn_box(root, Vector3(0, y + th * 0.5, 0), Vector3(w * float(t[0]), th, d * float(t[0])), 0.0, fmat)
+			_spawn_corner_pilasters(root, w * float(t[0]), d * float(t[0]), y, th, mat_stone_white)
+			y += th
+			spawn_box(root, Vector3(0, y + 0.4, 0), Vector3(w * float(t[0]) + 0.6, 0.8, d * float(t[0]) + 0.6), 0.0, mat_stone_white)
+		var mast_h := h * 0.12
+		var m := add_mesh_node(root, "Mast", make_cyl(0.25, 1.4, mast_h), mat_aluminum)
+		m.position = Vector3(0, y + mast_h * 0.5, 0)
+		spawn_box(root, Vector3(0, y + mast_h + 0.5, 0), Vector3(0.6, 0.6, 0.6), 0.0, mat_beacon_red)
+	elif st % 3 == 1 or h >= 380.0:
+		# sleek glass supertall: slim shaft, slight top taper, spire on the tallest
+		var shaft := h - pod_h
+		spawn_box(root, Vector3(0, pod_h + shaft * 0.42, 0), Vector3(w * 0.82, shaft * 0.84, d * 0.82), 0.0, fmat)
+		spawn_box(root, Vector3(0, pod_h + shaft * 0.92, 0), Vector3(w * 0.70, shaft * 0.16, d * 0.70), 0.0, fmat)
+		spawn_box(root, Vector3(0, h + 0.5, 0), Vector3(w * 0.72, 1.0, d * 0.72), 0.0, mat_aluminum)
+		if h >= 300.0:
+			var sp_h := h * 0.16
+			var sp := add_mesh_node(root, "Spire", make_cyl(0.3, 1.6, sp_h), mat_bridge_steel)
+			sp.position = Vector3(0, h + sp_h * 0.5, 0)
+			spawn_box(root, Vector3(0, h + sp_h + 0.4, 0), Vector3(0.7, 0.7, 0.7), 0.0, mat_beacon_red)
+	else:
+		# corporate curtain wall with a mechanical band and a flat crown
+		_build_skyscraper_detail(root, w * 0.94, d * 0.94, h, fmat, "office", 4, 3)
+
+# The wooden water tank on a steel stand seen on New York roofs
+func _water_tower(root: Node3D, p: Vector3) -> void:
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			spawn_box(root, p + Vector3(sx * 1.2, 1.4, sz * 1.2), Vector3(0.22, 2.8, 0.22), 0.0, mat_bridge_steel)
+	var tank := add_mesh_node(root, "WaterTank", make_cyl(1.7, 1.8, 3.6), mat_wood_clad)
+	tank.position = p + Vector3(0, 4.6, 0)
+	var cap := add_mesh_node(root, "TankRoof", make_cone(1.9, 1.3), mat_roof_dark)
+	cap.position = p + Vector3(0, 7.05, 0)
+
+# Brownstone / brick row houses: narrow 3–5 storey houses side by side, stoops, bay windows, cornices
+func _build_brownstone(root: Node3D, w: float, d: float, h: float, style: int, rng: RandomNumberGenerator) -> void:
+	var n := maxi(1, int(round(w / 6.2)))
+	var uw := w / float(n)
+	var bd := d * 0.78
+	var bz := -d * 0.08
+	var mats: Array = [mat_brick_red, mat_terracotta, mat_house_wall]
+	for i in range(n):
+		var x := -w * 0.5 + uw * (float(i) + 0.5)
+		var floors := clampi(int(h / 3.4) + rng.randi_range(-1, 1), 3, 6)
+		var uh := float(floors) * 3.4
+		var m: Material = mats[(style + i) % mats.size()]
+		spawn_box(root, Vector3(x, uh * 0.5, bz), Vector3(uw - 0.15, uh, bd), 0.0, m)
+		# cornice and stoop
+		spawn_box(root, Vector3(x, uh + 0.35, bz + bd * 0.5 + 0.2), Vector3(uw - 0.1, 0.7, 0.6), 0.0, mat_stone_white)
+		spawn_box(root, Vector3(x - uw * 0.22, 0.9, bz + bd * 0.5 + 1.4), Vector3(1.6, 1.8, 2.6), 0.0, mat_granite_dark)
+		if (i + style) % 2 == 0:
+			spawn_box(root, Vector3(x + uw * 0.15, 5.2, bz + bd * 0.5 + 0.6), Vector3(uw * 0.42, 5.6, 1.2), 0.0, m)   # bay window
+		if rng.randf() < 0.18:
+			_water_tower(root, Vector3(x, uh, bz - bd * 0.2))
+
 func pick_facade_mat(b: Dictionary) -> Material:
 	var st: int = b["style"]
 	match b["type"]:
-		"office", "landmark":
+		"office", "landmark", "tower":
 			return [mat_glass_blue, mat_glass_gold, mat_glass_emerald, mat_glass_dark][st % 4]
+		"tower_res":
+			return [mat_stone_white, mat_terracotta, mat_glass_dark, mat_brick_red, mat_apt_cream][st % 5]
 		"com_high":
 			return [mat_glass_gold, mat_glass_blue, mat_glass_dark][st % 3]
 		"res_high":
@@ -1263,12 +1374,105 @@ func _build_tech_campus(root: Node3D, w: float, d: float, h: float, rng: RandomN
 # ---------------------------------------------------------------------------
 # Merges static MeshInstance3D children into one mesh per material (per chunk when chunk_size > 0).
 # facade_attr: optional vertex colour written into surfaces that use a facade material.
+# When set, batch() appends the building's surfaces (CPU arrays, transformed by collect_xf) to these per-material
+# accumulators instead of making a mesh — the renderer merges many buildings into one city-chunk mesh
+var collect_out = null
+var collect_xf := Transform3D.IDENTITY
+
+static func append_arrays(dst: Dictionary, arr: Array, xf: Transform3D) -> void:
+	if dst.is_empty():
+		dst["v"] = PackedVector3Array()
+		dst["n"] = PackedVector3Array()
+		dst["t"] = PackedFloat32Array()
+		dst["uv"] = PackedVector2Array()
+		dst["c"] = PackedColorArray()
+		dst["i"] = PackedInt32Array()
+	var vv: PackedVector3Array = dst["v"]
+	var base := vv.size()
+	var src_v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var bas := xf.basis
+	for p in src_v:
+		vv.append(xf * p)
+	dst["v"] = vv
+	var nn: PackedVector3Array = dst["n"]
+	var src_n = arr[Mesh.ARRAY_NORMAL]
+	if src_n is PackedVector3Array and src_n.size() == src_v.size():
+		for q in src_n:
+			nn.append(bas * q)
+	else:
+		for _k in range(src_v.size()):
+			nn.append(Vector3.UP)
+	dst["n"] = nn
+	var tt: PackedFloat32Array = dst["t"]
+	var src_t = arr[Mesh.ARRAY_TANGENT]
+	if src_t is PackedFloat32Array and src_t.size() == src_v.size() * 4:
+		for k in range(src_v.size()):
+			var tv := bas * Vector3(src_t[k * 4], src_t[k * 4 + 1], src_t[k * 4 + 2])
+			tt.append_array([tv.x, tv.y, tv.z, src_t[k * 4 + 3]])
+	else:
+		for _k in range(src_v.size()):
+			tt.append_array([1.0, 0.0, 0.0, 1.0])
+	dst["t"] = tt
+	var uu: PackedVector2Array = dst["uv"]
+	var src_uv = arr[Mesh.ARRAY_TEX_UV]
+	if src_uv is PackedVector2Array and src_uv.size() == src_v.size():
+		uu.append_array(src_uv)
+	else:
+		uu.resize(uu.size() + src_v.size())
+	dst["uv"] = uu
+	var cc: PackedColorArray = dst["c"]
+	var src_c = arr[Mesh.ARRAY_COLOR]
+	if src_c is PackedColorArray and src_c.size() == src_v.size():
+		cc.append_array(src_c)
+	else:
+		for _k in range(src_v.size()):
+			cc.append(Color.WHITE)
+	dst["c"] = cc
+	var ii: PackedInt32Array = dst["i"]
+	var src_i = arr[Mesh.ARRAY_INDEX]
+	if src_i is PackedInt32Array and src_i.size() > 0:
+		for k in src_i:
+			ii.append(base + k)
+	else:
+		for k in range(src_v.size()):
+			ii.append(base + k)
+	dst["i"] = ii
+
+static func arrays_of(acc: Dictionary) -> Array:
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = acc["v"]
+	arr[Mesh.ARRAY_NORMAL] = acc["n"]
+	arr[Mesh.ARRAY_TANGENT] = acc["t"]
+	arr[Mesh.ARRAY_TEX_UV] = acc["uv"]
+	arr[Mesh.ARRAY_COLOR] = acc["c"]
+	arr[Mesh.ARRAY_INDEX] = acc["i"]
+	return arr
+
 func batch(root: Node3D, chunk_size: float = 0.0, facade_attr: Variant = null) -> void:
 	var groups: Dictionary = {}
 	var order: Array = []
 	var to_free: Array = []
 	_collect(root, Transform3D.IDENTITY, groups, order, to_free, chunk_size)
 	if order.is_empty():
+		return
+	if collect_out != null:
+		for key in order:
+			var g: Dictionary = groups[key]
+			var arr := (g["st"] as SurfaceTool).commit_to_arrays()
+			if facade_attr != null and g["mat"] is ShaderMaterial and facade_mats.has(g["mat"]):
+				var cols := PackedColorArray()
+				cols.resize((arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size())
+				cols.fill(facade_attr)
+				arr[Mesh.ARRAY_COLOR] = cols
+			var mat: Material = g["mat"]
+			if not (collect_out as Dictionary).has(mat):
+				collect_out[mat] = {}
+			append_arrays(collect_out[mat], arr, collect_xf)
+			for n in g["nodes"]:
+				if is_instance_valid(n):
+					n.get_parent().remove_child(n)
+					n.free()
 		return
 	var merged_nodes: Array = []
 	var meshes_by_chunk: Dictionary = {}

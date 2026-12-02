@@ -6,7 +6,7 @@ Output: godot/data/maps/<city>_osm.json in local metres from the city's origin (
 
   roads     [[class, name, bridge|tunnel|"", [[x, y], ...]], ...]  simplified centrelines
   rails     [[name, [[x, y], ...]], ...]
-  stations  [[x, y, name, "rail"|"subway"], ...]
+  stations  [[x, y, name, "rail"|"subway", route_ref], ...]          route_ref: lines serving it ("1;2;3")
   landuse   [[kind, name, area_m2, cx, cy, [[x, y], ...]], ...]       outer rings, simplified;
             kind "apartments" = residential land holding an apartment complex
   amenities [[kind, name, x, y], ...]
@@ -14,6 +14,7 @@ Output: godot/data/maps/<city>_osm.json in local metres from the city's origin (
   places    [[name, x, y, kind], ...]                                 named neighbourhoods (when no boundaries)
   city      [[x, y], ...]                                             the city's own boundary
   towers    [[x, y, height_m, name, area_m2, yaw_deg, w, d], ...]     tall buildings (>= 45 m) with real heights
+  routes    [[ref, name, [[x, y, stop name], ...]], ...]              subway routes, stops in order (from .pbf)
   water     [[name, area_m2, cx, cy, [[x, y], ...]], ...]                lakes and reservoirs
 
 Map data © OpenStreetMap contributors, ODbL 1.0.
@@ -255,7 +256,8 @@ def read_pbf(path):
         return ("highway" in tags and tags["highway"] in ROAD_CLASSES) or ("railway" in tags) or ("waterway" in tags) \
             or ("landuse" in tags) or ("amenity" in tags and tags["amenity"] in AMENITY) or ("leisure" in tags) \
             or ("natural" in tags and tags["natural"] == "water") or ("boundary" in tags and tags["boundary"] == "administrative") \
-            or ("building" in tags)
+            or ("place" in tags) or (tags.get("station") == "subway") \
+            or ("building" in tags and (height_of(tags) >= 45.0 if CITY.get("towers") else tags["building"] == "apartments"))
 
     fp = osmium.FileProcessor(path).with_locations().with_areas()
     for o in fp:
@@ -263,7 +265,8 @@ def read_pbf(path):
         if not ok(tags):
             continue
         if o.is_node():
-            if s <= o.location.lat <= n and w <= o.location.lon <= e and ("amenity" in tags or tags.get("railway") == "station"):
+            if s <= o.location.lat <= n and w <= o.location.lon <= e and ("amenity" in tags or tags.get("railway") == "station"
+                                                                        or tags.get("station") == "subway" or "place" in tags):
                 yield {"type": "node", "tags": tags, "pts": [(o.location.lat, o.location.lon)]}
         elif o.is_way():
             try:
@@ -282,6 +285,52 @@ def read_pbf(path):
                     rings.append(ring)
             if rings:
                 yield {"type": "area", "tags": tags, "pts": rings}
+
+
+def routes_pbf(path):
+    """Subway / light-rail route relations with their stops in order: [[ref, name, [[x, y, stop name], ...]], ...]"""
+    import osmium
+    rels = []
+    want = set()
+
+    class R(osmium.SimpleHandler):
+        def relation(self, r):
+            t = r.tags
+            if t.get("type") == "route" and t.get("route") in ("subway", "light_rail"):
+                stops = [m.ref for m in r.members if m.type == "n" and m.role.startswith("stop")]
+                if len(stops) >= 2:
+                    rels.append((t.get("ref", ""), t.get("name:ko", t.get("name", "")), stops))
+                    want.update(stops)
+
+    R().apply_file(path)
+    loc = {}
+
+    class N(osmium.SimpleHandler):
+        def node(self, n):
+            if n.id in want:
+                loc[n.id] = (n.location.lat, n.location.lon, n.tags.get("name:ko", n.tags.get("name", "")))
+
+    N().apply_file(path)
+    out = []
+    seen = set()
+    # the regular service only (no late-night / rush-hour variants)
+    rels = [r for r in rels if not r[0].startswith("<") and "late night" not in r[1] and "rush" not in r[1]]
+    for ref, name, stops in rels:
+        pts = []
+        for sid in stops:
+            if sid in loc:
+                la, lo, nm = loc[sid]
+                x, y = local(la, lo)
+                if inside((x, y)) and (not pts or math.hypot(pts[-1][0] - x, pts[-1][1] - y) > 60.0):
+                    pts.append([round(x), round(y), nm])
+        if len(pts) >= 2:
+            out.append([ref, name, pts])
+    # one direction of each route is enough: keep its longest variant
+    best = {}
+    for r in out:
+        if r[0] not in best or len(r[2]) > len(best[r[0]][2]):
+            best[r[0]] = r
+    return sorted(best.values(), key=lambda r: r[0])
 
 
 # ---------------------------------------------------------------------------
@@ -321,7 +370,7 @@ def main():
                 kind = "subway" if (t.get("station") == "subway" or t.get("subway") == "yes") else "rail"
                 if (name, round(x, -2), round(y, -2)) not in seen_st:
                     seen_st.add((name, round(x, -2), round(y, -2)))
-                    out["stations"].append([round(x), round(y), name, kind])
+                    out["stations"].append([round(x), round(y), name, kind, t.get("route_ref", "")])
             if t.get("place") in dcfg.get("kinds", ()) and name:
                 out["places"].append([name, round(x), round(y), t["place"]])
             am = AMENITY.get(t.get("amenity", ""))
@@ -378,6 +427,8 @@ def main():
         n = sum(1 for bx, by in blds if min(xs) <= bx <= max(xs) and min(ys) <= by <= max(ys) and point_in(bx, by, l[5]))
         if "아파트" in l[1] or n >= 3:
             l[0] = "apartments"
+    if src.endswith(".pbf") and CITY.get("towers"):
+        out["routes"] = routes_pbf(src)
     os.makedirs(os.path.join(ROOT, "godot/data/maps"), exist_ok=True)
     dst = os.path.join(ROOT, "godot/data/maps/%s_osm.json" % city)
     with open(dst, "w", encoding="utf-8") as fo:

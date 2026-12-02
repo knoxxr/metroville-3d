@@ -385,76 +385,11 @@ static func _build_osm(sim: CitySimulation, tools: CityAITools) -> void:
 	_run(tools, "build_bus_line", {"stops": [[0, -150], [-700, -1500], [-1000, -2900], [-1700, -2600], [-1300, -3400]]})
 	_run(tools, "build_bus_line", {"stops": [[500, 100], [1500, 1200], [2600, 2900], [2450, 4800]]})
 
-# A facility must front a city street (a motorway has no utility mains or kerb access)
-static func _place_on_city_street(sim: CitySimulation, tools: CityAITools, t: String, x: float, y: float) -> Dictionary:
-	var out := {}
-	for off in [Vector2.ZERO, Vector2(90, 0), Vector2(-90, 0), Vector2(0, 90), Vector2(0, -90), Vector2(160, 160), Vector2(-160, -160), Vector2(160, -160), Vector2(-160, 160)]:
-		out = tools.execute("place_building", {"type": t, "x": x + off.x, "y": y + off.y})
-		if not out.get("ok", false):
-			continue
-		var b := sim.get_building(int(out.get("building_id", -1)))
-		var acc := sim.util.access_of(sim, b)
-		if acc.is_empty() or sim.roads.segments.get(int(acc[0]), {}).get("regional", false):
-			sim.bulldoze_by_id(int(b["id"]))
-			out = {"ok": false, "error": "고속도로변"}
-			continue
-		return out
-	return out
+static func _facility(sim: CitySimulation, tools: CityAITools, f: Array) -> void:
+	RealCities.facility(sim, tools, f, _log)
 
 static func _fill_gaps(sim: CitySimulation, tools: CityAITools, svc: String, want: float, cap: int) -> void:
-	var key: String = {"hospital": "health"}.get(svc, svc)
-	var placed := 0
-	while placed < cap:
-		sim._recompute_maps()
-		# the least covered complexes, at most four per map refresh and at least 1.2 km apart
-		var worst: Array = []
-		for b in sim.buildings:
-			if b["type"] == "apt_complex" and not b.get("_gap_skip", false):
-				var v := sim.sample_map(key, b["pos"])
-				if v < want:
-					worst.append([v, b])
-		if worst.is_empty():
-			return
-		worst.sort_custom(func(a, c): return float(a[0]) < float(c[0]))
-		var picks: Array = []
-		for w in worst:
-			var p: Vector3 = w[1]["pos"]
-			var ok := true
-			for q in picks:
-				if Vector2(p.x - q.x, p.z - q.z).length() < 1200.0:
-					ok = false
-			if ok:
-				picks.append(p)
-				if picks.size() >= mini(4, cap - placed):
-					break
-		var any := false
-		for p in picks:
-			var out := tools.execute("place_building", {"type": svc, "x": p.x - TerrainField.WORLD_CENTER, "y": TerrainField.WORLD_CENTER - p.z})
-			if out.get("ok", false):
-				placed += 1
-				any = true
-		if not any:
-			return
-
-static func _facility(sim: CitySimulation, tools: CityAITools, f: Array) -> void:
-	var out := _place_on_city_street(sim, tools, f[0], float(f[1]), float(f[2]))
-	# big plants that find no room in the built-up blocks move out to the nearest open land
-	var ring := 1
-	while not out.get("ok", false) and ring <= 4 and not ["school", "hospital", "police", "fire", "library", "community", "market", "university", "park"].has(str(f[0])):
-		for k in range(8):
-			var a := TAU * float(k) / 8.0
-			out = _place_on_city_street(sim, tools, f[0], float(f[1]) + cos(a) * 450.0 * ring, float(f[2]) + sin(a) * 450.0 * ring)
-			if out.get("ok", false):
-				break
-		ring += 1
-	if not out.get("ok", false):
-		if str(f[3]) != "":
-			_log.append("%s %s: %s" % [f[0], f[3], str(out.get("error", ""))])
-		return
-	if str(f[3]) != "":
-		var b := sim.get_building(int(out.get("building_id", -1)))
-		if not b.is_empty():
-			b["name"] = f[3]
+	RealCities.fill_gaps(sim, tools, svc, want, cap)
 
 static func _handmade_dongs(sim: CitySimulation) -> Dictionary:
 	var ids := {}

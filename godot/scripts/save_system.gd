@@ -12,10 +12,12 @@ const QUICK := "quick"
 const AUTO := "autosave"
 
 static func path_for(slot: String) -> String:
+	if slot.contains("://"):
+		return slot          # a full path (the baked real-city snapshots in res://data/maps/)
 	return "%s/%s%s" % [DIR, slot, EXT]
 
 static func save(sim: CitySimulation, slot: String, extra: Dictionary = {}) -> String:
-	DirAccess.make_dir_recursive_absolute(DIR)
+	DirAccess.make_dir_recursive_absolute(path_for(slot).get_base_dir())
 	var data := {
 		"game": "Metroville3D",
 		"version": GameVersion.string(),

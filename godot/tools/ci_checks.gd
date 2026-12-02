@@ -7,7 +7,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 36
+const EXPECTED_CHECKS := 39
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -34,6 +34,7 @@ func _init() -> void:
 	save_roundtrip()
 	ai_tools()
 	uiwang_map()
+	newyork_map()
 	if passes + failures.size() < EXPECTED_CHECKS:
 		failures.append("missing %d checks (script error?)" % (EXPECTED_CHECKS - passes - failures.size()))
 	print("CI %d passed, %d failed (%d s)" % [passes, failures.size(), (Time.get_ticks_msec() - t0) / 1000])
@@ -260,3 +261,25 @@ func ai_tools() -> void:
 	var bad: Dictionary = tools.execute("manage_district", {"action": "policy", "name": "없는동", "policy": "noise"})
 	check("ai.error_path", not bad.get("ok", true))
 	check("ai.definitions", CityAITools.definitions().size() >= 19, str(CityAITools.definitions().size()))
+
+# Metropolis map: coastal terrain and the baked Manhattan snapshot (towers at real heights, subway, neighbourhoods)
+func newyork_map() -> void:
+	TerrainField.set_map("newyork")
+	TerrainField.ensure_grid()
+	var hudson := RealCities.to_world(-1900, 1500)
+	var midtown := RealCities.to_world(-760, -1700)
+	check("newyork.terrain", TerrainField.is_water(hudson.x, hudson.y) and not TerrainField.is_water(midtown.x, midtown.y))
+	var sim := CitySimulation.new()
+	RealCities.build(sim)
+	var towers := 0
+	var tallest := 0.0
+	for b in sim.buildings:
+		if b["type"] == "tower" or b["type"] == "tower_res":
+			towers += 1
+			tallest = maxf(tallest, float(b["h"]))
+	var pop := int(sim.state["population"])
+	check("newyork.city", pop > 1000000 and pop < 3000000 and towers > 3000 and tallest > 400.0,
+		"pop=%d towers=%d tallest=%dm" % [pop, towers, int(tallest)])
+	check("newyork.transit_districts", sim.metro_lines.size() >= 15 and sim.districts.list.size() >= 20,
+		"lines=%d districts=%d" % [sim.metro_lines.size(), sim.districts.list.size()])
+	TerrainField.set_map("default")

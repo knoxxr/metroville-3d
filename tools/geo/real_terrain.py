@@ -283,10 +283,13 @@ def coastal(real, osm_water):
     game = np.where(sea, BED - np.clip(-real * 0.35, 0.0, 9.0), game)
     lake_out = []
     for w in osm_water:
-        if len(w) > 4 and w[1] > 8000 and lake_names_ok(w[0]):
+        # mapped rivers, bays and ponds (the DEM often has river surfaces a little above the tide line)
+        if len(w) > 4 and w[1] > 3000:
             m = polygon_mask(w[4])
-            game = np.where(m, BED - 1.0, game)
-            lake_out.append((w[0], float(w[2]), float(w[3]), int(w[1])))
+            game = np.where(m, np.minimum(game, BED - 1.0), game)
+            sea = sea | m
+            if lake_names_ok(w[0]) and w[1] > 8000:
+                lake_out.append((w[0], float(w[2]), float(w[3]), int(w[1])))
     # soften the shoreline step (one cell of beach / quay slope)
     near = box(sea.astype(float), 1) > 0.0
     game = np.where(near & ~sea, np.minimum(game, SEA + 1.0 + np.maximum(real, 0.0) * 0.5), game)
