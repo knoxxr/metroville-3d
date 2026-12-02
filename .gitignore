@@ -28,3 +28,4 @@ unity/Tests.DotNet/obj/
 # Godot 4 generated caches & local builds
 godot/.godot/
 godot/builds/
+__pycache__/
