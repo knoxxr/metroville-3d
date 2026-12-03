@@ -115,6 +115,10 @@ var _touch_bar: VBoxContainer
 var _touch_rotate: Button
 var _touch_cancel: Button
 var _cur_tool: String = "inspect"
+var _top_left: Control
+var _top_right: Control
+var _news_cc: CenterContainer
+var _news_vp_w: float = -1.0
 
 var _iv_panel: PanelContainer
 var _iv_buttons: Dictionary = {}
@@ -348,10 +352,10 @@ func _build_touch_bar() -> void:
 	_touch_rotate.pressed.connect(func(): rotate_requested.emit())
 	_style_btn(_touch_rotate, Color(0.14, 0.30, 0.46, 0.95), 31)
 	_touch_bar.add_child(_touch_rotate)
-	_touch_cancel = _icon_btn("close", Vector2(62, 62), "취소 (Esc · 우클릭)", Color(0.55, 0.16, 0.16, 0.95))
+	_touch_cancel = _icon_btn("close", Vector2(62, 62), "취소 (Esc · 우클릭)", Color(0.22, 0.27, 0.34, 0.96))
 	_touch_cancel.focus_mode = Control.FOCUS_NONE
 	_touch_cancel.pressed.connect(func(): cancel_requested.emit())
-	_style_btn(_touch_cancel, Color(0.55, 0.16, 0.16, 0.95), 31)
+	_style_btn(_touch_cancel, Color(0.22, 0.27, 0.34, 0.96), 31)
 	_touch_bar.add_child(_touch_cancel)
 	tool_selected.connect(func(mode: String, _sub: String): _cur_tool = mode; _sync_touch_bar())
 
@@ -372,9 +376,29 @@ func _process(_delta: float) -> void:
 	if _root == null:
 		return
 	var vp := _root.get_viewport_rect().size
+	if _news_cc != null and (vp.x != _news_vp_w or Engine.get_process_frames() % 60 == 0):
+		_news_vp_w = vp.x
+		_fit_news(vp)
 	for p in _ui_panels:
 		if is_instance_valid(p) and p.visible:
 			_fit_panel(p, vp)
+
+# The news ticker sits between the top-left and top-right button rows; on narrow screens it is centred in the
+# gap between them and shortened instead of sliding under the buttons
+func _fit_news(vp: Vector2) -> void:
+	var left_end := _top_left.position.x + _top_left.get_combined_minimum_size().x + 8.0
+	var right_w := _top_right.get_combined_minimum_size().x + 14.0 + 8.0
+	var gap := vp.x - left_end - right_w
+	var full_w := 44.0 + 500.0
+	if vp.x * 0.5 - full_w * 0.5 >= left_end and vp.x * 0.5 + full_w * 0.5 <= vp.x - right_w:
+		_news_cc.offset_left = 0.0
+		_news_cc.offset_right = 0.0
+		_news_btn.custom_minimum_size.x = 500.0
+	else:
+		_news_cc.offset_left = left_end
+		_news_cc.offset_right = -right_w
+		_news_btn.custom_minimum_size.x = clampf(gap - 44.0, 0.0, 500.0)
+	_news_btn.visible = _news_btn.custom_minimum_size.x >= 90.0
 
 func _fit_panel(p: Control, vp: Vector2) -> void:
 	var sz := p.size
@@ -457,6 +481,7 @@ func _build_ui() -> void:
 
 func _build_top_left() -> void:
 	var hb := HBoxContainer.new()
+	_top_left = hb
 	hb.position = Vector2(14, 12)
 	hb.add_theme_constant_override("separation", 8)
 	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -485,6 +510,7 @@ func _build_top_left() -> void:
 
 func _build_news() -> void:
 	var cc := CenterContainer.new()
+	_news_cc = cc
 	cc.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	cc.offset_top = 12; cc.offset_bottom = 56
 	cc.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -510,6 +536,7 @@ func _build_news() -> void:
 
 func _build_top_right() -> void:
 	var hb := HBoxContainer.new()
+	_top_right = hb
 	hb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	hb.offset_left = -170; hb.offset_right = -14; hb.offset_top = 12
 	hb.alignment = BoxContainer.ALIGNMENT_END
@@ -534,6 +561,7 @@ func _build_dock() -> void:
 	var dock := _panel(Color(0.06, 0.09, 0.14, 0.95), 14, 8)
 	dock.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	dock.offset_left = 10; dock.offset_right = -10; dock.offset_top = -92; dock.offset_bottom = -10
+	dock.grow_vertical = Control.GROW_DIRECTION_BEGIN   # taller content (fonts, DPI) pushes it up, not off-screen
 	_root.add_child(_reg(dock))
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 10)
@@ -671,7 +699,7 @@ func _cat_button(icon: String, text: String) -> Button:
 func _build_tray() -> void:
 	var cc := CenterContainer.new()
 	cc.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	cc.offset_top = -232; cc.offset_bottom = -98
+	cc.offset_top = -246; cc.offset_bottom = -112
 	cc.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(cc)
 	_tray = _panel(PANEL_BG, 12, 8)
