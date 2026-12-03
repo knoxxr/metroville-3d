@@ -90,6 +90,8 @@ func _ready() -> void:
 				TerrainField.set_map(arg.substr(6))
 				if TerrainField.boot_action == "" and TerrainField.map_id != "default":
 					TerrainField.boot_action = TerrainField.map_id
+	_apply_ui_scale(_load_ui_size())
+	get_tree().set_quit_on_go_back(false)   # Android back closes panels / opens the menu instead of killing the app
 	# Loading screen takes over from the engine boot splash (same artwork); 3D is off until the world exists.
 	loading = LoadingScreen.new()
 	add_child(loading)
@@ -158,6 +160,10 @@ func _ready() -> void:
 	sim.building_added.connect(func(_b): _probe_dirty = true)
 	sim.building_added.connect(func(b): renderer.note_building(b))
 	hud.quality_changed.connect(func(q): _auto_q = false; _apply_quality(q, true))
+	hud.ui_size_changed.connect(func(i): _apply_ui_scale(i); _save_setting("ui", "size", i); hud.set_ui_size_label(i))
+	hud.set_ui_size_label(_load_ui_size())
+	hud.cancel_requested.connect(_cancel_action)
+	hud.rotate_requested.connect(func(): _build_yaw += PI * 0.25)
 	hud.save_requested.connect(_save_slot)
 	hud.load_requested.connect(_load_slot)
 	hud.map_mode_toggled.connect(func(): _set_map_mode(not _map_mode))
@@ -610,7 +616,7 @@ func _process(delta: float) -> void:
 
 	# Dynamic shadow range & depth-of-field follow the zoom level for crisp close-ups
 	var cd := cam.current_distance()
-	sun_light.directional_shadow_max_distance = clampf(cd * 2.6, 320.0, 7000.0)
+	sun_light.directional_shadow_max_distance = clampf(cd * 2.6, 320.0, _shadow_cap)
 	# Thin the depth fog when zoomed out over the whole region
 	var pm_f := clampf((float(sim.state["pm25"]) - 25.0) / 60.0, 0.0, 1.0)
 	world_env.environment.fog_density = (0.00006 if _quality >= 2 else 0.00011) * clampf(1800.0 / maxf(cd, 1.0), 0.25, 1.0) \
@@ -1012,6 +1018,38 @@ func _update_road_hover() -> void:
 		hint += "\n산을 넘습니다 — Page Down: 터널"
 	hud.show_tooltip("%s%s · 길이 %dm · ₩%s%s\n%s" % [RoadNetwork.ROAD_SPECS[_road_type]["name"], lvl_s, int(length), SkylinesHUD._fmt_num(cost), "" if ok else " (자금 부족)", hint], _mouse_pos)
 
+# Esc, the touch "cancel" button and Android back: undo the innermost thing that is open
+func _cancel_action() -> bool:
+	if _map_mode:
+		_set_map_mode(false)
+	elif _line_id >= 0:
+		_finish_line()
+	elif _draw_has_start:
+		_cancel_draw()
+	elif hud.close_panels():
+		pass
+	elif _tool != "" and _tool != "inspect":
+		hud.reset_tools()
+		hud.show_inspector({})
+	elif hud.inspector_open():
+		hud.show_inspector({})
+	else:
+		return false
+	return true
+
+func _notification(what: int) -> void:
+	match what:
+		NOTIFICATION_WM_GO_BACK_REQUEST:
+			if _busy:
+				return
+			if not _cancel_action():
+				hud.open_menu()
+		NOTIFICATION_APPLICATION_PAUSED:
+			# Android may kill a backgrounded app without warning: keep the city safe
+			if not _busy and sim != null:
+				_save_slot(SaveSystem.AUTO, true)
+				_autosave_t = 0.0
+
 func _unhandled_input(event: InputEvent) -> void:
 	if _busy:
 		return
@@ -1041,15 +1079,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					_elev = clampi(_elev + (1 if event.keycode == KEY_PAGEUP else -1), -1, 1)
 					hud.set_elev(_elev)
 			KEY_ESCAPE:
-				if _map_mode:
-					_set_map_mode(false)
-				elif _line_id >= 0:
-					_finish_line()
-				elif _draw_has_start:
-					_cancel_draw()
-				elif not hud.close_panels():
-					hud.reset_tools()
-					hud.show_inspector({})
+				_cancel_action()
 		return
 	if event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event
@@ -1620,10 +1650,57 @@ func _auto_quality_tick(delta: float) -> void:
 	_save_quality(_quality)
 
 func _save_quality(q: int) -> void:
+	_save_setting("graphics", "quality", q)
+
+func _save_setting(section: String, key: String, v) -> void:
 	var cfg := ConfigFile.new()
 	cfg.load(SETTINGS_PATH)
-	cfg.set_value("graphics", "quality", q)
+	cfg.set_value(section, key, v)
 	cfg.save(SETTINGS_PATH)
+
+# Phones and tablets (or --mobile on desktop, to preview the phone layout and budgets)
+static func is_mobile() -> bool:
+	return OS.has_feature("mobile") or "--mobile" in OS.get_cmdline_user_args()
+
+# ---------------------------------------------------------------------------
+# UI size. The HUD is laid out for a 1280x720 canvas; on a phone that canvas is stretched over a ~7 cm tall
+# screen and every label and button ends up a few millimetres high. The content scale factor enlarges the
+# whole UI to a physical size close to Android's recommended touch targets (the 3D view is not affected).
+# The player's choice (작게 · 보통 · 크게 · 아주 크게) multiplies the automatic factor.
+# ---------------------------------------------------------------------------
+const UI_SIZE_MULT := [0.85, 1.0, 1.18, 1.36]
+
+func _load_ui_size() -> int:
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS_PATH) == OK and cfg.has_section_key("ui", "size"):
+		return clampi(int(cfg.get_value("ui", "size", 1)), 0, 3)
+	return 1
+
+static func auto_ui_scale(screen_px: Vector2, dpi: float) -> float:
+	var w := maxf(screen_px.x, screen_px.y)
+	var h := minf(screen_px.x, screen_px.y)
+	var stretch := minf(w / 1280.0, h / 720.0)
+	if stretch <= 0.0:
+		return 1.0
+	if dpi <= 0.0:
+		dpi = 400.0
+	# 1 UI unit ≈ 1.15 dp (Android density-independent pixel = dpi/160 px); never shrink, and keep at least
+	# ~430 units of height so the dock, tool tray and panels still fit
+	var f := 1.15 * dpi / 160.0 / stretch
+	return clampf(f, 1.0, h / stretch / 430.0)
+
+func _apply_ui_scale(size_idx: int) -> void:
+	var f := 1.0
+	var forced := false
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--ui-scale="):
+			f = float(arg.substr(11))
+			forced = true
+	if not forced and is_mobile():
+		f = auto_ui_scale(Vector2(DisplayServer.screen_get_size()), float(DisplayServer.screen_get_dpi()))
+	if not forced:
+		f *= UI_SIZE_MULT[clampi(size_idx, 0, 3)]
+	get_window().content_scale_factor = maxf(f, 0.5)
 
 func _apply_quality(q: int, save: bool) -> void:
 	_quality = q
@@ -1662,10 +1739,45 @@ func _apply_quality(q: int, save: bool) -> void:
 	sun_light.light_angular_distance = 0.6 if q >= 2 else 0.0
 	renderer.set_street_light_budget([0, 16, 48, 96][q])
 	renderer.B.particles_enabled = q >= 1
+	_shadow_cap = 7000.0
+	renderer.veh_cap = CityRenderer.MAX_VEHICLES
+	var peds := CityRenderer.MAX_PEDS
+	Engine.max_fps = 0
+	if is_mobile():
+		_apply_mobile_quality(q, vp)
+		peds = [100, 220, 380, 520][q]
+	if peds != renderer.ped_cap:
+		renderer.ped_cap = peds
+		if sim != null and not _busy:
+			renderer.respawn_pedestrians(sim.roads)
 	hud.set_quality_label(QUALITY_NAMES[q], q)
 	if save:
 		_save_quality(q)
 		hud.toast("그래픽 품질: %s" % QUALITY_NAMES[q])
+
+# Phones render with the Compatibility (OpenGL ES) renderer on a small, hot, battery-powered GPU with a
+# 2.5K+ panel. The biggest wins: draw the 3D scene at a fraction of the panel resolution (the UI stays sharp),
+# cap the frame rate (120 Hz panels otherwise burn power for nothing), fewer shadow cascades over a shorter
+# range, and smaller crowds.
+var _shadow_cap: float = 7000.0
+
+func _apply_mobile_quality(q: int, vp: Viewport) -> void:
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	vp.scaling_3d_scale = [0.5, 0.62, 0.78, 1.0][q]
+	vp.msaa_3d = Viewport.MSAA_2X if q >= 2 else Viewport.MSAA_DISABLED
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if q == 1 else Viewport.SCREEN_SPACE_AA_DISABLED
+	vp.use_taa = false
+	Engine.max_fps = 30 if q == 0 else 60
+	RenderingServer.directional_shadow_atlas_set_size([1024, 2048, 4096, 4096][q], true)
+	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD if q <= 1 else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
+	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if q == 0 else (DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if q <= 2 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS)
+	sun_light.light_angular_distance = 0.0
+	_shadow_cap = [900.0, 1600.0, 3000.0, 7000.0][q]
+	world_env.environment.glow_enabled = q >= 1
+	renderer.veh_cap = [70, 130, 190, 240][q]
+	renderer.set_street_light_budget([0, 8, 24, 64][q])
+	if probe != null:
+		probe.visible = q >= 3
 
 # ---------------------------------------------------------------------------
 # Headless screenshot presets (CI / docs)

@@ -19,6 +19,9 @@ var _sim_ref: CitySimulation
 const VEH_KINDS := ["sedan", "suv", "truck", "bus", "fire", "ambulance", "police", "garbage"]
 const SVC_PAINT := {"fire": Color(0.80, 0.08, 0.06), "ambulance": Color(0.95, 0.95, 0.93), "police": Color(0.93, 0.94, 0.96), "garbage": Color(0.20, 0.55, 0.30)}
 const MAX_PEDS: int = 520
+# Live caps (<= the MAX_ constants above); lowered on phones by the quality preset
+var veh_cap: int = MAX_VEHICLES
+var ped_cap: int = MAX_PEDS
 const BOAT_COUNT: int = 7
 var _veh_mm: Dictionary = {}
 var _veh_mat: ShaderMaterial
@@ -1549,7 +1552,9 @@ func sync_vehicles(sim: CitySimulation) -> void:
 		counts[k] = 0
 	var nb: int = mini(sim.buses.size(), 60)
 	var ns: int = mini(sim.fleet.units.size(), 160)
-	var n: int = mini(sim.vehicles.size(), MAX_VEHICLES - nb) + nb + ns
+	nb = mini(nb, veh_cap / 4)
+	ns = mini(ns, veh_cap * 2 / 3)
+	var n: int = mini(sim.vehicles.size(), maxi(veh_cap - nb, 0)) + nb + ns
 	for i in range(n):
 		var v: Dictionary = sim.buses[i] if i < nb else (sim.fleet.units[i - nb] if i < nb + ns else sim.vehicles[i - nb - ns])
 		var dir: Vector3 = v["dir"]
@@ -1680,7 +1685,7 @@ func respawn_pedestrians(net: RoadNetwork) -> void:
 		return
 	var rng := RandomNumberGenerator.new()
 	rng.seed = net.segments.size() * 13 + 5
-	var n := mini(MAX_PEDS, int(total / 11.0))
+	var n := mini(ped_cap, int(total / 11.0))
 	var shirts := [Color(0.85, 0.20, 0.18), Color(0.20, 0.42, 0.80), Color(0.95, 0.95, 0.95), Color(0.15, 0.15, 0.17),
 		Color(0.95, 0.75, 0.15), Color(0.25, 0.60, 0.35), Color(0.60, 0.35, 0.65), Color(0.90, 0.55, 0.30), Color(0.55, 0.62, 0.70),
 		Color(0.92, 0.88, 0.80), Color(0.30, 0.32, 0.38), Color(0.98, 0.62, 0.70)]

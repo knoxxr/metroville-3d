@@ -152,6 +152,13 @@ static func draw_icon(ci: CanvasItem, key: String, c: Vector2, r: float, col: Co
 				var q := p0.lerp(p1, t).lerp(p1.lerp(p2, t), t)
 				pts.append(c + q * r)
 			ci.draw_polyline(pts, col, lw * 1.4)
+		"close":
+			ci.draw_line(c + Vector2(-0.62, -0.62) * r, c + Vector2(0.62, 0.62) * r, col, lw * 1.6)
+			ci.draw_line(c + Vector2(0.62, -0.62) * r, c + Vector2(-0.62, 0.62) * r, col, lw * 1.6)
+		"rotate":
+			ci.draw_arc(c, r * 0.68, -PI * 0.35, PI * 1.25, 20, col, lw * 1.4)
+			var tip := c + Vector2(cos(-PI * 0.35), sin(-PI * 0.35)) * r * 0.68
+			ci.draw_colored_polygon(PackedVector2Array([tip + Vector2(-0.42, -0.18) * r, tip + Vector2(0.22, -0.42) * r, tip + Vector2(0.12, 0.30) * r]), col)
 		"pause":
 			ci.draw_rect(Rect2(c + Vector2(-0.55, -0.7) * r, Vector2(0.35, 1.4) * r), col)
 			ci.draw_rect(Rect2(c + Vector2(0.2, -0.7) * r, Vector2(0.35, 1.4) * r), col)

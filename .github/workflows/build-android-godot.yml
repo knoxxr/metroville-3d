@@ -45,6 +45,10 @@ jobs:
           ls -lh "$HOME/.local/share/godot/export_templates/$GODOT_TPL_DIR/android_release.apk"
 
       - name: Configure Android SDK & Signing Keystores
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           set -e
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -59,12 +63,25 @@ jobs:
             -storepass android -keypass android \
             -dname "CN=Android Debug,O=Android,C=US"
 
-          keytool -genkeypair -v \
-            -keystore /tmp/keys/metroville-release.keystore \
-            -alias metroville \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass metroville3d -keypass metroville3d \
-            -dname "CN=Metroville 3D,O=Metroville Studio,C=KR"
+          # 릴리즈 서명 키는 반드시 매 빌드 동일해야 한다 — 키가 바뀌면 안드로이드가
+          # 기존 설치 위에 업데이트를 거부한다("앱이 설치되지 않았습니다").
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ]; then
+            echo "$KS_B64" | base64 -d > /tmp/keys/metroville-release.keystore
+            ALIAS="${KS_ALIAS:-metroville}"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=$ALIAS" >> "$GITHUB_ENV"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "Using persistent release keystore from repository secrets"
+          else
+            echo "::warning title=Ephemeral signing key::ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD secrets are not set. This APK is signed with a throw-away key and CANNOT update an existing install."
+            keytool -genkeypair -v \
+              -keystore /tmp/keys/metroville-release.keystore \
+              -alias metroville \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass metroville3d -keypass metroville3d \
+              -dname "CN=Metroville 3D,O=Metroville Studio,C=KR"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=metroville" >> "$GITHUB_ENV"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=metroville3d" >> "$GITHUB_ENV"
+          fi
 
           cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
@@ -92,8 +109,6 @@ jobs:
       - name: Import & Export Signed Metroville3D-Android.apk
         env:
           GODOT_ANDROID_KEYSTORE_RELEASE_PATH: /tmp/keys/metroville-release.keystore
-          GODOT_ANDROID_KEYSTORE_RELEASE_USER: metroville
-          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: metroville3d
           GODOT_ANDROID_KEYSTORE_DEBUG_PATH: /tmp/keys/debug.keystore
           GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
           GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
@@ -114,7 +129,8 @@ jobs:
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER=$(find "$SDK_DIR/build-tools" -name "apksigner" | sort -V | tail -n 1)
           echo "Verifying APK signature with $APKSIGNER"
-          "$APKSIGNER" verify --verbose "$APK"
+          "$APKSIGNER" verify --verbose --print-certs "$APK" | grep -v "^Verified using v[34]" || true
+          "$APKSIGNER" verify "$APK"
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
