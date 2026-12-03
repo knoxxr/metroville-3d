@@ -133,6 +133,18 @@ static func build(sim: CitySimulation) -> void:
 	# 자원순환센터 (적환장) in every part of the city: collection trucks need one within reach, not just enough capacity
 	var nts := RealCities.spread_plants(sim, tools, "transfer_station", 3200.0, _log)
 	RealCities.balance_utilities(sim, tools, _log)
+	# with the schools, parks and services in place land values are final: the city as it stands today is built
+	# out to them (otherwise it would only reach its size a day after loading)
+	sim._recompute_maps()
+	for b in sim.buildings:
+		if not b["zoned"] or b.has("h_real") or b["type"] == "apt_complex":
+			continue
+		var lv2 := sim.sample_map("lv", b["pos"])
+		var tl := clampi(sim._target_level(b, lv2), 1, CitySimulation.BUILDING_SPECS[b["type"]].get("max_lvl", 1))
+		if tl > int(b["level"]):
+			b["level"] = tl
+			sim._apply_level_stats(b)
+	RealCities.balance_utilities(sim, tools, _log)
 	OsmCity.paint_dongs(sim)
 	sim.end_batch()
 	sim.util.auto_link(sim)
