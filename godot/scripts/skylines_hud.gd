@@ -13,7 +13,7 @@ signal event_clicked(pos: Vector3, bid: int)
 signal view_preset_requested(preset: String)
 signal new_city_requested
 signal demo_requested
-signal uiwang_requested
+signal real_city_requested(id: String)
 signal quality_changed(level: int)
 signal save_requested(slot: String)
 signal load_requested(slot: String)
@@ -1264,11 +1264,14 @@ func _build_menu_panel() -> void:
 	_style_btn(b_demo, BTN_BG)
 	b_demo.pressed.connect(func(): _menu_panel.visible = false; demo_requested.emit())
 	vb.add_child(b_demo)
-	var b_uw := Button.new(); b_uw.text = "의왕시 (실제 지형 예제 도시)"; b_uw.custom_minimum_size = Vector2(220, 36)
-	b_uw.tooltip_text = "경기도 의왕시를 실제 지형·도로·동네 배치로 재현한 예제 도시\n모락산·백운산·청계산, 백운호수·왕송호수, 의왕역·의왕ICD·철도박물관 등"
-	_style_btn(b_uw, Color(0.10, 0.30, 0.48))
-	b_uw.pressed.connect(func(): _menu_panel.visible = false; uiwang_requested.emit())
-	vb.add_child(b_uw)
+	# real cities: actual terrain and urban structure (city simulator)
+	for rid in RealCities.LIST.keys():
+		var rc: Dictionary = RealCities.LIST[rid]
+		var b_rc := Button.new(); b_rc.text = str(rc["menu"]); b_rc.custom_minimum_size = Vector2(220, 36)
+		b_rc.tooltip_text = str(rc["tip"])
+		_style_btn(b_rc, Color(0.10, 0.30, 0.48))
+		b_rc.pressed.connect(func(): _menu_panel.visible = false; real_city_requested.emit(rid))
+		vb.add_child(b_rc)
 	var b_tut := Button.new(); b_tut.text = "튜토리얼 시작 (처음 하는 분께 추천)"; b_tut.custom_minimum_size = Vector2(220, 36)
 	_style_btn(b_tut, Color(0.40, 0.30, 0.06))
 	b_tut.pressed.connect(func(): _menu_panel.visible = false; tutorial_requested.emit())

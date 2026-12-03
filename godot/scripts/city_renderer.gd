@@ -304,6 +304,9 @@ func rebuild_world(sim: CitySimulation) -> void:
 	_build_queue.clear()
 	_bsig.clear()
 	_bnodes.clear()
+	_schunks.clear()
+	_schunk_of.clear()
+	_schunk_dirty.clear()
 	_icons.clear()
 	_rotors.clear()
 	_road_mesh_entries.clear()
@@ -317,8 +320,10 @@ func rebuild_world(sim: CitySimulation) -> void:
 	_build_railways()
 	_road_flags_key = ""
 	var t2 := Time.get_ticks_msec()
+	B.simple = sim.buildings.size() > SIMPLE_BUILDINGS_FROM
 	for b in sim.buildings:
 		add_building(b)
+	_flush_schunks()
 	var t3 := Time.get_ticks_msec()
 	_zones_version = -1
 	refresh_zones(sim)
@@ -391,6 +396,8 @@ func _update_signal_lamps(sim: CitySimulation) -> void:
 
 # Same as rebuild_world but spread over frames so a loading screen can animate and report progress.
 # progress(fraction, text). Aborts quietly if another rebuild starts meanwhile.
+const SIMPLE_BUILDINGS_FROM := 9000
+
 func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_world_gen += 1
 	var gen := _world_gen
@@ -402,6 +409,9 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_build_queue.clear()
 	_bsig.clear()
 	_bnodes.clear()
+	_schunks.clear()
+	_schunk_of.clear()
+	_schunk_dirty.clear()
 	_icons.clear()
 	_rotors.clear()
 	_road_mesh_entries.clear()
@@ -418,6 +428,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_build_power_lines(sim)
 	_build_railways()
 	_road_flags_key = ""
+	B.simple = sim.buildings.size() > SIMPLE_BUILDINGS_FROM
 	var list: Array = sim.buildings.duplicate()
 	var n := list.size()
 	var slice_t := Time.get_ticks_msec()
@@ -428,6 +439,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 			if gen != _world_gen: return
 			slice_t = Time.get_ticks_msec()
 		add_building(list[i])
+	_flush_schunks()
 	progress.call(0.96, "용도지역·교통 정리 중…")
 	await get_tree().process_frame
 	if gen != _world_gen: return
@@ -640,12 +652,12 @@ func _build_railways() -> void:
 	if _rails != null and is_instance_valid(_rails):
 		_rails.queue_free()
 	_rails = null
-	if TerrainField.map_id != "uiwang":
+	if not RealCities.is_real() or RealCities.rails().is_empty():
 		return
 	_rails = RailLayer.new()
 	_rails.name = "Railways"
 	add_child(_rails)
-	_rails.build(self, UiwangMap.rails(), UiwangMap.rail_stations())
+	_rails.build(self, RealCities.rails(), RealCities.rail_stations())
 
 # Names of mountains, lakes and streams on real-city maps
 var _map_labels: Node3D
@@ -654,25 +666,31 @@ func build_map_labels() -> void:
 	if _map_labels != null and is_instance_valid(_map_labels):
 		_map_labels.queue_free()
 	_map_labels = null
-	if TerrainField.map_id != "uiwang":
+	if not RealCities.is_real():
 		return
 	_map_labels = Node3D.new()
 	_map_labels.name = "MapLabels"
 	add_child(_map_labels)
 	var items: Array = []
-	for pk in UiwangGeo.PEAKS:
-		var p2 := UiwangMap.to_world(pk[0], pk[1])
+	var geo := RealCities.geo()
+	for pk in geo.get("peaks", []):
+		var p2 := RealCities.to_world(pk[0], pk[1])
 		var h := TerrainField.sample_height(p2.x, p2.y)
 		items.append([str(pk[3]) + "\n%dm" % int(pk[2]), Vector3(p2.x, h + 60.0, p2.y), Color(0.85, 1.0, 0.8)])
-	for lk in UiwangGeo.LAKES:
-		var p3 := UiwangMap.to_world(lk[0], lk[1])
+	for lk in geo.get("lakes", []):
+		if float(lk[2]) < 150000.0:
+			continue          # ponds stay unlabelled
+		var p3 := RealCities.to_world(lk[0], lk[1])
 		items.append([str(lk[3]), Vector3(p3.x, TerrainField.WATER_LEVEL + 25.0, p3.y), Color(0.75, 0.9, 1.0)])
-	for s in UiwangGeo.STREAMS:
+	for s in geo.get("streams", []):
 		var pts: Array = s[1]
 		for f in [0.3, 0.75]:
 			var m: Array = pts[int(pts.size() * f)]
-			var p4 := UiwangMap.to_world(m[0], m[1])
+			var p4 := RealCities.to_world(m[0], m[1])
 			items.append([str(s[0]), Vector3(p4.x, TerrainField.sample_height(p4.x, p4.y) + 20.0, p4.y), Color(0.7, 0.85, 1.0)])
+	for lb0 in geo.get("labels", []):
+		var p5 := RealCities.to_world(lb0[0], lb0[1])
+		items.append([str(lb0[2]), Vector3(p5.x, maxf(TerrainField.sample_height(p5.x, p5.y), TerrainField.WATER_LEVEL) + 40.0, p5.y), Color(0.8, 0.92, 1.0)])
 	for it in items:
 		var lb := Label3D.new()
 		lb.text = it[0]
@@ -875,7 +893,7 @@ static func _vis_sig(b: Dictionary) -> String:
 
 func queue_building(b: Dictionary) -> void:
 	var bid: int = b["id"]
-	if _bnodes.has(bid) and not _build_queue.has(bid) and _bsig.get(bid, "") == _vis_sig(b):
+	if (_bnodes.has(bid) or _schunk_of.has(bid)) and not _build_queue.has(bid) and _bsig.get(bid, "") == _vis_sig(b):
 		_update_icon(b)
 		if _info_mode != "none":
 			_apply_building_overlay(b)
@@ -893,6 +911,8 @@ func queue_building(b: Dictionary) -> void:
 var flush_usec: int = 0   # time spent on queued rebuilds + shadow cells this frame (profiling)
 
 func flush_build_queue(force: bool) -> void:
+	if not _schunk_dirty.is_empty():
+		_flush_schunks()
 	if _build_queue.is_empty():
 		return
 	var t0 := Time.get_ticks_usec()
@@ -909,10 +929,63 @@ func pending_builds() -> int:
 func pending_shadow_cells() -> int:
 	return _shadow_dirty.size()
 
+# ---------------------------------------------------------------------------
+# Metropolis maps: ordinary buildings are merged per 256 m chunk (one mesh per material) instead of one node each
+const SIMPLE_CHUNK := 256.0
+var _schunks: Dictionary = {}       # Vector2i -> {"members": {bid: b}, "node": MeshInstance3D}
+var _schunk_of: Dictionary = {}     # bid -> Vector2i
+var _schunk_dirty: Dictionary = {}
+
+func _simple_ok(b: Dictionary) -> bool:
+	return B.simple and b["zoned"] and BuildingBuilder.SIMPLE_TYPES.has(b["type"]) and b["status"] == "active"
+
+func _flush_schunks() -> void:
+	for k in _schunk_dirty.keys():
+		var ch: Dictionary = _schunks.get(k, {})
+		if ch.is_empty():
+			continue
+		if ch["node"] != null and is_instance_valid(ch["node"]):
+			(ch["node"] as Node).queue_free()
+		ch["node"] = null
+		var members: Dictionary = ch["members"]
+		if members.is_empty():
+			_schunks.erase(k)
+			continue
+		var origin := Vector3((float(k.x) + 0.5) * SIMPLE_CHUNK, 0.0, (float(k.y) + 0.5) * SIMPLE_CHUNK)
+		var acc: Dictionary = {}        # material -> merged arrays
+		B.collect_out = acc
+		for b in members.values():
+			B.collect_xf = Transform3D(Basis(Vector3.UP, float(b["yaw"])), Vector3(b["pos"]) - origin)
+			var node := B.build_building(b)
+			node.free()
+		B.collect_out = null
+		var am := ArrayMesh.new()
+		for mat in acc.keys():
+			am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, BuildingBuilder.arrays_of(acc[mat]))
+			am.surface_set_material(am.get_surface_count() - 1, mat)
+		var cm := MeshInstance3D.new()
+		cm.name = "City_%d_%d" % [k.x, k.y]
+		cm.mesh = am
+		cm.position = origin
+		buildings_root.add_child(cm)
+		ch["node"] = cm
+	_schunk_dirty.clear()
+
 func add_building(b: Dictionary) -> void:
 	var t := Time.get_ticks_usec()
 	remove_building(b["id"])
 	t = _pa("remove", t)
+	if _simple_ok(b):
+		var k := Vector2i(int(floor(b["pos"].x / SIMPLE_CHUNK)), int(floor(b["pos"].z / SIMPLE_CHUNK)))
+		if not _schunks.has(k):
+			_schunks[k] = {"members": {}, "node": null}
+		_schunks[k]["members"][b["id"]] = b
+		_schunk_of[b["id"]] = k
+		_schunk_dirty[k] = true
+		_bsig[b["id"]] = _vis_sig(b)
+		_clear_trees_circle(b["pos"], Vector2(b["w"], b["d"]).length() * 0.5 + 2.0)
+		_update_icon(b)
+		return
 	var node := B.build_building(b)
 	_bsig[b["id"]] = _vis_sig(b)
 	t = _pa("build", t)
@@ -943,6 +1016,12 @@ func update_building(b: Dictionary) -> void:
 func remove_building(bid: int) -> void:
 	_build_queue.erase(bid)
 	_bsig.erase(bid)
+	if _schunk_of.has(bid):
+		var k: Vector2i = _schunk_of[bid]
+		_schunk_of.erase(bid)
+		if _schunks.has(k):
+			(_schunks[k]["members"] as Dictionary).erase(bid)
+			_schunk_dirty[k] = true
 	if _bnodes.has(bid):
 		var n: Node3D = _bnodes[bid]
 		if _hover_target != null and is_instance_valid(_hover_target) and n.is_ancestor_of(_hover_target):
@@ -1928,8 +2007,8 @@ func _place_korean_landscape(sim: CitySimulation, bbk: Dictionary, rng: RandomNu
 				farm[Vector2i(int(q.x / 32.0), int(q.z / 32.0))] = true
 	# 둔치 자전거길: red-surfaced bike path along both river banks through and beyond the city.
 	# Real-city maps have paths along their streams and around their lakes instead.
-	if TerrainField.map_id == "uiwang":
-		_paths_along(sim, bbk, add, UiwangMap.paths())
+	if RealCities.is_real():
+		_paths_along(sim, bbk, add, RealCities.paths())
 	for side in ([-1.0, 1.0] if TerrainField.has_river() else []):
 		# bank offsets from the river centre, smoothed so the path runs in long gentle curves
 		var zs: Array = []

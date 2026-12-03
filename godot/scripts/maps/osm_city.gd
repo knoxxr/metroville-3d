@@ -1,23 +1,28 @@
-class_name UiwangOsm
+class_name OsmCity
 extends RefCounted
 
-# Builds 의왕시's real urban layout from OpenStreetMap data (data/maps/uiwang_osm.json, made by
-# tools/geo/uiwang_osm.py; map data © OpenStreetMap contributors, ODbL): the actual road network,
+# Builds a real city's urban layout from OpenStreetMap data (data/maps/<map>_osm.json, made by
+# tools/geo/real_osm.py; map data © OpenStreetMap contributors, ODbL): the actual road network,
 # apartment complexes on their real sites, zoning from land use, named public facilities, railways
-# and the six 행정동 with their real boundaries. Local coordinates as in UiwangMap (x east, y north).
+# and districts with their real boundaries. Local coordinates: metres from the map's origin (x east, y north).
 
-const PATH := "res://data/maps/uiwang_osm.json"
 const BUCKET := 400.0
 
 static var _d: Dictionary = {}
+static var _d_map := ""
 static var _city := PackedVector2Array()
 
 static func data() -> Dictionary:
-	if _d.is_empty() and FileAccess.file_exists(PATH):
-		var v = JSON.parse_string(FileAccess.get_file_as_string(PATH))
-		if v is Dictionary:
-			_d = v
-			_city = _poly(_d.get("city", []))
+	if _d_map != TerrainField.map_id:
+		_d_map = TerrainField.map_id
+		_d = {}
+		_city = PackedVector2Array()
+		var path := "res://data/maps/%s_osm.json" % _d_map
+		if FileAccess.file_exists(path):
+			var v = JSON.parse_string(FileAccess.get_file_as_string(path))
+			if v is Dictionary:
+				_d = v
+				_city = _poly(_d.get("city", []))
 	return _d
 
 static func available() -> bool:
@@ -54,7 +59,7 @@ static func rail_stations() -> Array:
 	for s in data().get("stations", []):
 		var p := Vector2(float(s[0]), float(s[1]))
 		for rl in rails():
-			if UiwangMap._poly_dist(p, rl[1]) < 70.0:
+			if RealCities.poly_dist(p, rl[1]) < 70.0:
 				out.append([s[0], s[1], str(s[2]) + "역"])
 				break
 	return out
@@ -76,7 +81,7 @@ static func _dup(sim: CitySimulation, pts: Array, tol: float) -> bool:
 		var k := maxi(1, int(a.distance_to(b) / 40.0))
 		for j in range(k):
 			var q := a.lerp(b, (float(j) + 0.5) / float(k))
-			var w := UiwangMap.to_world(q.x, q.y)
+			var w := RealCities.to_world(q.x, q.y)
 			n += 1
 			if sim.roads.distance_to_roads(Vector3(w.x, TerrainField.sample_height(w.x, w.y), w.y), tol) < tol:
 				hit += 1
@@ -107,15 +112,15 @@ static func _road(sim: CitySimulation, r: Array, rt: int, tol: float) -> int:
 	return built
 
 static func _piece(sim: CitySimulation, a: Vector2, b: Vector2, rt: int, elev: int = 0) -> bool:
-	var wa := UiwangMap.to_world(a.x, a.y)
-	var wb := UiwangMap.to_world(b.x, b.y)
+	var wa := RealCities.to_world(a.x, a.y)
+	var wb := RealCities.to_world(b.x, b.y)
 	var res := sim.roads.build_road(Vector3(wa.x, TerrainField.sample_height(wa.x, wa.y), wa.y),
 		Vector3(wb.x, TerrainField.sample_height(wb.x, wb.y), wb.y), rt, null, elev)
 	return not (res.get("created", []) as Array).is_empty()
 
 # Trunk roads (국도) that are urban expressways (no frontage, interchanges only); the others are arterials
 static func _grade_separated(name: String) -> bool:
-	return name == "봉담과천로" or name == "수원북부순환로" or name.ends_with("지하도로")
+	return (RealCities.cfg().get("grade_separated", []) as Array).has(name) or name.ends_with("지하도로")
 
 static func build_roads(sim: CitySimulation, tools: CityAITools) -> Dictionary:
 	var stats := {}
@@ -132,7 +137,7 @@ static func build_roads(sim: CitySimulation, tools: CityAITools) -> Dictionary:
 		var pts := _clip(r[3])
 		if pts.size() < 2 or _len(pts) < 40.0 or _dup(sim, pts, 34.0):
 			continue
-		UiwangMap._motorway(sim, pts, RoadNetwork.RoadType.SIX_LANE_HIGHWAY if cls == "motorway" else RoadNetwork.RoadType.EXPRESSWAY,
+		RealCities.motorway(sim, pts, RoadNetwork.RoadType.SIX_LANE_HIGHWAY if cls == "motorway" else RoadNetwork.RoadType.EXPRESSWAY,
 			RoadNetwork.Elev.TUNNEL if str(r[2]) == "tunnel" else -99)
 		stats[cls] = int(stats.get(cls, 0)) + 1
 	# 2) arterials (국도·지방도·시도) in and around the city, 3) collector and local streets inside it
@@ -337,7 +342,7 @@ static func place_complexes(sim: CitySimulation) -> int:
 			if got >= units or tries > 70:
 				break
 			tries += 1
-			var w := UiwangMap.to_world(c[1], c[2])
+			var w := RealCities.to_world(c[1], c[2])
 			var p := Vector3(w.x, TerrainField.sample_height(w.x, w.y), w.y)
 			var ev := sim.evaluate_complex(size, p, 0.0)
 			if not ev["valid"]:
@@ -355,7 +360,9 @@ static func place_complexes(sim: CitySimulation) -> int:
 
 # ---------------------------------------------------------------------------
 # Zoning from land use: 주거(빌라·주택), 상업, 공업; roadside shops along arterials in built-up areas
-static func zone_from_landuse(sim: CitySimulation) -> Dictionary:
+# rule (optional): func(kind: String, arterial: bool, x: float, y: float, h: float) -> int (zone, or -1 for the
+# default Korean rule below)
+static func zone_from_landuse(sim: CitySimulation, rule: Callable = Callable()) -> Dictionary:
 	_index_landuse()
 	var sts: Array = []
 	for s in data().get("stations", []):
@@ -379,6 +386,12 @@ static func zone_from_landuse(sim: CitySimulation) -> Dictionary:
 		var kind := "" if id < 0 else _lu_kind[id]
 		var z := ZoneGrid.Zone.NONE
 		var h := fposmod(x * 0.0137 + y * 0.0071, 1.0)
+		if rule.is_valid():
+			z = int(rule.call(kind, arterial, x, y, h))
+			if z != ZoneGrid.Zone.NONE:
+				cell["zone"] = z
+				count[z] = int(count.get(z, 0)) + 1
+			continue
 		match kind:
 			"residential":
 				z = ZoneGrid.Zone.MIXED if arterial else (ZoneGrid.Zone.RES_MID if h < 0.55 else ZoneGrid.Zone.RES_LOW)
@@ -408,7 +421,8 @@ static func zone_from_landuse(sim: CitySimulation) -> Dictionary:
 const AMENITY_TYPES := {"school": "school", "university": "university", "hospital": "hospital", "police": "police",
 	"fire": "fire", "library": "library", "community": "community", "market": "market"}
 
-static func amenities() -> Array:
+# korean: only 주민센터/시청 count as community centres and only real 도서관 as libraries (small 문고 are skipped)
+static func amenities(korean: bool = true) -> Array:
 	var out: Array = []
 	var seen: Array = []
 	for a in data().get("amenities", []):
@@ -418,9 +432,11 @@ static func amenities() -> Array:
 		var y := float(a[3])
 		if not AMENITY_TYPES.has(t) or not in_city(x, y):
 			continue
-		if t == "community" and not (nm.contains("주민센터") or nm.contains("행정복지센터") or nm == "의왕시청"):
+		if korean and t == "community" and not (nm.contains("주민센터") or nm.contains("행정복지센터") or nm == "의왕시청"):
 			continue
-		if t == "library" and not nm.contains("도서관"):
+		if korean and t == "library" and not nm.contains("도서관"):
+			continue
+		if not korean and t == "school" and nm == "":
 			continue
 		var dup := false
 		for s in seen:
@@ -436,7 +452,7 @@ static func amenities() -> Array:
 		var nm := str(l[1])
 		if not in_city(float(l[3]), float(l[4])):
 			continue
-		if str(l[0]) == "park" and nm != "" and float(l[2]) > 15000.0 and parks < 14:
+		if str(l[0]) == "park" and nm != "" and float(l[2]) > 15000.0 and parks < (14 if korean else 30):
 			out.append(["park", float(l[3]), float(l[4]), nm])
 			parks += 1
 		elif str(l[0]) == "industrial" and nm.contains("ICD"):
@@ -480,3 +496,138 @@ static func paint_dongs(sim: CitySimulation) -> Dictionary:
 	sim.districts.version += 1
 	sim._district_changed()
 	return ids
+
+# ---------------------------------------------------------------------------
+# Tall buildings at their mapped height and footprint. Inside the city they house jobs / residents; across the
+# river they only stand on the skyline (no capacity).
+static func place_towers(sim: CitySimulation, min_h: float = 45.0) -> int:
+	var n := 0
+	for t in data().get("towers", []):
+		var hgt := float(t[2])
+		if hgt < min_h:
+			continue
+		var x := float(t[0])
+		var y := float(t[1])
+		var w := clampf(float(t[6]), 14.0, 120.0)
+		var d := clampf(float(t[7]), 14.0, 120.0)
+		var wp := RealCities.to_world(x, y)
+		if TerrainField.is_water(wp.x, wp.y):
+			continue
+		var pos := Vector3(wp.x, TerrainField.sample_height(wp.x, wp.y), wp.y)
+		var nm := str(t[3])
+		var res := nm.findn("residence") >= 0 or nm.findn("apartments") >= 0 or nm.findn("condominium") >= 0 or nm.findn("tower") >= 0 and hgt < 160.0
+		var btype := "tower_res" if res else "tower"
+		var b := sim._make_building(btype, pos, deg_to_rad(-float(t[5])), 1)
+		b["w"] = w
+		b["d"] = d
+		b["h_real"] = hgt
+		b["zoned"] = in_city(x, y)
+		b["historical"] = true
+		b["status"] = "active"
+		b["fill"] = 1.0
+		b["style"] = int(absf(x * 7.0 + y * 13.0)) % 12
+		if nm != "":
+			b["name"] = nm
+		sim._apply_level_stats(b)
+		if not b["zoned"]:
+			b["cap_res"] = 0
+			b["cap_jobs"] = 0
+			b["decor"] = true
+		sim._register(b)
+		b["cells"] = sim.zones.claim_rect(b["id"], b["pos"], b["yaw"], w, d)
+		n += 1
+	return n
+
+# Districts from named neighbourhoods (when the map has no district boundaries): every district cell inside the
+# city goes to the nearest neighbourhood of the given kinds
+static func paint_places(sim: CitySimulation, kinds: Array) -> Dictionary:
+	var pl: Array = []
+	for p in data().get("places", []):
+		if kinds.has(str(p[3])) and in_city(float(p[1]), float(p[2])):
+			pl.append([str(p[0]), Vector2(float(p[1]), float(p[2]))])
+	var ids := {}
+	if pl.is_empty():
+		return ids
+	var r := Rect2(_city[0], Vector2.ZERO)
+	for p in _city:
+		r = r.expand(p)
+	var cs := Districts.CELL
+	for kx in range(int(floor((TerrainField.WORLD_CENTER + r.position.x) / cs)), int(ceil((TerrainField.WORLD_CENTER + r.end.x) / cs)) + 1):
+		for kz in range(int(floor((TerrainField.WORLD_CENTER - r.end.y) / cs)), int(ceil((TerrainField.WORLD_CENTER - r.position.y) / cs)) + 1):
+			var x := (float(kx) + 0.5) * cs - TerrainField.WORLD_CENTER
+			var y := TerrainField.WORLD_CENTER - (float(kz) + 0.5) * cs
+			if not in_city(x, y):
+				continue
+			var best := 0
+			var bd := INF
+			for i in range(pl.size()):
+				var dd := (pl[i][1] as Vector2).distance_squared_to(Vector2(x, y))
+				if dd < bd:
+					bd = dd
+					best = i
+			var nm: String = pl[best][0]
+			if not ids.has(nm):
+				ids[nm] = sim.districts.create(nm)
+			sim.districts.cells[Vector2i(kx, kz)] = ids[nm]
+	sim.districts.version += 1
+	sim._district_changed()
+	return ids
+
+# Subway lines from the stations' route refs: every route with at least three stations in the city, stations
+# chained nearest-first from one end. Returns [[route, [[x, y, name], ...]], ...]
+static func subway_routes() -> Array:
+	# mapped route relations (stops in service order), cut to the stops inside the city
+	if data().has("routes"):
+		var out: Array = []
+		for r in data()["routes"]:
+			var st: Array = []
+			for p in r[2]:
+				if in_city(float(p[0]), float(p[1])):
+					st.append([float(p[0]), float(p[1]), str(p[2])])
+			if st.size() >= 2:
+				out.append([str(r[0]), st])
+		return out
+	var by := {}
+	for s in data().get("stations", []):
+		if s.size() < 5 or str(s[3]) != "subway" or not in_city(float(s[0]), float(s[1])):
+			continue
+		for rt in str(s[4]).replace(",", ";").split(";", false):
+			var k := rt.strip_edges()
+			if k == "":
+				continue
+			if not by.has(k):
+				by[k] = []
+			var dup := false
+			for e in by[k]:
+				if Vector2(e[0], e[1]).distance_to(Vector2(s[0], s[1])) < 150.0 or str(e[2]) == str(s[2]):
+					dup = true
+			if not dup:
+				by[k].append([float(s[0]), float(s[1]), str(s[2])])
+	var out: Array = []
+	for k in by.keys():
+		var st: Array = by[k]
+		if st.size() < 3:
+			continue
+		# start from the station farthest from the others' centre, then walk to the nearest unvisited one
+		var c := Vector2.ZERO
+		for e in st:
+			c += Vector2(e[0], e[1])
+		c /= float(st.size())
+		var cur := 0
+		for i in range(st.size()):
+			if Vector2(st[i][0], st[i][1]).distance_to(c) > Vector2(st[cur][0], st[cur][1]).distance_to(c):
+				cur = i
+		var order: Array = [st[cur]]
+		var left := st.duplicate()
+		left.remove_at(cur)
+		while not left.is_empty():
+			var last: Array = order[order.size() - 1]
+			var bi := 0
+			for i in range(left.size()):
+				if Vector2(left[i][0], left[i][1]).distance_to(Vector2(last[0], last[1])) < Vector2(left[bi][0], left[bi][1]).distance_to(Vector2(last[0], last[1])):
+					bi = i
+			order.append(left[bi])
+			left.remove_at(bi)
+		out.append([k, order])
+	out.sort_custom(func(a, b): return str(a[0]) < str(b[0]))
+	return out

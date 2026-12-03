@@ -42,10 +42,16 @@ const BUILDING_SPECS := {
 	"com_high":  {"name": "상가 빌딩", "cost": 0, "upkeep": 0, "w": 19.5, "d": 19.5, "base_h": 30.0, "step_h": 18.0, "res": 0, "jobs": 60, "pow": -5.0, "wat": -3.2, "max_lvl": 3, "cat": "com", "far": 800, "cov": 0.36},
 	"office":    {"name": "오피스 빌딩", "cost": 0, "upkeep": 0, "w": 21.0, "d": 21.0, "base_h": 40.0, "step_h": 24.0, "res": 0, "jobs": 80, "pow": -5.6, "wat": -2.6, "max_lvl": 3, "cat": "off", "far": 1000, "cov": 0.30},
 	"ind":       {"name": "공장·창고", "cost": 0, "upkeep": 0, "w": 21.0, "d": 26.0, "base_h": 10.0, "step_h": 2.5, "res": 0, "jobs": 36, "pow": -4.4, "wat": -3.4, "max_lvl": 3, "cat": "ind", "far": 400, "cov": 0.70},
+	# Real-city towers (마천루): placed from map data with their real height and footprint (b["h_real"]);
+	# capacity follows the floor area — about 35 m² per office job (lobbies, cores and plant floors included), 50 m² per resident
+	"tower":     {"name": "초고층 오피스", "cost": 0, "upkeep": 0, "w": 40.0, "d": 40.0, "base_h": 150.0, "step_h": 0.0, "res": 0, "jobs": 1500, "pow": -40.0, "wat": -16.0, "max_lvl": 1, "cat": "off"},
+	"tower_res": {"name": "초고층 주거", "cost": 0, "upkeep": 0, "w": 32.0, "d": 32.0, "base_h": 120.0, "step_h": 0.0, "res": 900, "jobs": 30, "pow": -30.0, "wat": -32.0, "max_lvl": 1, "cat": "res"},
 	# Planned apartment complex (아파트 단지): placed as a site, developed by the market when housing demand is high
 	"apt_complex": {"name": "아파트 단지", "cost": 0, "upkeep": 0, "w": 96.0, "d": 72.0, "base_h": 42.0, "step_h": 9.0, "res": 900, "jobs": 14, "pow": -34.0, "wat": -36.0, "max_lvl": 3, "cat": "res", "far": 250, "cov": 0.15, "ms": 3, "complex": true},
 	# Environment & welfare (기피시설 have a NIMBY radius that lowers land value and happiness)
 	"landfill":    {"name": "쓰레기 매립지", "cost": 6000, "upkeep": 90, "w": 62.0, "d": 50.0, "base_h": 6.0, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -2.0, "wat": -1.0, "gar": 150.0, "gar_store": 7000.0, "nimby": 520.0, "ms": 0},
+	# 적환장: compacts the city's waste into containers that leave by rail / barge (needs little room)
+	"transfer_station": {"name": "쓰레기 적환장", "cost": 9000, "upkeep": 200, "w": 30.0, "d": 22.0, "base_h": 9.0, "step_h": 0.0, "res": 0, "jobs": 18, "pow": -3.0, "wat": -1.0, "gar": 160.0, "nimby": 220.0, "ms": 3},
 	"incinerator": {"name": "자원회수시설 (소각장)", "cost": 42000, "upkeep": 520, "w": 36.0, "d": 28.0, "base_h": 24.0, "step_h": 0.0, "res": 0, "jobs": 30, "pow": 60.0, "wat": -4.0, "gar": 330.0, "nimby": 420.0, "ms": 3},
 	"sewage":      {"name": "물재생센터 (하수처리장)", "cost": 12000, "upkeep": 180, "w": 50.0, "d": 40.0, "base_h": 7.0, "step_h": 0.0, "res": 0, "jobs": 20, "pow": -10.0, "wat": 0.0, "sew": 700.0, "nimby": 380.0, "ms": 3},
 	"sewage_regional": {"name": "광역 물재생센터 (하수처리장)", "cost": 60000, "upkeep": 900, "w": 96.0, "d": 72.0, "base_h": 8.0, "step_h": 0.0, "res": 0, "jobs": 60, "pow": -40.0, "wat": 0.0, "sew": 3500.0, "nimby": 520.0, "ms": 5},
@@ -110,7 +116,9 @@ const MILESTONES := [
 	{"pop": 24000, "name": "대도시(50만)", "reward": 110000},
 	{"pop": 48000, "name": "광역시",       "reward": 200000},
 	{"pop": 100000, "name": "특례시",      "reward": 320000},
-	{"pop": 200000, "name": "메가시티",    "reward": 500000}
+	{"pop": 200000, "name": "메가시티",    "reward": 500000},
+	{"pop": 500000, "name": "광역 대도시",  "reward": 900000},
+	{"pop": 1000000, "name": "세계 도시",   "reward": 1500000}
 ]
 
 const MAP_RES: int = 512
@@ -191,7 +199,7 @@ const BUS_CLASSES := ["간선", "지선", "순환", "광역"]
 # Land tiles (1 km) bought as the city grows
 const TILE: float = 1024.0
 const TILES_N: int = 16
-const TILE_LIMITS := [9, 11, 13, 15, 18, 22, 28, 36, 46, 60]   # max owned tiles per milestone
+const TILE_LIMITS := [9, 11, 13, 15, 18, 22, 28, 36, 46, 60, 120, 256]   # max owned tiles per milestone
 const TILE_BASE_COST: int = 40000
 
 var roads := RoadNetwork.new()
@@ -305,7 +313,7 @@ func _reset_state() -> void:
 		"env_grace": 0,
 		"policies": {},
 		"upkeep_policy": 0,
-		"svc_scale": 1.0, "outside_jobs": 0,
+		"svc_scale": 1.0, "outside_jobs": 0, "lot_scale": 1, "util_scale": 1.0, "garbage_export": 0.0, "import_cap": IMPORT_CAP, "res_density": 1.0, "job_density": 1.0,
 		"upkeep_lines": 0, "util_nogrid": 0, "util_lowpress": 0, "power_grids": 0, "sewage_unserved": 0.0,
 		"loans": [], "upkeep_loans": 0, "credit": 2, "missed": 0, "loans_taken": 0, "income_tourism": 0,
 		"scenario": "", "sc_start": 0, "sc_bad": 0, "sc_done": {}, "sc_result": "", "sc_flooded": 0, "sc_pm_sum": 0.0, "sc_pm_n": 0,
@@ -347,6 +355,7 @@ func _clear_all() -> void:
 	fleet.clear()
 	buildings.clear()
 	_b_index.clear()
+	_b_grid.clear()
 	vehicles.clear()
 	news.clear()
 	_next_b_id = 1
@@ -1011,6 +1020,13 @@ static func far_used(b: Dictionary) -> float:
 
 func _apply_level_stats(b: Dictionary) -> void:
 	var spec: Dictionary = BUILDING_SPECS[b["type"]]
+	if b.has("h_real"):
+		# a real building: its mapped height and footprint set the floor area
+		b["h"] = float(b["h_real"])
+		var floor_area: float = float(b["w"]) * float(b["d"]) * 0.82 * maxf(1.0, floorf(b["h"] / 3.9))
+		b["cap_res"] = int(floor_area / 50.0) if spec["res"] > 0 else 0
+		b["cap_jobs"] = int(floor_area / (35.0 if spec["jobs"] >= 100 else 400.0))
+		return
 	var lvl: int = b["level"]
 	var hm: float = b["hmul"] if b["zoned"] else 1.0
 	var h_lvl: float = (spec["base_h"] + float(lvl - 1) * spec["step_h"]) * hm
@@ -1028,12 +1044,16 @@ func _apply_level_stats(b: Dictionary) -> void:
 	if spec.get("complex", false):
 		rlv = 0.12   # complexes keep their unit count; levels reflect upkeep & prestige
 		jlv = 0.2
-	b["cap_res"] = int(spec["res"] * am * (1.0 + float(lvl - 1) * rlv) * (0.6 + 0.4 * hm) * cap_mul)
-	b["cap_jobs"] = int(spec["jobs"] * am * (1.0 + float(lvl - 1) * jlv) * (0.6 + 0.4 * hm) * cap_mul)
+	b["cap_res"] = int(spec["res"] * am * (1.0 + float(lvl - 1) * rlv) * (0.6 + 0.4 * hm) * cap_mul * float(state.get("res_density", 1.0)))
+	b["cap_jobs"] = int(spec["jobs"] * am * (1.0 + float(lvl - 1) * jlv) * (0.6 + 0.4 * hm) * cap_mul * float(state.get("job_density", 1.0)))
 
 func _register(b: Dictionary) -> void:
 	buildings.append(b)
 	_b_index[b["id"]] = b
+	var gk := Vector2i(int(floor(b["pos"].x / B_GRID)), int(floor(b["pos"].z / B_GRID)))
+	if not _b_grid.has(gk):
+		_b_grid[gk] = []
+	_b_grid[gk].append(b)
 	_maps_dirty = true
 
 func _place_building_at(btype: String, pos: Vector3, yaw: float, level: int, free: bool) -> Dictionary:
@@ -1102,7 +1122,7 @@ func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over:
 				res["valid"] = false; res["reason"] = "도로와 겹칩니다"; return res
 	if hmax - hmin > (18.0 if big else 9.0):
 		res["valid"] = false; res["reason"] = "경사가 너무 급합니다"; return res
-	for b in buildings:
+	for b in buildings_near(pos, Vector2(w, d).length() * 0.5 + 130.0):
 		var bp: Vector3 = b["pos"]
 		var rr: float = (Vector2(w, d).length() + Vector2(b["w"], b["d"]).length()) * 0.5
 		if Vector2(bp.x - pos.x, bp.z - pos.z).length() > rr:
@@ -1333,12 +1353,32 @@ func bulldoze_by_id(bid: int) -> bool:
 	_instant_tick()
 	return true
 
+# Buildings whose centre lies within `r` (m) of `pos` (plus the rest of the boundary buckets), from a 128 m grid
+const B_GRID := 128.0
+var _b_grid: Dictionary = {}
+
+func buildings_near(pos: Vector3, r: float) -> Array:
+	var out: Array = []
+	var x0 := int(floor((pos.x - r) / B_GRID))
+	var x1 := int(floor((pos.x + r) / B_GRID))
+	var z0 := int(floor((pos.z - r) / B_GRID))
+	var z1 := int(floor((pos.z + r) / B_GRID))
+	for gx in range(x0, x1 + 1):
+		for gz in range(z0, z1 + 1):
+			var k := Vector2i(gx, gz)
+			if _b_grid.has(k):
+				out.append_array(_b_grid[k])
+	return out
+
 func _remove_building(bid: int, free_cells: bool) -> void:
 	if not _b_index.has(bid):
 		return
 	var b: Dictionary = _b_index[bid]
 	buildings.erase(b)
 	_b_index.erase(bid)
+	var gk := Vector2i(int(floor(b["pos"].x / B_GRID)), int(floor(b["pos"].z / B_GRID)))
+	if _b_grid.has(gk):
+		(_b_grid[gk] as Array).erase(b)
 	for cid in b["cells"]:
 		if zones.cells.has(cid) and zones.cells[cid]["bid"] == bid:
 			zones.cells[cid]["bid"] = -1
@@ -1370,15 +1410,17 @@ func _try_grow(zone: int, cands: Array, instant: bool) -> Dictionary:
 	var fws: Array = info["fw"]
 	var fds: Array = info["fd"]
 	var tries := mini(cands.size(), 8)
+	# real big-city maps build on wider lots (fewer, bigger buildings holding as many people)
+	var ls := maxi(1, int(state.get("lot_scale", 1)))
 	for _k in range(tries):
 		var idx := rng.randi_range(0, cands.size() - 1)
 		var c: Dictionary = cands[idx]
 		if c["bid"] > 0:
 			cands.remove_at(idx)
 			continue
-		for vi in range(fws.size()):
-			var fw: int = fws[vi]
-			var fd: int = fds[vi]
+		for vi in range(fws.size() * (2 if ls > 1 else 1)):
+			var fw: int = fws[vi % fws.size()] * (ls if vi < fws.size() else 1)
+			var fd: int = fds[vi % fds.size()]
 			var fp := zones.footprint_from(c, fw, fd)
 			if fp.is_empty():
 				# try smaller depth
@@ -1562,7 +1604,7 @@ func _recompute_maps() -> void:
 # ---------------------------------------------------------------------------
 const _B_KEYS := ["id", "type", "yaw", "level", "historical", "style", "w", "d", "h", "hmul", "area_mul", "cap_res", "cap_jobs",
 	"residents", "jobs", "fill", "zoned", "status", "build_t", "problem_t", "abandon_t", "burn_t", "lvl_progress",
-	"land_value", "happy", "has_power", "has_water", "has_goods", "name", "far_mult", "born", "fill_amt", "hagwon", "price", "school_q"]
+	"land_value", "happy", "has_power", "has_water", "has_goods", "name", "far_mult", "born", "fill_amt", "hagwon", "price", "school_q", "h_real", "decor"]
 
 static func _enc(v):
 	if v is Vector3:
@@ -1603,7 +1645,8 @@ func to_dict() -> Dictionary:
 	for b in buildings:
 		var e := {}
 		for k in _B_KEYS:
-			e[k] = b[k]
+			if b.has(k):
+				e[k] = b[k]
 		e["pos"] = [b["pos"].x, b["pos"].y, b["pos"].z]
 		bl.append(e)
 	var zl: Array = []
@@ -2394,8 +2437,8 @@ func _landfill_tick(tick_dt: float, prod: float, cap: float) -> void:
 	for b in buildings:
 		if b["status"] != "active":
 			continue
-		if b["type"] == "incinerator":
-			inc += BUILDING_SPECS["incinerator"]["gar"]
+		if b["type"] == "incinerator" or b["type"] == "transfer_station":
+			inc += float(BUILDING_SPECS[b["type"]]["gar"]) * float(state.get("util_scale", 1.0))
 		elif b["type"] == "landfill" and float(b["fill_amt"]) < BUILDING_SPECS["landfill"]["gar_store"]:
 			fills.append(b)
 	var rest := maxf(0.0, prod - inc)
@@ -2767,6 +2810,9 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var gar_cap := 0.0
 	var sew_cap := 0.0
 	var sew_out := 0.0     # sewage produced out of reach of any treatment plant
+	# real metropolis maps: each plant stands for a bigger one (a city of millions is not served by hundreds of
+	# town-sized substations)
+	var us := float(state.get("util_scale", 1.0))
 	util.reach = float(state.get("svc_scale", 1.0))
 	if util.update(self):
 		utility_changed.emit()
@@ -2776,16 +2822,16 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var wg_prod: Dictionary = {}
 	var wg_use: Dictionary = {}
 	for b in buildings:
-		if b["status"] == "building" or b["status"] == "planned":
+		if b["status"] == "building" or b["status"] == "planned" or b.get("decor", false):
 			continue
 		if int(b.get("uv", -1)) != uv:
 			util.assign(self, b)
 		var sp: Dictionary = BUILDING_SPECS[b["type"]]
 		var on: float = 0.0 if (b["status"] == "abandoned" or b["status"] == "burning" or b["status"] == "flooded") else 1.0
 		if sp.has("gar") and on > 0.0 and (not sp.has("gar_store") or float(b["fill_amt"]) < float(sp["gar_store"])):
-			gar_cap += sp["gar"]
+			gar_cap += sp["gar"] * us
 		if sp.has("sew") and on > 0.0:
-			sew_cap += sp["sew"]
+			sew_cap += sp["sew"] * us
 		var occ: float = maxf(0.25, b["fill"]) if b["zoned"] else 1.0
 		if sp.get("complex", false):
 			occ *= float(b["area_mul"])
@@ -2793,14 +2839,14 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		var wg: int = b["wg"]
 		var lvm := on * occ * (1.0 + 0.25 * float(b["level"] - 1))
 		if sp["pow"] > 0.0:
-			p_prod += sp["pow"]
-			pg_prod[pg] = float(pg_prod.get(pg, 0.0)) + float(sp["pow"]) * on
+			p_prod += sp["pow"] * us
+			pg_prod[pg] = float(pg_prod.get(pg, 0.0)) + float(sp["pow"]) * on * us
 		else:
 			p_use += -sp["pow"] * lvm
 			pg_use[pg] = float(pg_use.get(pg, 0.0)) - float(sp["pow"]) * lvm
 		if sp["wat"] > 0.0:
-			w_prod += sp["wat"]
-			wg_prod[wg] = float(wg_prod.get(wg, 0.0)) + float(sp["wat"]) * on
+			w_prod += sp["wat"] * us
+			wg_prod[wg] = float(wg_prod.get(wg, 0.0)) + float(sp["wat"]) * on * us
 		else:
 			var wu: float = -sp["wat"] * lvm
 			w_use += wu
@@ -2829,6 +2875,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var n_lowpress := 0
 	# Garbage & sewage (grace period while the town is small)
 	var gar_prod := (float(state["population"]) * 0.012 + float(state["total_jobs"]) * 0.008) * (0.75 if policy("recycling") else 1.0)
+	# part of the waste can leave the city by rail and barge (뉴욕: almost all of it goes to out-of-state landfills)
+	gar_prod *= 1.0 - clampf(float(state.get("garbage_export", 0.0)), 0.0, 0.95)
 	state["garbage_prod"] = gar_prod
 	state["garbage_cap"] = gar_cap
 	var grace: bool = int(state["day"]) < int(state["env_grace"])
@@ -3137,7 +3185,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["goods_demand"] = com_demand
 	var net_g: float = ind_goods - com_demand
 	state["goods_export"] = net_g if net_g > 0.0 else 0.0
-	state["goods_import"] = minf(-net_g, com_demand * IMPORT_CAP) if net_g < 0.0 else 0.0
+	state["goods_import"] = minf(-net_g, com_demand * float(state.get("import_cap", IMPORT_CAP))) if net_g < 0.0 else 0.0
 	var terminals := 0
 	for tb in buildings:
 		if tb["type"] == "cargo_terminal" and tb["status"] == "active":

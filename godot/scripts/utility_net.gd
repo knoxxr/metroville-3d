@@ -457,4 +457,5 @@ func link_building(sim: CitySimulation, b: Dictionary, max_d: float) -> int:
 
 # Underground stations draw from the metro system's own supply
 static func exempt(b: Dictionary) -> bool:
-	return CitySimulation.BUILDING_SPECS[b["type"]].has("transit")
+	# transit stops, and the skyline across the river on real-city maps (another city serves those)
+	return CitySimulation.BUILDING_SPECS[b["type"]].has("transit") or bool(b.get("decor", false))

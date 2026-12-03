@@ -1,0 +1,114 @@
+{
+ "source": "elevation: Mapzen/AWS Terrain Tiles; water and roads: © OpenStreetMap contributors (ODbL)",
+ "peaks": [],
+ "lakes": [
+  [
+   1095,
+   1771,
+   387709,
+   "Jacqueline Kennedy Onassis Reservoir"
+  ],
+  [
+   50,
+   -431,
+   15334,
+   "The Pond"
+  ],
+  [
+   596,
+   1059,
+   9055,
+   "Turtle Pond"
+  ],
+  [
+   -4616,
+   -688,
+   46026,
+   "Hackensack Reservoir Number Two"
+  ],
+  [
+   -5162,
+   7383,
+   160964,
+   "Mehrhof Pond"
+  ],
+  [
+   6826,
+   7580,
+   11776,
+   "Crotona Pond"
+  ],
+  [
+   1939,
+   2954,
+   40864,
+   "Harlem Meer"
+  ],
+  [
+   -6756,
+   -3319,
+   32069,
+   "Jersey City Reservoir No. 3"
+  ],
+  [
+   -7893,
+   291,
+   17125,
+   "Duck Pond"
+  ],
+  [
+   249,
+   706,
+   72053,
+   "The Lake"
+  ]
+ ],
+ "streams": [],
+ "labels": [
+  [
+   -1900,
+   1499,
+   "허드슨강"
+  ],
+  [
+   844,
+   -2776,
+   "이스트강"
+  ],
+  [
+   3630,
+   5330,
+   "할렘강"
+  ],
+  [
+   -4643,
+   -7773,
+   "뉴욕항"
+  ],
+  [
+   2111,
+   -888,
+   "루스벨트 아일랜드"
+  ],
+  [
+   -3377,
+   2221,
+   "뉴저지"
+  ],
+  [
+   2955,
+   -7218,
+   "브루클린"
+  ],
+  [
+   4643,
+   -2776,
+   "퀸스"
+  ],
+  [
+   5910,
+   6108,
+   "브롱크스"
+  ]
+ ]
+}

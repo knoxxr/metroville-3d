@@ -31,14 +31,14 @@ func build(r: CityRenderer, rails: Array, stations: Array) -> void:
 		var poly: Array = rl[1]
 		var pts: Array = []
 		for i in range(poly.size() - 1):
-			var a := UiwangMap.to_world(poly[i][0], poly[i][1])
-			var b := UiwangMap.to_world(poly[i + 1][0], poly[i + 1][1])
+			var a := RealCities.to_world(poly[i][0], poly[i][1])
+			var b := RealCities.to_world(poly[i + 1][0], poly[i + 1][1])
 			var n := maxi(1, int(a.distance_to(b) / 12.0))
 			for k in range(n):
 				var q := a.lerp(b, float(k) / float(n))
 				pts.append(Vector3(q.x, _rail_y(q.x, q.y), q.y))
 		var lp: Array = poly[poly.size() - 1]
-		var e := UiwangMap.to_world(lp[0], lp[1])
+		var e := RealCities.to_world(lp[0], lp[1])
 		pts.append(Vector3(e.x, _rail_y(e.x, e.y), e.y))
 		# smooth the grade a little (never below the ground)
 		for _p in range(3):
@@ -83,7 +83,7 @@ func build(r: CityRenderer, rails: Array, stations: Array) -> void:
 			_path = PackedVector3Array(pts)
 		first = false
 	for st in stations:
-		_station(r, bed, mast, UiwangMap.to_world(st[0], st[1]), str(st[2]))
+		_station(r, bed, mast, RealCities.to_world(st[0], st[1]), str(st[2]))
 	CityRenderer._commit_st(self, bed, r.B.mat_granite_dark, "RailBed")
 	CityRenderer._commit_st(self, steel, r.B.mat_aluminum, "Rails")
 	CityRenderer._commit_st(self, mast, r.B.mat_concrete, "Catenary")

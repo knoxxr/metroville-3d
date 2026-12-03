@@ -1,30 +1,45 @@
 #!/usr/bin/env python3
-"""Convert OpenStreetMap data around 의왕시 into the game's map layout file.
+"""Convert OpenStreetMap data around a real city (see cities.py) into the game's map layout file.
 
 Input: either an Overpass JSON answer ("out geom") or an .osm.pbf extract (needs pyosmium).
-Output: godot/data/maps/uiwang_osm.json in local metres from 의왕시청 (x = east, y = north):
+Output: godot/data/maps/<city>_osm.json in local metres from the city's origin (x = east, y = north):
 
   roads     [[class, name, bridge|tunnel|"", [[x, y], ...]], ...]  simplified centrelines
   rails     [[name, [[x, y], ...]], ...]
-  stations  [[x, y, name], ...]
+  stations  [[x, y, name, "rail"|"subway", route_ref], ...]          route_ref: lines serving it ("1;2;3")
   landuse   [[kind, name, area_m2, cx, cy, [[x, y], ...]], ...]       outer rings, simplified;
             kind "apartments" = residential land holding an apartment complex
   amenities [[kind, name, x, y], ...]
-  dongs     [[name, [[x, y], ...]], ...]                              행정동 (admin_level 8)
-  city      [[x, y], ...]                                             의왕시 boundary (admin_level 6)
+  dongs     [[name, [[x, y], ...]], ...]                              districts with mapped boundaries (행정동)
+  places    [[name, x, y, kind], ...]                                 named neighbourhoods (when no boundaries)
+  city      [[x, y], ...]                                             the city's own boundary
+  towers    [[x, y, height_m, name, area_m2, yaw_deg, w, d], ...]     tall buildings (>= 45 m) with real heights
+  routes    [[ref, name, [[x, y, stop name], ...]], ...]              subway routes, stops in order (from .pbf)
   water     [[name, area_m2, cx, cy, [[x, y], ...]], ...]                lakes and reservoirs
 
 Map data © OpenStreetMap contributors, ODbL 1.0.
-Usage: python3 tools/geo/uiwang_osm.py <overpass.json | extract.osm.pbf>
+Usage: python3 tools/geo/real_osm.py <city> <overpass.json | extract.osm.pbf>
 """
 import json, math, os, sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cities import CITIES
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-LAT0, LON0 = 37.3447, 126.9683
-MLAT = 111132.92 - 559.82 * math.cos(2 * math.radians(LAT0)) + 1.175 * math.cos(4 * math.radians(LAT0))
-MLON = 111412.84 * math.cos(math.radians(LAT0)) - 93.5 * math.cos(3 * math.radians(LAT0))
 HALF = 8150.0
-BBOX = (37.271, 126.876, 37.418, 127.061)
+CITY = {}
+LAT0 = LON0 = MLAT = MLON = 0.0
+BBOX = (0.0, 0.0, 0.0, 0.0)
+
+
+def setup(city):
+    global CITY, LAT0, LON0, MLAT, MLON, BBOX
+    CITY = CITIES[city]
+    LAT0, LON0 = CITY["origin"]
+    MLAT = 111132.92 - 559.82 * math.cos(2 * math.radians(LAT0)) + 1.175 * math.cos(4 * math.radians(LAT0))
+    MLON = 111412.84 * math.cos(math.radians(LAT0)) - 93.5 * math.cos(3 * math.radians(LAT0))
+    d = 8300.0
+    BBOX = (LAT0 - d / MLAT, LON0 - d / MLON, LAT0 + d / MLAT, LON0 + d / MLON)
 
 ROAD_CLASSES = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
                 "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link", "living_street"}
@@ -148,14 +163,22 @@ def seg_dist(p, a, b):
 
 
 def merge_rails(rails):
+    """The main line (named in the city config, else the longest continuous surface line) comes first — trains
+    run on it; other lines are kept where they do not just run alongside a track already drawn."""
     by = {}
     for n, pts in rails:
         by.setdefault(n, []).append(pts)
-    main = max(chain(by.get("경부선", [])), key=plen) if by.get("경부선") else []
+    cfg = CITY.get("rails", {})
+    main_name = cfg.get("main")
+    if main_name is None:
+        cands = [(n, l) for n in by for l in chain(by[n])]
+        main_name, main = max(cands, key=lambda c: plen(c[1])) if cands else ("", [])
+    else:
+        main = max(chain(by.get(main_name, [])), key=plen) if by.get(main_name) else []
     main = [p for p in main if inside(p, 150.0)]
     kept = [main] if main else []
-    res = [["경부선 · 1호선", [[round(x), round(y)] for x, y in simplify(main, 4.0)]]] if main else []
-    for n in ["남부화물기지선", "안산선", "과천선", "경부고속선", "경부선"]:
+    res = [[cfg.get("main_label", main_name), [[round(x), round(y)] for x, y in simplify(main, 4.0)]]] if main else []
+    for n in cfg.get("others", sorted(by.keys())):
         for l in sorted(chain(by.get(n, [])), key=plen, reverse=True):
             if plen(l) < 400.0:
                 continue
@@ -166,6 +189,28 @@ def merge_rails(rails):
             kept.append(l)
             res.append([n, [[round(x), round(y)] for x, y in simplify(l, 4.0)]])
     return res
+
+
+def oriented_box(ring):
+    """Principal-axis bounding box of a footprint: yaw (deg, game convention), width, depth."""
+    n = len(ring)
+    mx = sum(p[0] for p in ring) / n
+    my = sum(p[1] for p in ring) / n
+    sxx = sum((p[0] - mx) ** 2 for p in ring)
+    syy = sum((p[1] - my) ** 2 for p in ring)
+    sxy = sum((p[0] - mx) * (p[1] - my) for p in ring)
+    ang = 0.5 * math.atan2(2 * sxy, sxx - syy)
+    ca, sa = math.cos(ang), math.sin(ang)
+    us = [(p[0] - mx) * ca + (p[1] - my) * sa for p in ring]
+    vs = [-(p[0] - mx) * sa + (p[1] - my) * ca for p in ring]
+    return math.degrees(ang), max(us) - min(us), max(vs) - min(vs)
+
+
+def height_of(t):
+    try:
+        return float(str(t.get("height", "")).replace("m", "").strip())
+    except ValueError:
+        return 0.0
 
 
 def point_in(x, y, poly):
@@ -211,7 +256,8 @@ def read_pbf(path):
         return ("highway" in tags and tags["highway"] in ROAD_CLASSES) or ("railway" in tags) or ("waterway" in tags) \
             or ("landuse" in tags) or ("amenity" in tags and tags["amenity"] in AMENITY) or ("leisure" in tags) \
             or ("natural" in tags and tags["natural"] == "water") or ("boundary" in tags and tags["boundary"] == "administrative") \
-            or ("building" in tags)
+            or ("place" in tags) or (tags.get("station") == "subway") \
+            or ("building" in tags and (height_of(tags) >= 45.0 if CITY.get("towers") else tags["building"] == "apartments"))
 
     fp = osmium.FileProcessor(path).with_locations().with_areas()
     for o in fp:
@@ -219,7 +265,8 @@ def read_pbf(path):
         if not ok(tags):
             continue
         if o.is_node():
-            if s <= o.location.lat <= n and w <= o.location.lon <= e and ("amenity" in tags or tags.get("railway") == "station"):
+            if s <= o.location.lat <= n and w <= o.location.lon <= e and ("amenity" in tags or tags.get("railway") == "station"
+                                                                        or tags.get("station") == "subway" or "place" in tags):
                 yield {"type": "node", "tags": tags, "pts": [(o.location.lat, o.location.lon)]}
         elif o.is_way():
             try:
@@ -240,13 +287,65 @@ def read_pbf(path):
                 yield {"type": "area", "tags": tags, "pts": rings}
 
 
+def routes_pbf(path):
+    """Subway / light-rail route relations with their stops in order: [[ref, name, [[x, y, stop name], ...]], ...]"""
+    import osmium
+    rels = []
+    want = set()
+
+    class R(osmium.SimpleHandler):
+        def relation(self, r):
+            t = r.tags
+            if t.get("type") == "route" and t.get("route") in ("subway", "light_rail"):
+                stops = [m.ref for m in r.members if m.type == "n" and m.role.startswith("stop")]
+                if len(stops) >= 2:
+                    rels.append((t.get("ref", ""), t.get("name:ko", t.get("name", "")), stops))
+                    want.update(stops)
+
+    R().apply_file(path)
+    loc = {}
+
+    class N(osmium.SimpleHandler):
+        def node(self, n):
+            if n.id in want:
+                loc[n.id] = (n.location.lat, n.location.lon, n.tags.get("name:ko", n.tags.get("name", "")))
+
+    N().apply_file(path)
+    out = []
+    seen = set()
+    # the regular service only (no late-night / rush-hour variants)
+    rels = [r for r in rels if not r[0].startswith("<") and "late night" not in r[1] and "rush" not in r[1]]
+    for ref, name, stops in rels:
+        pts = []
+        for sid in stops:
+            if sid in loc:
+                la, lo, nm = loc[sid]
+                x, y = local(la, lo)
+                if inside((x, y)) and (not pts or math.hypot(pts[-1][0] - x, pts[-1][1] - y) > 60.0):
+                    pts.append([round(x), round(y), nm])
+        if len(pts) >= 2:
+            out.append([ref, name, pts])
+    # one direction of each route is enough: keep its longest variant
+    best = {}
+    for r in out:
+        if r[0] not in best or len(r[2]) > len(best[r[0]][2]):
+            best[r[0]] = r
+    return sorted(best.values(), key=lambda r: r[0])
+
+
 # ---------------------------------------------------------------------------
 def main():
-    src = sys.argv[1]
+    city = sys.argv[1]
+    setup(city)
+    src = sys.argv[2]
     feats = read_pbf(src) if src.endswith(".pbf") else read_overpass(src)
     out = {"source": "© OpenStreetMap contributors (ODbL)", "roads": [], "rails": [], "stations": [], "landuse": [],
-           "amenities": [], "dongs": [], "city": [], "water": []}
+           "amenities": [], "dongs": [], "places": [], "city": [], "water": [], "towers": []}
     seen_am = set()
+    seen_st = set()
+    city_rank = 99
+    bcfg = CITY["boundary"]
+    dcfg = CITY["districts"]
     for f in feats:
         t = f["tags"]
         name = t.get("name:ko", t.get("name", ""))
@@ -267,8 +366,13 @@ def main():
             x, y = local(*f["pts"][0])
             if not inside((x, y)):
                 continue
-            if t.get("railway") == "station" and name:
-                out["stations"].append([round(x), round(y), name])
+            if (t.get("railway") == "station" or t.get("station") == "subway") and name:
+                kind = "subway" if (t.get("station") == "subway" or t.get("subway") == "yes") else "rail"
+                if (name, round(x, -2), round(y, -2)) not in seen_st:
+                    seen_st.add((name, round(x, -2), round(y, -2)))
+                    out["stations"].append([round(x), round(y), name, kind, t.get("route_ref", "")])
+            if t.get("place") in dcfg.get("kinds", ()) and name:
+                out["places"].append([name, round(x), round(y), t["place"]])
             am = AMENITY.get(t.get("amenity", ""))
             if am and (am, round(x, -1), round(y, -1)) not in seen_am:
                 seen_am.add((am, round(x, -1), round(y, -1)))
@@ -280,11 +384,18 @@ def main():
             simp = [[round(x), round(y)] for x, y in simplify(ring, 8.0)]
             if t.get("boundary") == "administrative":
                 lvl = t.get("admin_level", "")
-                if lvl == "6" and "의왕" in name:
-                    out["city"] = simp
-                elif lvl == "8" and inside((cx, cy), -1500):
+                names = (name, t.get("name", ""), t.get("name:en", ""))
+                if lvl in bcfg["levels"] and any(k in nm for k in bcfg["names"] for nm in names):
+                    rank = bcfg["levels"].index(lvl)
+                    if rank < city_rank or not out["city"]:
+                        city_rank = rank
+                        out["city"] = simp
+                elif dcfg.get("source") == "admin" and lvl in dcfg["levels"] and inside((cx, cy), -1500):
                     out["dongs"].append([name, simp])
                 continue
+            if CITY.get("towers") and "building" in t and height_of(t) >= 45.0 and inside((cx, cy)):
+                yaw, w, d = oriented_box(ring)
+                out["towers"].append([round(cx), round(cy), round(height_of(t)), name, round(a), round(yaw, 1), round(w), round(d)])
             if not inside((cx, cy)):
                 continue
             am = AMENITY.get(t.get("amenity", ""))
@@ -316,8 +427,10 @@ def main():
         n = sum(1 for bx, by in blds if min(xs) <= bx <= max(xs) and min(ys) <= by <= max(ys) and point_in(bx, by, l[5]))
         if "아파트" in l[1] or n >= 3:
             l[0] = "apartments"
+    if src.endswith(".pbf") and CITY.get("towers"):
+        out["routes"] = routes_pbf(src)
     os.makedirs(os.path.join(ROOT, "godot/data/maps"), exist_ok=True)
-    dst = os.path.join(ROOT, "godot/data/maps/uiwang_osm.json")
+    dst = os.path.join(ROOT, "godot/data/maps/%s_osm.json" % city)
     with open(dst, "w", encoding="utf-8") as fo:
         json.dump(out, fo, ensure_ascii=False, separators=(",", ":"))
     from collections import Counter
@@ -326,7 +439,8 @@ def main():
     print("landuse", Counter(l[0] for l in out["landuse"]))
     print("amenities", Counter(a[0] for a in out["amenities"]))
     print("rails", len(out["rails"]), "stations", [s[2] for s in out["stations"]])
-    print("dongs", [d[0] for d in out["dongs"]], "city", len(out["city"]))
+    print("dongs", [d[0] for d in out["dongs"]], "places", len(out["places"]), "city", len(out["city"]),
+          "towers", len(out["towers"]), "tallest", sorted(out["towers"], key=lambda t: -t[2])[:5])
 
 
 if __name__ == "__main__":
