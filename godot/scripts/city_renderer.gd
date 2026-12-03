@@ -401,6 +401,7 @@ const SIMPLE_BUILDINGS_FROM := 9000
 func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_world_gen += 1
 	var gen := _world_gen
+	_stream_hold = true
 	_clear_children(roads_root)
 	_clear_children(buildings_root)
 	_clear_children(icons_root)
@@ -484,6 +485,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	refresh_utility(sim)
 	if OS.has_environment("MV_PROFILE"):
 		print("ADDPROF ", prof_add)
+	_stream_hold = false
 	progress.call(1.0, "")
 
 func _clear_shadow_proxies() -> void:
@@ -576,6 +578,7 @@ const ROAD_STREAM_FROM := 6000      # segments
 const ROAD_STREAM_NEAR := 2200.0    # m around the camera built while loading
 var stream_focus: Vector3 = Vector3(8192, 0, 8192)   # set by the scene to the camera target
 var _queue_focus: Vector3 = Vector3(INF, 0, INF)
+var _stream_hold: bool = false      # no streaming while the world is being (re)built behind the loading screen
 
 static func _area_dist(k: Vector2i, p: Vector3) -> float:
 	return Vector2((float(k.x) + 0.5) * ROAD_CHUNK - p.x, (float(k.y) + 0.5) * ROAD_CHUNK - p.z).length()
@@ -605,7 +608,7 @@ func flush_all_road_areas() -> void:
 		_rebuild_areas(_roads_sim, areas)
 
 func _flush_road_areas() -> void:
-	if _area_queue.is_empty() or _roads_sim == null:
+	if _area_queue.is_empty() or _roads_sim == null or _stream_hold:
 		return
 	_sort_area_queue()
 	var t0 := Time.get_ticks_usec()
