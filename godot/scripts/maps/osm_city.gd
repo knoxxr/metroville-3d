@@ -137,8 +137,12 @@ static func build_roads(sim: CitySimulation, tools: CityAITools) -> Dictionary:
 		var pts := _clip(r[3])
 		if pts.size() < 2 or _len(pts) < 40.0 or _dup(sim, pts, 34.0):
 			continue
-		RealCities.motorway(sim, pts, RoadNetwork.RoadType.SIX_LANE_HIGHWAY if cls == "motorway" else RoadNetwork.RoadType.EXPRESSWAY,
-			RoadNetwork.Elev.TUNNEL if str(r[2]) == "tunnel" else -99)
+		var fe := -99
+		if str(r[2]) == "tunnel":
+			fe = RoadNetwork.Elev.TUNNEL
+		elif str(r[2]) == "bridge":
+			fe = RoadNetwork.Elev.ELEVATED
+		RealCities.motorway(sim, pts, RoadNetwork.RoadType.SIX_LANE_HIGHWAY if cls == "motorway" else RoadNetwork.RoadType.EXPRESSWAY, fe)
 		stats[cls] = int(stats.get(cls, 0)) + 1
 	# 2) arterials (국도·지방도·시도) in and around the city, 3) collector and local streets inside it
 	for pass_i in range(3):

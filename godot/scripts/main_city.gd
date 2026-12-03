@@ -555,6 +555,8 @@ func _cancel_draw() -> void:
 		renderer.show_snap_marker(Vector3.ZERO, false)
 
 func _process(delta: float) -> void:
+	if TerrainField.tex_dirty:
+		TerrainField.refresh_texture()
 	if _busy:
 		return
 	if _peds_shot:

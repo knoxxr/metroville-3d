@@ -187,8 +187,9 @@ static func _finalize_controls(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector
 		q1.y = maxf(q1.y, peak_y)
 		q2.y = maxf(q2.y, peak_y)
 	else:
-		q1.y = maxf(TerrainField.sample_height(q1.x, q1.z), TerrainField.WATER_LEVEL) + 0.25
-		q2.y = maxf(TerrainField.sample_height(q2.x, q2.z), TerrainField.WATER_LEVEL) + 0.25
+		# a short crossing (culvert / small bridge) keeps the road a little above the water, not on its surface
+		q1.y = maxf(TerrainField.sample_height(q1.x, q1.z), TerrainField.WATER_LEVEL + (1.2 if span > 0.0 else 0.0)) + 0.25
+		q2.y = maxf(TerrainField.sample_height(q2.x, q2.z), TerrainField.WATER_LEVEL + (1.2 if span > 0.0 else 0.0)) + 0.25
 	return {"p1": q1, "p2": q2, "is_bridge": crosses_water}
 
 # Metres of open water under a Bezier road (sampled every ~4 m)
