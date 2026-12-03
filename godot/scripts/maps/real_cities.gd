@@ -129,16 +129,25 @@ static func motorway(sim: CitySimulation, pts: Array, rtype: int, force_elev: in
 	var w: Array = []
 	for q in pts:
 		var p2 := to_world(q[0], q[1])
-		w.append(Vector3(p2.x, TerrainField.sample_height(p2.x, p2.y) + 0.22, p2.y))
+		# over a river or lake the alignment starts from the water surface (the viaduct deck is lifted above it),
+		# never from the river bed
+		var gy := maxf(TerrainField.sample_height(p2.x, p2.y), TerrainField.WATER_LEVEL)
+		w.append(Vector3(p2.x, gy + 0.22, p2.y))
 	var before := sim.roads._next_seg_id
 	for i in range(w.size() - 1):
 		var a: Vector3 = w[i]
 		var b: Vector3 = w[i + 1]
 		var dev := 0.0
+		var wet := 0
 		for k in range(1, 32):
 			var p := a.lerp(b, float(k) / 32.0)
-			dev = maxf(dev, absf(TerrainField.sample_height(p.x, p.z) - p.y))
+			var gy := TerrainField.sample_height(p.x, p.z)
+			dev = maxf(dev, absf(gy - p.y))
+			if gy < TerrainField.WATER_LEVEL + 0.5:
+				wet += 1
 		var elev := RoadNetwork.Elev.GRADE if dev > 12.0 else RoadNetwork.Elev.GROUND
+		if wet > 0 and (elev == RoadNetwork.Elev.GRADE or wet >= 8):
+			elev = RoadNetwork.Elev.ELEVATED      # over water: a viaduct, never a straight grade through the river
 		if force_elev != -99:
 			elev = force_elev
 		sim.roads.add_segment(a, b, rtype, null, 14.0, elev)

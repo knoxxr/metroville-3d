@@ -44,6 +44,7 @@ static func set_map(id: String) -> void:
 		return
 	map_id = id
 	_grid = PackedFloat32Array()
+	_grid_orig = PackedFloat32Array()
 	_height_tex = null
 
 # The fictional map has a big north-south river; real-city maps have lakes and small streams instead
@@ -224,6 +225,54 @@ static func _build_row(r: int) -> void:
 	_mutex.lock()
 	_rows[r] = row
 	_mutex.unlock()
+
+# ---------------------------------------------------------------------------
+# Site levelling: big lots (apartment complexes) get a flat pad with graded edges. Edits live on top of the
+# map's grid and are re-applied from the buildings when a city loads; reset_edits() restores the map.
+static var _grid_orig := PackedFloat32Array()
+static var tex_dirty := false
+
+# keep(x, z) -> true leaves that grid point alone (ground under existing roads)
+static func level_rect(center: Vector3, yaw: float, w: float, d: float, target: float, margin: float = 24.0, keep: Callable = Callable()) -> void:
+	ensure_grid()
+	if _grid_orig.is_empty():
+		_grid_orig = _grid.duplicate()
+	var r := Vector2(w, d).length() * 0.5 + margin
+	var gx0 := clampi(int(floor((center.x - r) / GRID_STEP)), 0, GRID_N - 1)
+	var gx1 := clampi(int(ceil((center.x + r) / GRID_STEP)), 0, GRID_N - 1)
+	var gz0 := clampi(int(floor((center.z - r) / GRID_STEP)), 0, GRID_N - 1)
+	var gz1 := clampi(int(ceil((center.z + r) / GRID_STEP)), 0, GRID_N - 1)
+	var cs := cos(-yaw)
+	var sn := sin(-yaw)
+	for gz in range(gz0, gz1 + 1):
+		for gx in range(gx0, gx1 + 1):
+			var dx := float(gx) * GRID_STEP - center.x
+			var dz := float(gz) * GRID_STEP - center.z
+			var lx := absf(dx * cs + dz * sn) - (w * 0.5 + GRID_STEP * 0.75)
+			var lz := absf(-dx * sn + dz * cs) - (d * 0.5 + GRID_STEP * 0.75)
+			var out := Vector2(maxf(lx, 0.0), maxf(lz, 0.0)).length()
+			if out >= margin:
+				continue
+			var i := gz * GRID_N + gx
+			if _grid[i] < WATER_LEVEL:
+				continue
+			if out > 0.0 and keep.is_valid() and keep.call(float(gx) * GRID_STEP, float(gz) * GRID_STEP):
+				continue
+			var t := _sstep(out / margin)
+			_grid[i] = lerpf(target, _grid[i], t)
+	tex_dirty = true
+
+static func reset_edits() -> void:
+	if _grid_orig.size() == _grid.size() and not _grid_orig.is_empty():
+		_grid = _grid_orig.duplicate()
+		tex_dirty = true
+	_grid_orig = PackedFloat32Array()
+
+# Uploads the edited grid to the terrain shader's height texture (call once per frame at most)
+static func refresh_texture() -> void:
+	tex_dirty = false
+	if _height_tex != null:
+		_height_tex.update(Image.create_from_data(GRID_N, GRID_N, false, Image.FORMAT_RF, _grid.to_byte_array()))
 
 static func height_texture() -> ImageTexture:
 	ensure_grid()

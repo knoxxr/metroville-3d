@@ -356,6 +356,7 @@ func _clear_all() -> void:
 	buildings.clear()
 	_b_index.clear()
 	_b_grid.clear()
+	TerrainField.reset_edits()
 	vehicles.clear()
 	news.clear()
 	_next_b_id = 1
@@ -1191,6 +1192,7 @@ func place_complex(size: String, cursor: Vector3, user_yaw: float) -> bool:
 	_apply_level_stats(b)
 	_register(b)
 	b["cells"] = zones.claim_rect(b["id"], b["pos"], b["yaw"], b["w"], b["d"])
+	level_site(b)
 	push_news("%s(%s) 사업 계획이 승인되었습니다. 주거 수요가 생기면 착공합니다." % [b["name"], cs["name"]], b["pos"], b["id"], "info")
 	building_added.emit(b)
 	zones_changed.emit()
@@ -1369,6 +1371,12 @@ func buildings_near(pos: Vector3, r: float) -> Array:
 			if _b_grid.has(k):
 				out.append_array(_b_grid[k])
 	return out
+
+# Apartment complexes sit on a levelled pad (the ground is graded around it)
+func level_site(b: Dictionary) -> void:
+	if BUILDING_SPECS[b["type"]].get("complex", false):
+		TerrainField.level_rect(b["pos"], float(b["yaw"]), float(b["w"]), float(b["d"]), float(b["pos"].y), 24.0,
+			func(x: float, z: float) -> bool: return roads.distance_to_roads(Vector3(x, 0.0, z), 12.0) < 12.0)
 
 func _remove_building(bid: int, free_cells: bool) -> void:
 	if not _b_index.has(bid):
@@ -1727,6 +1735,7 @@ func load_dict(d: Dictionary) -> void:
 		_register(b)
 		var pad := 0.0 if b["zoned"] else 2.0
 		b["cells"] = zones.claim_rect(b["id"], b["pos"], b["yaw"], float(b["w"]) + pad, float(b["d"]) + pad)
+		level_site(b)
 	_next_b_id = int(d.get("next_b_id", buildings.size() + 1))
 	_next_line_id = int(d.get("next_line_id", 1))
 	for e in d.get("metro_lines", []):
