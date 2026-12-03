@@ -10,6 +10,8 @@ Metroville 3D (Godot 에디션)의 변경 기록입니다. [Keep a Changelog](ht
 - 세이브 파일에는 게임 버전과 세이브 포맷 번호(`GameVersion.SAVE_FORMAT`)가 기록되며, 예전 포맷은 불러올 때 자동 변환됩니다.
 
 ## [Unreleased]
+
+## [1.13.0] - 2026-12-03
 ### 수정 — Android 업데이트 설치 실패
 - 릴리스 APK가 빌드마다 새로 만든 서명 키로 서명되어, 새 버전이 기존 설치 위에 설치되지 않던 문제("앱이 설치되지 않았습니다").
   이제 저장소 시크릿(`ANDROID_KEYSTORE_BASE64`·`ANDROID_KEYSTORE_PASSWORD`·`ANDROID_KEY_ALIAS`)의 고정 키로 서명합니다.
