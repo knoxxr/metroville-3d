@@ -133,6 +133,8 @@ static func build(sim: CitySimulation) -> void:
 		RealCities.fill_gaps(sim, tools, gap[0], gap[1], gap[2], homes)
 	# 자원순환센터 (적환장) in every part of the city: collection trucks need one within reach, not just enough capacity
 	var nts := RealCities.spread_plants(sim, tools, "transfer_station", 3200.0, _log)
+	# 배수지 across the city: water pressure only reaches so far along the mains from a pumping station
+	nts += RealCities.spread_plants(sim, tools, "reservoir", 3000.0, _log)
 	RealCities.balance_utilities(sim, tools, _log)
 	# with the schools, parks and services in place land values are final: the city as it stands today is built
 	# out to them (otherwise it would only reach its size a day after loading)
@@ -174,7 +176,7 @@ static func build(sim: CitySimulation) -> void:
 	sim._spawn_initial_vehicles(220)
 	sim.push_news("#서울 — 북악산과 남산 사이 도심에서 한강 건너 강남까지, 실측 지형과 OpenStreetMap의 실제 도로·아파트 단지·지하철·고층 빌딩으로 재현한 도시입니다. (지도 데이터 © OpenStreetMap 기여자, ODbL)",
 		Vector3(TerrainField.WORLD_CENTER, 40, TerrainField.WORLD_CENTER), -1, "info")
-	print("SEOUL transfer stations spread=%d" % nts)
+	print("SEOUL transfer stations + reservoirs spread=%d" % nts)
 	print("SEOUL built in %d ms · buildings=%d pop=%d jobs=%d roads=%d metro=%d districts=%d failed=%d" % [Time.get_ticks_msec() - t0, sim.buildings.size(),
 		int(sim.state["population"]), int(sim.state["total_jobs"]), sim.roads.segments.size(), lines, sim.districts.list.size(), _log.size()])
 	for l in _log.slice(0, 12):
