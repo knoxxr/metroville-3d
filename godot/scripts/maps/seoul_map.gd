@@ -57,7 +57,7 @@ static func build(sim: CitySimulation) -> void:
 	sim.state["svc_scale"] = 2.4          # 상수도·하수·쓰레기 수거망이 넓은 시가지 전체에 닿도록
 	sim.state["lot_scale"] = 2
 	sim.state["util_scale"] = 5.0
-	sim.state["garbage_export"] = 0.7   # 수도권매립지 (인천): most of the city's waste leaves by truck
+	sim.state["garbage_export"] = 0.75  # 수도권매립지 (인천): most of the city's waste leaves by truck
 	sim.state["import_cap"] = 0.9
 	sim.state["res_density"] = 1.0
 	sim.state["job_density"] = 1.0
@@ -130,6 +130,8 @@ static func build(sim: CitySimulation) -> void:
 	var homes: Array = ["apt_complex", "res_high", "res_mid", "res_low", "mixed", "tower_res"]
 	for gap in [["police", 0.45, 16], ["fire", 0.5, 16], ["hospital", 0.45, 12], ["school", 0.4, 12], ["park", 0.35, 12]]:
 		RealCities.fill_gaps(sim, tools, gap[0], gap[1], gap[2], homes)
+	# 자원순환센터 (적환장) in every part of the city: collection trucks need one within reach, not just enough capacity
+	var nts := RealCities.spread_plants(sim, tools, "transfer_station", 3200.0, _log)
 	RealCities.balance_utilities(sim, tools, _log)
 	OsmCity.paint_dongs(sim)
 	sim.end_batch()
@@ -154,6 +156,7 @@ static func build(sim: CitySimulation) -> void:
 	sim._spawn_initial_vehicles(220)
 	sim.push_news("#서울 — 북악산과 남산 사이 도심에서 한강 건너 강남까지, 실측 지형과 OpenStreetMap의 실제 도로·아파트 단지·지하철·고층 빌딩으로 재현한 도시입니다. (지도 데이터 © OpenStreetMap 기여자, ODbL)",
 		Vector3(TerrainField.WORLD_CENTER, 40, TerrainField.WORLD_CENTER), -1, "info")
+	print("SEOUL transfer stations spread=%d" % nts)
 	print("SEOUL built in %d ms · buildings=%d pop=%d jobs=%d roads=%d metro=%d districts=%d failed=%d" % [Time.get_ticks_msec() - t0, sim.buildings.size(),
 		int(sim.state["population"]), int(sim.state["total_jobs"]), sim.roads.segments.size(), lines, sim.districts.list.size(), _log.size()])
 	for l in _log.slice(0, 12):

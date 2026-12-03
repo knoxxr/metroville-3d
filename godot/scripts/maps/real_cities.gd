@@ -247,6 +247,50 @@ static func run(tools: CityAITools, name: String, args: Dictionary, log: Array) 
 	return out
 
 # Adds power, water, sewage and garbage capacity until each covers the city's use with a margin: the number of
+# one plant of type `t` per `spacing`-metre square of the built-up area that has none nearby (garbage trucks and
+# similar services need coverage, not only capacity); the plant clears ordinary buildings if no lot is free
+static func spread_plants(sim: CitySimulation, tools: CityAITools, t: String, spacing: float, log: Array, min_bldgs: int = 60) -> int:
+	var cells := {}
+	for b in sim.buildings:
+		if not b["zoned"]:
+			continue
+		var c := Vector2i(int(floor(b["pos"].x / spacing)), int(floor(b["pos"].z / spacing)))
+		if not cells.has(c):
+			cells[c] = [Vector3.ZERO, 0]
+		cells[c][0] += b["pos"]
+		cells[c][1] += 1
+	var n := 0
+	for c in cells:
+		if int(cells[c][1]) < min_bldgs:
+			continue
+		var mean: Vector3 = cells[c][0] / float(cells[c][1])
+		var near := false
+		for ob in sim.buildings_near(mean, spacing * 0.6):
+			if ob["type"] == t:
+				near = true
+				break
+		if near:
+			continue
+		# the zoned building closest to the cell's centre of mass: always on the built-up street grid
+		var best: Vector3 = mean
+		var bd := INF
+		for ob in sim.buildings_near(mean, spacing * 0.5):
+			var d := Vector2(ob["pos"].x - mean.x, ob["pos"].z - mean.z).length()
+			if ob["zoned"] and d < bd:
+				bd = d
+				best = ob["pos"]
+		var lp := to_local(best)
+		var before := sim.buildings.size()
+		facility(sim, tools, [t, lp.x, lp.y, ""], log)
+		if sim.buildings.size() == before:
+			for ob in sim.buildings_near(best, 45.0):
+				if ob["zoned"] and not ob["historical"] and Vector2(ob["pos"].x - best.x, ob["pos"].z - best.z).length() < 40.0:
+					sim._remove_building(int(ob["id"]), true)
+			facility(sim, tools, [t, lp.x, lp.y, ""], log)
+		if sim.buildings.size() > before:
+			n += 1
+	return n
+
 # plants each utility still needs is placed in one go, spread over the built-up area (farthest-point picks)
 static func balance_utilities(sim: CitySimulation, tools: CityAITools, log: Array) -> void:
 	var plans := [["power_use", "power_prod", "substation", "pow"], ["water_use", "water_prod", "kwater", "wat"],
