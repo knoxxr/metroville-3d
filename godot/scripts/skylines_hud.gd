@@ -23,6 +23,9 @@ signal tutorial_requested
 signal tutorial_skip
 signal tutorial_quit
 signal ai_chat_toggled
+signal ui_size_changed(idx: int)
+signal cancel_requested
+signal rotate_requested
 
 const ACCENT := Color(0.18, 0.66, 0.92)
 const PANEL_BG := Color(0.07, 0.10, 0.15, 0.93)
@@ -105,6 +108,17 @@ var _curved: bool = false
 var _brush: String = "fill"
 var _elev: int = 0
 var _compact: bool = false
+var _ui_size_buttons: Array[Button] = []
+# Touch screens have no right-click, Esc or R key: a floating cancel / rotate pair stands in while a tool is active
+var _touch_ui: bool = false
+var _touch_bar: VBoxContainer
+var _touch_rotate: Button
+var _touch_cancel: Button
+var _cur_tool: String = "inspect"
+var _top_left: Control
+var _top_right: Control
+var _news_cc: CenterContainer
+var _news_vp_w: float = -1.0
 
 var _iv_panel: PanelContainer
 var _iv_buttons: Dictionary = {}
@@ -189,6 +203,17 @@ func select_tool_external(cat: String) -> void:
 
 func reset_tools() -> void:
 	_select_category("")
+
+func inspector_open() -> bool:
+	return _insp != null and _insp.visible
+
+func open_menu() -> void:
+	if not _menu_panel.visible:
+		_toggle_panel(_menu_panel)
+
+func set_ui_size_label(idx: int) -> void:
+	for i in range(_ui_size_buttons.size()):
+		_style_btn(_ui_size_buttons[i], ACCENT if i == idx else BTN_BG)
 
 func refresh_telemetry(sim: CitySimulation) -> void:
 	var s: Dictionary = sim.state
@@ -311,6 +336,98 @@ func _reg(p: Control) -> Control:
 	_ui_panels.append(p)
 	return p
 
+func _build_touch_bar() -> void:
+	_touch_ui = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available() or "--mobile" in OS.get_cmdline_user_args()
+	_touch_bar = VBoxContainer.new()
+	_touch_bar.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+	_touch_bar.offset_left = -76; _touch_bar.offset_right = -14; _touch_bar.offset_top = -70; _touch_bar.offset_bottom = 70
+	_touch_bar.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_touch_bar.grow_vertical = Control.GROW_DIRECTION_BOTH
+	_touch_bar.add_theme_constant_override("separation", 10)
+	_touch_bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	_touch_bar.visible = false
+	_root.add_child(_reg(_touch_bar))
+	_touch_rotate = _icon_btn("rotate", Vector2(62, 62), "건물 회전 (R)", Color(0.14, 0.30, 0.46, 0.95))
+	_touch_rotate.focus_mode = Control.FOCUS_NONE
+	_touch_rotate.pressed.connect(func(): rotate_requested.emit())
+	_style_btn(_touch_rotate, Color(0.14, 0.30, 0.46, 0.95), 31)
+	_touch_bar.add_child(_touch_rotate)
+	_touch_cancel = _icon_btn("close", Vector2(62, 62), "취소 (Esc · 우클릭)", Color(0.22, 0.27, 0.34, 0.96))
+	_touch_cancel.focus_mode = Control.FOCUS_NONE
+	_touch_cancel.pressed.connect(func(): cancel_requested.emit())
+	_style_btn(_touch_cancel, Color(0.22, 0.27, 0.34, 0.96), 31)
+	_touch_bar.add_child(_touch_cancel)
+	tool_selected.connect(func(mode: String, _sub: String): _cur_tool = mode; _sync_touch_bar())
+
+func _sync_touch_bar() -> void:
+	if _touch_bar == null:
+		return
+	_touch_bar.visible = _touch_ui and _cur_tool != "inspect"
+	_touch_rotate.visible = _cur_tool in ["build", "complex"]
+
+# ---------------------------------------------------------------------------
+# Small screens: panels laid out for 1280x720 are shrunk (Control.scale) until they fit the visible area.
+# The pivot follows the edge a panel is attached to, so docked panels stay docked. Runs every frame but only
+# touches visible panels, and does nothing while everything already fits (the usual desktop case).
+# ---------------------------------------------------------------------------
+const FIT_MARGIN := 4.0
+
+func _process(_delta: float) -> void:
+	if _root == null:
+		return
+	var vp := _root.get_viewport_rect().size
+	if _news_cc != null and (vp.x != _news_vp_w or Engine.get_process_frames() % 60 == 0):
+		_news_vp_w = vp.x
+		_fit_news(vp)
+	for p in _ui_panels:
+		if is_instance_valid(p) and p.visible:
+			_fit_panel(p, vp)
+
+# The news ticker sits between the top-left and top-right button rows; on narrow screens it is centred in the
+# gap between them and shortened instead of sliding under the buttons
+func _fit_news(vp: Vector2) -> void:
+	var left_end := _top_left.position.x + _top_left.get_combined_minimum_size().x + 8.0
+	var right_w := _top_right.get_combined_minimum_size().x + 14.0 + 8.0
+	var gap := vp.x - left_end - right_w
+	var full_w := 44.0 + 500.0
+	if vp.x * 0.5 - full_w * 0.5 >= left_end and vp.x * 0.5 + full_w * 0.5 <= vp.x - right_w:
+		_news_cc.offset_left = 0.0
+		_news_cc.offset_right = 0.0
+		_news_btn.custom_minimum_size.x = 500.0
+	else:
+		_news_cc.offset_left = left_end
+		_news_cc.offset_right = -right_w
+		_news_btn.custom_minimum_size.x = clampf(gap - 44.0, 0.0, 500.0)
+	_news_btn.visible = _news_btn.custom_minimum_size.x >= 90.0
+
+func _fit_panel(p: Control, vp: Vector2) -> void:
+	var sz := p.size
+	if sz.x < 1.0 or sz.y < 1.0:
+		return
+	var par := p.get_parent() as Control
+	var r := Rect2((par.global_position if par != null else Vector2.ZERO) + p.position, sz)
+	var avail := Vector2.ZERO
+	var piv := Vector2.ZERO
+	for ax in 2:
+		var lo: float = r.position[ax]
+		var hi: float = r.end[ax]
+		var full: float = vp[ax]
+		var ctr := (lo + hi) * 0.5
+		if absf(ctr - full * 0.5) < full * 0.08 and (lo < FIT_MARGIN or hi > full - FIT_MARGIN or sz[ax] > full * 0.5):
+			piv[ax] = sz[ax] * 0.5
+			avail[ax] = 2.0 * minf(ctr - FIT_MARGIN, full - FIT_MARGIN - ctr)
+		elif lo < full * 0.25 or hi < full * 0.75:
+			piv[ax] = 0.0
+			avail[ax] = full - FIT_MARGIN - lo
+		else:
+			piv[ax] = sz[ax]
+			avail[ax] = hi - FIT_MARGIN
+	var k := minf(1.0, minf(avail.x / sz.x, avail.y / sz.y))
+	k = maxf(k, 0.45)
+	if not is_equal_approx(p.scale.x, k) or p.pivot_offset != piv:
+		p.pivot_offset = piv
+		p.scale = Vector2(k, k)
+
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
@@ -346,6 +463,7 @@ func _build_ui() -> void:
 	_build_tutorial_panel()
 	_build_menu_panel()
 	_build_inspector()
+	_build_touch_bar()
 
 	_tooltip = _panel(Color(0.04, 0.07, 0.11, 0.95), 6, 7)
 	_tooltip.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -363,6 +481,7 @@ func _build_ui() -> void:
 
 func _build_top_left() -> void:
 	var hb := HBoxContainer.new()
+	_top_left = hb
 	hb.position = Vector2(14, 12)
 	hb.add_theme_constant_override("separation", 8)
 	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -391,6 +510,7 @@ func _build_top_left() -> void:
 
 func _build_news() -> void:
 	var cc := CenterContainer.new()
+	_news_cc = cc
 	cc.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	cc.offset_top = 12; cc.offset_bottom = 56
 	cc.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -416,6 +536,7 @@ func _build_news() -> void:
 
 func _build_top_right() -> void:
 	var hb := HBoxContainer.new()
+	_top_right = hb
 	hb.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	hb.offset_left = -170; hb.offset_right = -14; hb.offset_top = 12
 	hb.alignment = BoxContainer.ALIGNMENT_END
@@ -440,6 +561,7 @@ func _build_dock() -> void:
 	var dock := _panel(Color(0.06, 0.09, 0.14, 0.95), 14, 8)
 	dock.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	dock.offset_left = 10; dock.offset_right = -10; dock.offset_top = -92; dock.offset_bottom = -10
+	dock.grow_vertical = Control.GROW_DIRECTION_BEGIN   # taller content (fonts, DPI) pushes it up, not off-screen
 	_root.add_child(_reg(dock))
 	var hb := HBoxContainer.new()
 	hb.add_theme_constant_override("separation", 10)
@@ -577,7 +699,7 @@ func _cat_button(icon: String, text: String) -> Button:
 func _build_tray() -> void:
 	var cc := CenterContainer.new()
 	cc.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	cc.offset_top = -232; cc.offset_bottom = -98
+	cc.offset_top = -246; cc.offset_bottom = -112
 	cc.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(cc)
 	_tray = _panel(PANEL_BG, 12, 8)
@@ -1322,11 +1444,25 @@ func _build_menu_panel() -> void:
 		qb.pressed.connect(func(): quality_changed.emit(lv))
 		qh.add_child(qb)
 		_quality_buttons.append(qb)
+	vb.add_child(_label("화면 UI 크기 (휴대폰은 화면 밀도에 맞춰 자동 확대)", 12, Color(0.70, 0.88, 1.0)))
+	var uh := HBoxContainer.new()
+	uh.add_theme_constant_override("separation", 4)
+	vb.add_child(uh)
+	for ui_i in range(4):
+		var ub := Button.new()
+		ub.text = ["작게", "보통", "크게", "아주 크게"][ui_i]
+		ub.custom_minimum_size = Vector2(52, 30)
+		ub.focus_mode = Control.FOCUS_NONE
+		_style_btn(ub, BTN_BG)
+		var ui_lv := ui_i
+		ub.pressed.connect(func(): ui_size_changed.emit(ui_lv))
+		uh.add_child(ub)
+		_ui_size_buttons.append(ub)
 	var ver := _label("Metroville 3D %s · 세이브 포맷 %d · 지형 v%d" % [GameVersion.display(), GameVersion.SAVE_FORMAT, TerrainField.TERRAIN_VERSION], 11, Color(0.5, 0.6, 0.7))
 	ver.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ver.custom_minimum_size.x = 320
 	vb.add_child(ver)
-	var help := _label("팁: 지도(M)에서 1km 토지를 매입해 도시를 넓힐 수 있습니다. 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도\n· B 철거 · I 정보뷰 · R 건물 회전\n· Esc: 도구 취소", 12, TEXT_DIM)
+	var help := _label("팁: 지도(M)에서 1km 토지를 매입해 도시를 넓힐 수 있습니다. 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도\n· B 철거 · I 정보뷰 · R 건물 회전\n· Esc: 도구 취소\n\n터치 (휴대폰·태블릿)\n· 한 손가락 드래그: 이동 · 탭: 선택·배치\n· 두 손가락 벌리기/모으기: 확대·축소\n· 두 손가락 함께 끌기: 회전·기울기\n· 오른쪽 ✕ 버튼 / 뒤로 가기: 도구·창 닫기", 12, TEXT_DIM)
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	help.custom_minimum_size.x = 320
 	vb.add_child(help)
