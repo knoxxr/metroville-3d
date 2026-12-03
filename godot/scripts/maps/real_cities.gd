@@ -15,6 +15,11 @@ const LIST := {
 		"view": [600, 600, 200, 48, 5200],
 		# 국도 that are urban expressways (no frontage); all other trunk roads are arterials
 		"grade_separated": ["봉담과천로", "수원북부순환로"]},
+	"seoul": {"name": "서울", "menu": "서울 (실제 도시 · 도심~강남)",
+		"tip": "서울 중심부 16 km — 실측 지형과 OpenStreetMap의 실제 도로·아파트 단지·자치구·지하철, 실제 높이의 고층 빌딩\n광화문·종로·여의도·용산·강남, 한강·남산·북악산",
+		"view": [-500, 0, 200, 46, 7800],
+		"grade_separated": ["강변북로", "올림픽대로", "내부순환로", "동부간선도로", "서부간선도로", "북부간선도로", "강남순환로", "경부고속도로"],
+		"garbage_plant": "transfer_station"},
 	"newyork": {"name": "뉴욕 맨해튼", "menu": "뉴욕 맨해튼 (실제 도시 · 미국)",
 		"tip": "미국 뉴욕 맨해튼 — 실측 지형과 OpenStreetMap의 실제 격자 도로·공원·지하철, 실제 높이의 마천루\n센트럴파크·미드타운·월스트리트, 허드슨강·이스트강",
 		"view": [-300, -1500, 205, 42, 6200],
@@ -55,6 +60,8 @@ static func build_from_data(sim: CitySimulation) -> void:
 			UiwangMap.build(sim)
 		"newyork":
 			NewYorkMap.build(sim)
+		"seoul":
+			SeoulMap.build(sim)
 
 static func to_world(x: float, y: float) -> Vector2:
 	return Vector2(TerrainField.WORLD_CENTER + x, TerrainField.WORLD_CENTER - y)
@@ -240,6 +247,50 @@ static func run(tools: CityAITools, name: String, args: Dictionary, log: Array) 
 	return out
 
 # Adds power, water, sewage and garbage capacity until each covers the city's use with a margin: the number of
+# one plant of type `t` per `spacing`-metre square of the built-up area that has none nearby (garbage trucks and
+# similar services need coverage, not only capacity); the plant clears ordinary buildings if no lot is free
+static func spread_plants(sim: CitySimulation, tools: CityAITools, t: String, spacing: float, log: Array, min_bldgs: int = 60) -> int:
+	var cells := {}
+	for b in sim.buildings:
+		if not b["zoned"]:
+			continue
+		var c := Vector2i(int(floor(b["pos"].x / spacing)), int(floor(b["pos"].z / spacing)))
+		if not cells.has(c):
+			cells[c] = [Vector3.ZERO, 0]
+		cells[c][0] += b["pos"]
+		cells[c][1] += 1
+	var n := 0
+	for c in cells:
+		if int(cells[c][1]) < min_bldgs:
+			continue
+		var mean: Vector3 = cells[c][0] / float(cells[c][1])
+		var near := false
+		for ob in sim.buildings_near(mean, spacing * 0.6):
+			if ob["type"] == t:
+				near = true
+				break
+		if near:
+			continue
+		# the zoned building closest to the cell's centre of mass: always on the built-up street grid
+		var best: Vector3 = mean
+		var bd := INF
+		for ob in sim.buildings_near(mean, spacing * 0.5):
+			var d := Vector2(ob["pos"].x - mean.x, ob["pos"].z - mean.z).length()
+			if ob["zoned"] and d < bd:
+				bd = d
+				best = ob["pos"]
+		var lp := to_local(best)
+		var before := sim.buildings.size()
+		facility(sim, tools, [t, lp.x, lp.y, ""], log)
+		if sim.buildings.size() == before:
+			for ob in sim.buildings_near(best, 45.0):
+				if ob["zoned"] and not ob["historical"] and Vector2(ob["pos"].x - best.x, ob["pos"].z - best.z).length() < 40.0:
+					sim._remove_building(int(ob["id"]), true)
+			facility(sim, tools, [t, lp.x, lp.y, ""], log)
+		if sim.buildings.size() > before:
+			n += 1
+	return n
+
 # plants each utility still needs is placed in one go, spread over the built-up area (farthest-point picks)
 static func balance_utilities(sim: CitySimulation, tools: CityAITools, log: Array) -> void:
 	var plans := [["power_use", "power_prod", "substation", "pow"], ["water_use", "water_prod", "kwater", "wat"],

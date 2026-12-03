@@ -48,4 +48,30 @@ CITIES = {
         # tall buildings with their mapped heights become towers
         "towers": True,
     },
+    "seoul": {
+        "name": "서울",
+        "origin": (37.5400, 127.0000),            # 한강 · 한남대교 북단 부근 (남산 남쪽)
+        "terrain": "inland",
+        # summits given as (name, lat, lon); heights come from the DEM
+        "peaks_ll": [("남산", 37.5512, 126.9882), ("인왕산", 37.5784, 126.9576), ("북악산", 37.5930, 126.9727),
+                     ("안산", 37.5776, 126.9433), ("우면산", 37.4740, 127.0130), ("응봉산", 37.5470, 127.0300)],
+        "peaks": [],
+        "lakes": [],
+        "streams": [],
+        # the river and its tributaries come from the mapped water areas (most small streams are covered over)
+        "carve_osm_water": True,
+        "channel_km2": 1e9,
+        "dem_smooth": 1,
+        "labels": [(37.5185, 126.9930, "한강"), (37.5330, 127.0730, "한강"), (37.5290, 126.9220, "여의도"),
+                   (37.5690, 126.9920, "청계천"), (37.5560, 127.0420, "중랑천"), (37.5050, 127.0680, "탄천"),
+                   (37.4800, 127.0500, "양재천")],
+        "boundary": {"levels": ("4",), "names": ("서울",)},
+        # districts: the 자치구 (admin_level 6)
+        "districts": {"source": "admin", "levels": ("6",)},
+        "rails": {"main": None},
+        # offices, hotels and landmarks (63빌딩, 롯데월드타워 …) at their mapped heights; apartment blocks become complexes
+        "towers": True,
+        "tower_exclude": ("apartments", "residential", "house", "dormitory", "terrace"),
+        "apartments": True,
+    },
 }

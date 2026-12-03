@@ -257,9 +257,11 @@ def read_pbf(path):
             or ("landuse" in tags) or ("amenity" in tags and tags["amenity"] in AMENITY) or ("leisure" in tags) \
             or ("natural" in tags and tags["natural"] == "water") or ("boundary" in tags and tags["boundary"] == "administrative") \
             or ("place" in tags) or (tags.get("station") == "subway") \
-            or ("building" in tags and (height_of(tags) >= 45.0 if CITY.get("towers") else tags["building"] == "apartments"))
+            or ("building" in tags and ((CITY.get("towers") and height_of(tags) >= 45.0)
+                                        or (CITY.get("apartments", not CITY.get("towers")) and tags["building"] == "apartments")))
 
     fp = osmium.FileProcessor(path).with_locations().with_areas()
+    assembled = set()
     for o in fp:
         tags = dict(o.tags)
         if not ok(tags):
@@ -278,6 +280,8 @@ def read_pbf(path):
             if "highway" in tags or "railway" in tags or "waterway" in tags:
                 yield {"type": "way", "tags": tags, "pts": line}
         elif o.is_area():
+            if not o.from_way():
+                assembled.add(o.orig_id())
             rings = []
             for outer in o.outer_rings():
                 ring = [(nd.lat, nd.lon) for nd in outer]
@@ -285,6 +289,47 @@ def read_pbf(path):
                     rings.append(ring)
             if rings:
                 yield {"type": "area", "tags": tags, "pts": rings}
+    # big river relations with a member missing from the extract fail to assemble: join what is there and
+    # close the gaps with straight lines
+    yield from water_relations_pbf(path, assembled)
+
+
+def water_relations_pbf(path, assembled):
+    import osmium
+    rels = {}
+
+    class R(osmium.SimpleHandler):
+        def relation(self, r):
+            t = dict(r.tags)
+            if t.get("natural") == "water" and r.id not in assembled:
+                rels[r.id] = (t, [m.ref for m in r.members if m.type == "w" and m.role in ("outer", "")])
+
+    R().apply_file(path)
+    want = set(m for t, ms in rels.values() for m in ms)
+    geo = {}
+
+    class W(osmium.SimpleHandler):
+        def way(self, wy):
+            if wy.id in want:
+                try:
+                    geo[wy.id] = [(nd.location.lat, nd.location.lon) for nd in wy.nodes]
+                except Exception:
+                    pass
+
+    W().apply_file(path, locations=True)
+    for rid, (t, ms) in rels.items():
+        parts = [geo[m] for m in ms if m in geo]
+        if not parts:
+            continue
+        chains = join_rings(parts)
+        rings = []
+        for c in chains:
+            if c[0] != c[-1]:
+                c = c + [c[0]]
+            if len(c) >= 4:
+                rings.append(c)
+        if rings:
+            yield {"type": "area", "tags": t, "pts": rings}
 
 
 def routes_pbf(path):
@@ -390,12 +435,17 @@ def main():
                     if rank < city_rank or not out["city"]:
                         city_rank = rank
                         out["city"] = simp
-                elif dcfg.get("source") == "admin" and lvl in dcfg["levels"] and inside((cx, cy), -1500):
+                elif dcfg.get("source") == "admin" and lvl in dcfg["levels"] and any(inside(p, -600) for p in ring[::max(1, len(ring) // 40)]):
                     out["dongs"].append([name, simp])
                 continue
-            if CITY.get("towers") and "building" in t and height_of(t) >= 45.0 and inside((cx, cy)):
+            if CITY.get("towers") and "building" in t and height_of(t) >= 45.0 and inside((cx, cy)) \
+                    and t.get("building") not in CITY.get("tower_exclude", ()):
                 yaw, w, d = oriented_box(ring)
                 out["towers"].append([round(cx), round(cy), round(height_of(t)), name, round(a), round(yaw, 1), round(w), round(d)])
+            if t.get("natural") == "water" and a > 3000 and any(inside(p) for p in ring[::max(1, len(ring) // 200)]):
+                # rivers run far beyond the map: keep the whole water area when any of it is on the map
+                out["water"].append([name, round(a), round(cx), round(cy), [[round(x), round(y)] for x, y in simplify(ring, 3.0)]])
+                continue
             if not inside((cx, cy)):
                 continue
             am = AMENITY.get(t.get("amenity", ""))

@@ -122,7 +122,9 @@ static func _piece(sim: CitySimulation, a: Vector2, b: Vector2, rt: int, elev: i
 static func _grade_separated(name: String) -> bool:
 	return (RealCities.cfg().get("grade_separated", []) as Array).has(name) or name.ends_with("지하도로")
 
-static func build_roads(sim: CitySimulation, tools: CityAITools) -> Dictionary:
+# min_local_len: local streets shorter than this are left out (big cities: the alleys between the blocks);
+# local_min_at(x, y) -> float, when given, sets that length per place (e.g. a finer grid downtown)
+static func build_roads(sim: CitySimulation, tools: CityAITools, min_local_len: float = 0.0, local_min_at: Callable = Callable()) -> Dictionary:
 	var stats := {}
 	var roads: Array = data().get("roads", [])
 	var bb := Rect2(_city[0], Vector2.ZERO)
@@ -167,7 +169,12 @@ static func build_roads(sim: CitySimulation, tools: CityAITools) -> Dictionary:
 						kind = RoadNetwork.RoadType.TWO_LANE
 						tol = 14.0
 				2:
-					if (cls == "residential" or cls == "unclassified" or cls == "living_street") and _any_in_city(pts):
+					var need := min_local_len
+					if local_min_at.is_valid() and not pts.is_empty():
+						var mid: Array = pts[pts.size() / 2]
+						need = float(local_min_at.call(float(mid[0]), float(mid[1])))
+					if (cls == "residential" or cls == "unclassified" or cls == "living_street") and _any_in_city(pts) \
+							and (need <= 0.0 or _len(pts) >= need):
 						kind = RoadNetwork.RoadType.TWO_LANE
 						tol = 9.0
 			if kind < 0:
@@ -314,7 +321,8 @@ static func _near_kind(x: float, y: float, kinds: Array, r: float) -> bool:
 
 # ---------------------------------------------------------------------------
 # Apartment complexes on the real complex sites
-static func place_complexes(sim: CitySimulation) -> int:
+# per_unit: site area (m²) per complex unit (denser cities build more blocks on a site)
+static func place_complexes(sim: CitySimulation, per_unit: float = 30000.0) -> int:
 	var placed := 0
 	for l in data().get("landuse", []):
 		if str(l[0]) != "apartments" or not in_city(float(l[3]), float(l[4])):
@@ -322,7 +330,7 @@ static func place_complexes(sim: CitySimulation) -> int:
 		var area := float(l[2])
 		if area < 7000.0:
 			continue
-		var units := clampi(int(round(area / 30000.0)), 1, 6)
+		var units := clampi(int(round(area / per_unit)), 1, 8)
 		var per := area / float(units)
 		var size := "L" if per >= 26000.0 else ("M" if per >= 14000.0 else "S")
 		var poly := _poly(l[5])

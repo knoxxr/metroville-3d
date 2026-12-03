@@ -401,6 +401,7 @@ const SIMPLE_BUILDINGS_FROM := 9000
 func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_world_gen += 1
 	var gen := _world_gen
+	_stream_hold = true
 	_clear_children(roads_root)
 	_clear_children(buildings_root)
 	_clear_children(icons_root)
@@ -419,7 +420,37 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	progress.call(0.0, "도로망 생성 중…")
 	await get_tree().process_frame
 	if gen != _world_gen: return
-	_build_all_roads(sim.roads)
+	if sim.roads.segments.size() >= ROAD_STREAM_FROM and not OS.has_environment("MV_NO_STREAM"):
+		# metropolis maps: the roads around the camera now, the rest streams in over the next frames
+		_roads_sim = sim
+		_sig_heads.clear()
+		_sig_dirty = true
+		_road_chunks.clear()
+		_chunk_lamps.clear()
+		_area_queue.clear()
+		_seg_sig = {}
+		_node_sig = {}
+		var all_areas: Array = _roads_diff(sim.roads).keys()
+		var near: Array = []
+		var far: Array = []
+		for k in all_areas:
+			if _area_dist(k, stream_focus) < ROAD_STREAM_NEAR:
+				near.append(k)
+			else:
+				far.append(k)
+		for i in range(0, near.size(), 48):
+			var part: Dictionary = {}
+			for k in near.slice(i, i + 48):
+				part[k] = true
+			_build_all_roads(sim.roads, part)
+			progress.call(0.2 * float(i + 48) / float(maxi(near.size(), 1)), "도로망 생성 중… (카메라 주변 %d / %d 구역)" % [mini(i + 48, near.size()), near.size()])
+			await get_tree().process_frame
+			if gen != _world_gen: return
+		for k in far:
+			_area_queue[k] = true
+		_queue_focus = Vector3(INF, 0, INF)
+	else:
+		_build_all_roads(sim.roads)
 	progress.call(0.2, "가로수·숲·송전선 배치 중…")
 	await get_tree().process_frame
 	if gen != _world_gen: return
@@ -454,6 +485,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	refresh_utility(sim)
 	if OS.has_environment("MV_PROFILE"):
 		print("ADDPROF ", prof_add)
+	_stream_hold = false
 	progress.call(1.0, "")
 
 func _clear_shadow_proxies() -> void:
@@ -541,10 +573,47 @@ func _flush_roads() -> void:
 # Rebuild queued road areas: at least one per frame, more while under the frame budget
 var _area_queue: Dictionary = {}
 var road_area_budget_usec: int = 8000
+# Metropolis maps stream their roads in: nearest the camera first
+const ROAD_STREAM_FROM := 6000      # segments
+const ROAD_STREAM_NEAR := 2200.0    # m around the camera built while loading
+var stream_focus: Vector3 = Vector3(8192, 0, 8192)   # set by the scene to the camera target
+var _queue_focus: Vector3 = Vector3(INF, 0, INF)
+var _stream_hold: bool = false      # no streaming while the world is being (re)built behind the loading screen
+
+static func _area_dist(k: Vector2i, p: Vector3) -> float:
+	return Vector2((float(k.x) + 0.5) * ROAD_CHUNK - p.x, (float(k.y) + 0.5) * ROAD_CHUNK - p.z).length()
+
+# Queued areas reordered nearest-first when the camera has moved on
+func _sort_area_queue() -> void:
+	if _area_queue.size() < 2 or Vector2(stream_focus.x - _queue_focus.x, stream_focus.z - _queue_focus.z).length() < 300.0:
+		return
+	_queue_focus = stream_focus
+	var keys: Array = _area_queue.keys()
+	var f := stream_focus
+	keys.sort_custom(func(a, b): return _area_dist(a, f) < _area_dist(b, f))
+	_area_queue.clear()
+	for k in keys:
+		_area_queue[k] = true
+
+# Scripted screenshots: the queued road areas now (all of them, or at most max_areas, nearest first)
+func flush_all_road_areas(max_areas: int = 1 << 30) -> void:
+	_flush_roads()
+	_sort_area_queue()
+	var done := 0
+	while not _area_queue.is_empty() and _roads_sim != null and done < max_areas:
+		var areas: Dictionary = {}
+		for k in _area_queue.keys():
+			areas[k] = true
+			_area_queue.erase(k)
+			if areas.size() >= mini(64, max_areas - done):
+				break
+		done += areas.size()
+		_rebuild_areas(_roads_sim, areas)
 
 func _flush_road_areas() -> void:
-	if _area_queue.is_empty() or _roads_sim == null:
+	if _area_queue.is_empty() or _roads_sim == null or _stream_hold:
 		return
+	_sort_area_queue()
 	var t0 := Time.get_ticks_usec()
 	var areas: Dictionary = {}
 	for k in _area_queue.keys():
@@ -564,14 +633,17 @@ var _areas_per_frame: int = 1
 var _area_cost: float = 0.0
 
 func _rebuild_areas(sim: CitySimulation, areas: Dictionary) -> void:
+	var existed := false
 	for k in areas.keys():
 		if _road_chunks.has(k):
+			existed = true
 			var n: Node = _road_chunks[k]
 			if is_instance_valid(n):
 				n.queue_free()
 			_road_chunks.erase(k)
 		_chunk_lamps.erase(k)
-	_road_mesh_entries = _road_mesh_entries.filter(func(e): return not areas.has(e.get("home", Vector2i(-99999, -99999))))
+	if existed:   # (areas streamed in for the first time have nothing to replace)
+		_road_mesh_entries = _road_mesh_entries.filter(func(e): return not areas.has(e.get("home", Vector2i(-99999, -99999))))
 	_hover_target = null
 	var t_rb := Time.get_ticks_usec()
 	_build_all_roads(sim.roads, areas)
@@ -580,9 +652,10 @@ func _rebuild_areas(sim: CitySimulation, areas: Dictionary) -> void:
 	_road_flags_key = ""
 	if _area_queue.is_empty():
 		respawn_pedestrians(sim.roads)   # once the whole change has landed
-	for seg in sim.roads.segments.values():
-		if areas.has(_seg_home(seg)):
-			_clear_trees_seg(seg)
+	if existed:   # the forest was planted around the roads already there
+		for seg in sim.roads.segments.values():
+			if areas.has(_seg_home(seg)):
+				_clear_trees_seg(seg)
 	if _info_mode == "traffic":
 		set_traffic_overlay(true, sim)
 
@@ -2166,16 +2239,22 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 	var node_has_sidewalk: Dictionary = {}
 	# trims only for the junctions the requested areas need (all of them on a full build)
 	var need_nodes: Array = []
+	var segs: Array = []        # the segments and junctions to build (all, or those of the requested areas)
+	var nodes: Array = []
 	if full:
 		need_nodes = net.nodes.values()
+		segs = net.segments.values()
+		nodes = need_nodes
 	else:
+		_index_areas(net)
 		var seen: Dictionary = {}
-		for seg in net.segments.values():
-			if only.has(_seg_home(seg)):
+		for k in only.keys():
+			for seg in _area_segs.get(k, []):
+				segs.append(seg)
 				seen[seg["start_id"]] = true
 				seen[seg["end_id"]] = true
-		for node in net.nodes.values():
-			if only.has(_road_key(node["pos"])):
+			for node in _area_nodes.get(k, []):
+				nodes.append(node)
 				seen[node["id"]] = true
 		for nid in seen.keys():
 			need_nodes.append(net.nodes[nid])
@@ -2204,10 +2283,8 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 
 	var base := roads_root
 	var touched: Dictionary = {}
-	for seg in net.segments.values():
+	for seg in segs:
 		var home := _seg_home(seg)
-		if not full and not only.has(home):
-			continue
 		roads_root = _chunk_node(base, home)
 		touched[home] = true
 		_cur_chunk = home
@@ -2271,14 +2348,11 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 
 	# Intersections: polygon surface following each road's edges, filleted curb corners with sidewalks,
 	# and per-approach traffic signals (replaces the old round asphalt pads)
-	for seg in net.segments.values():
-		var hk := _seg_home(seg)
-		if touched.has(hk) and not _chunk_lamps.has(hk):
+	for hk in touched.keys():
+		if not _chunk_lamps.has(hk):
 			_chunk_lamps[hk] = PackedVector3Array()
-	for node in net.nodes.values():
+	for node in nodes:
 		var nh := _road_key(node["pos"])
-		if not full and not only.has(nh):
-			continue
 		roads_root = _chunk_node(base, nh)
 		touched[nh] = true
 		if node["segments"].size() == 2 and _is_plain_bend(net, node):
@@ -2296,6 +2370,29 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 		_roads_diff(net)   # remember the current state for later partial rebuilds
 
 const ROAD_CHUNK := 256.0
+# Segments and junctions per area, for partial rebuilds (re-indexed whenever the network changed)
+var _area_segs: Dictionary = {}
+var _area_nodes: Dictionary = {}
+var _area_index_sig: String = ""
+
+func _index_areas(net: RoadNetwork) -> void:
+	var sig := "%d|%d|%d|%d|%d" % [net.get_instance_id(), net._next_seg_id, net._next_node_id, net.segments.size(), net.nodes.size()]
+	if sig == _area_index_sig:
+		return
+	_area_index_sig = sig
+	_area_segs.clear()
+	_area_nodes.clear()
+	for seg in net.segments.values():
+		var k := _seg_home(seg)
+		if not _area_segs.has(k):
+			_area_segs[k] = []
+		_area_segs[k].append(seg)
+	for node in net.nodes.values():
+		var k := _road_key(node["pos"])
+		if not _area_nodes.has(k):
+			_area_nodes[k] = []
+		_area_nodes[k].append(node)
+
 var _road_chunks: Dictionary = {}   # area key -> Node3D container under roads_root
 var _chunk_lamps: Dictionary = {}   # area key -> street lamp light positions
 var _seg_sig: Dictionary = {}       # sid -> [signature, area]

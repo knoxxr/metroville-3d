@@ -7,7 +7,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 39
+const EXPECTED_CHECKS := 42
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -35,6 +35,7 @@ func _init() -> void:
 	ai_tools()
 	uiwang_map()
 	newyork_map()
+	seoul_map()
 	if passes + failures.size() < EXPECTED_CHECKS:
 		failures.append("missing %d checks (script error?)" % (EXPECTED_CHECKS - passes - failures.size()))
 	print("CI %d passed, %d failed (%d s)" % [passes, failures.size(), (Time.get_ticks_msec() - t0) / 1000])
@@ -281,5 +282,29 @@ func newyork_map() -> void:
 	check("newyork.city", pop > 1000000 and pop < 3000000 and towers > 3000 and tallest > 400.0,
 		"pop=%d towers=%d tallest=%dm" % [pop, towers, int(tallest)])
 	check("newyork.transit_districts", sim.metro_lines.size() >= 15 and sim.districts.list.size() >= 20,
+		"lines=%d districts=%d" % [sim.metro_lines.size(), sim.districts.list.size()])
+	TerrainField.set_map("default")
+
+# Korean metropolis: central Seoul with the 한강, apartment complexes, offices at real heights, subway, 자치구
+func seoul_map() -> void:
+	TerrainField.set_map("seoul")
+	TerrainField.ensure_grid()
+	var han := RealCities.to_world(0, -2500)
+	var namsan := RealCities.to_world(-1088, 1296)
+	var gwanghwamun := RealCities.to_world(-1768, 3330)
+	check("seoul.terrain", TerrainField.is_water(han.x, han.y) and TerrainField.sample_height(namsan.x, namsan.y) > 150.0
+		and not TerrainField.is_water(gwanghwamun.x, gwanghwamun.y))
+	var sim := CitySimulation.new()
+	RealCities.build(sim)
+	var complexes := 0
+	var towers := 0
+	for b in sim.buildings:
+		if b["type"] == "apt_complex":
+			complexes += 1
+		elif b["type"] == "tower" or b["type"] == "tower_res":
+			towers += 1
+	var pop := int(sim.state["population"])
+	check("seoul.city", pop > 1500000 and complexes > 500 and towers > 500, "pop=%d complexes=%d towers=%d" % [pop, complexes, towers])
+	check("seoul.transit_districts", sim.metro_lines.size() >= 8 and sim.districts.list.size() >= 10,
 		"lines=%d districts=%d" % [sim.metro_lines.size(), sim.districts.list.size()])
 	TerrainField.set_map("default")

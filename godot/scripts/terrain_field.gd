@@ -22,7 +22,7 @@ static var map_id: String = "default"
 # What the next scene load should start with (map switches reload the scene): "", "uiwang", "new", "demo",
 # "tutorial", "scenario:<id>", "load:<slot>"
 static var boot_action: String = ""
-const MAP_NAMES := {"default": "가상 하천 유역", "uiwang": "의왕시 (실제 도시)", "newyork": "뉴욕 맨해튼 (실제 도시)"}
+const MAP_NAMES := {"default": "가상 하천 유역", "uiwang": "의왕시 (실제 도시)", "newyork": "뉴욕 맨해튼 (실제 도시)", "seoul": "서울 (실제 도시)"}
 
 static var _grid: PackedFloat32Array = PackedFloat32Array()
 static var _rows: Array = []

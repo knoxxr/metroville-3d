@@ -671,10 +671,10 @@ func _build_demo_environment(cx: float, cz: float) -> void:
 					b["fill_amt"] = 2600.0
 				break
 
-func _rebuild_all_zones() -> void:
+func _rebuild_all_zones(rows_hint: Dictionary = {}) -> void:
 	zones.clear()
 	for seg in roads.segments.values():
-		zones.generate_for_segment(roads, seg)
+		zones.generate_for_segment(roads, seg, str(rows_hint.get(str(seg["id"]), "")))
 
 # ---------------------------------------------------------------------------
 # Roads
@@ -1669,6 +1669,7 @@ func to_dict() -> Dictionary:
 		"state": _enc(st),
 		"roads": roads.to_dict(),
 		"zones": zl,
+		"zone_rows": zones.row_counts(roads),
 		"buildings": bl,
 		"next_b_id": _next_b_id,
 		"tiles": tl,
@@ -1715,7 +1716,7 @@ func load_dict(d: Dictionary) -> void:
 	districts.from_dict(d.get("districts", {}))
 	for t in d.get("tiles", []):
 		owned_tiles[Vector2i(int(t[0]), int(t[1]))] = true
-	_rebuild_all_zones()
+	_rebuild_all_zones(d.get("zone_rows", {}))
 	for z in d.get("zones", []):
 		var c := zones.cell_at(Vector3(z[0], 0.0, z[1]))
 		if not c.is_empty():
@@ -1782,6 +1783,7 @@ func load_dict(d: Dictionary) -> void:
 # ---------------------------------------------------------------------------
 # Public transit: metro lines (stations + bored tunnels) and bus lines on the road network
 # ---------------------------------------------------------------------------
+
 func find_line(lines: Array, lid: int) -> Dictionary:
 	for l in lines:
 		if l["id"] == lid:

@@ -191,6 +191,7 @@ func _ready() -> void:
 	var t_pre := Time.get_ticks_msec()
 	var boot_extra := _boot_world()
 	var t_sim := Time.get_ticks_msec()
+	renderer.stream_focus = _stream_focus()
 	await renderer.rebuild_world_async(sim, func(f: float, t: String): loading.set_progress(0.28 + 0.66 * f, t))
 	if OS.has_environment("MV_PROFILE"):
 		print("PROFILE pre_demo=%d sim=%d world=%d" % [t_pre - t_start, t_sim - t_pre, Time.get_ticks_msec() - t_sim])
@@ -247,6 +248,14 @@ func _after_boot(extra: Dictionary) -> void:
 			_real_view()
 
 # Overview of a real-city map
+# Where the camera will look once the city is shown (metropolis roads are built nearest it first)
+func _stream_focus() -> Vector3:
+	if RealCities.is_real():
+		var v: Array = RealCities.cfg().get("view", [0, 0, 200, 48, 5200])
+		var w := CityAITools.to_world(float(v[0]), float(v[1]))
+		return Vector3(w.x, 0.0, w.z)
+	return cam.target if cam != null else Vector3(TerrainField.WORLD_CENTER, 0.0, TerrainField.WORLD_CENTER)
+
 func _real_view() -> void:
 	var v: Array = RealCities.cfg().get("view", [0, 0, 200, 48, 5200])
 	cam.target = CityAITools.to_world(float(v[0]), float(v[1])) + Vector3(0, 30, 0)
@@ -288,6 +297,7 @@ func _on_world_changed() -> void:
 	_busy = true
 	loading.reset("도시 불러오는 중…")
 	get_viewport().disable_3d = true
+	renderer.stream_focus = _stream_focus()
 	await renderer.rebuild_world_async(sim, func(f: float, t: String): loading.set_progress(0.05 + 0.9 * f, t))
 	if g != _load_gen:
 		return
@@ -570,6 +580,7 @@ func _process(delta: float) -> void:
 		renderer.refresh_zones(sim)
 	if _auto_q:
 		_auto_quality_tick(delta)
+	renderer.stream_focus = cam.target
 	var pt := Time.get_ticks_usec()
 	var p_start := pt
 	var cpos := cam.global_position
@@ -654,7 +665,12 @@ func _process(delta: float) -> void:
 
 	if _shot_frames_left > 0:
 		_shot_frames_left -= 1
-		if _shot_frames_left == 1 and (renderer.pending_builds() > 0 or renderer.pending_shadow_cells() > 0):
+		if _shot_frames_left == 1 and renderer.roads_rebuild_pending():
+			# scripted screenshots: finish the streamed road areas first, a slice per frame (one giant upload
+			# overwhelms software renderers)
+			renderer.flush_all_road_areas(96)
+			_shot_frames_left = 2
+		elif _shot_frames_left == 1 and (renderer.pending_builds() > 0 or renderer.pending_shadow_cells() > 0):
 			# scripted screenshots: finish queued building meshes first
 			renderer.flush_build_queue(true)
 			renderer.flush_shadow_proxies(true)
@@ -1844,14 +1860,18 @@ func _parse_cli_screenshot_args() -> void:
 				cam.yaw_deg = float(OS.get_environment("MV_YAW")) if OS.has_environment("MV_YAW") else 60.0
 				cam.pitch_deg = 10.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 9.0
 			"--preset=uw_naeson", "--preset=uw_baegun", "--preset=uw_station", "--preset=uw_hall", "--preset=uw_icd", "--preset=uw_sat", \
-					"--preset=ny_midtown", "--preset=ny_downtown", "--preset=ny_park", "--preset=ny_sat", "--preset=ny_skyline":
+					"--preset=ny_midtown", "--preset=ny_downtown", "--preset=ny_park", "--preset=ny_sat", "--preset=ny_skyline", \
+					"--preset=seoul_cbd", "--preset=seoul_han", "--preset=seoul_gangnam", "--preset=seoul_yeouido", "--preset=seoul_sat":
 				# real-city views: [x, y, yaw, pitch, distance]
 				var v: Array = {"--preset=uw_naeson": [800, 4500, 210, 40, 1400], "--preset=uw_baegun": [2900, 4100, 200, 30, 1700],
 					"--preset=uw_station": [-1700, -2700, 20, 36, 1300], "--preset=uw_hall": [0, 0, 200, 42, 1000],
 					"--preset=uw_icd": [-1000, -1350, 330, 40, 1100], "--preset=uw_sat": [1200, 1000, 0, 72, 10500],
 					"--preset=ny_midtown": [-760, -1700, 200, 24, 2300], "--preset=ny_downtown": [-3000, -6800, 160, 22, 2400],
 					"--preset=ny_park": [-200, 300, 200, 40, 3200], "--preset=ny_sat": [-200, -1200, 0, 72, 10500],
-					"--preset=ny_skyline": [-1500, -4000, 110, 12, 5200]}[arg]
+					"--preset=ny_skyline": [-1500, -4000, 110, 12, 5200],
+					"--preset=seoul_cbd": [-1768, 3000, 200, 26, 2600], "--preset=seoul_han": [-1000, -800, 160, 18, 5200],
+					"--preset=seoul_gangnam": [3800, -3900, 200, 24, 2800], "--preset=seoul_yeouido": [-6400, -1500, 150, 24, 2600],
+					"--preset=seoul_sat": [-500, 0, 0, 72, 12000]}[arg]
 				cam.target = CityAITools.to_world(float(v[0]), float(v[1])) + Vector3(0, 20, 0)
 				cam.yaw_deg = float(v[2]); cam.pitch_deg = float(v[3]); cam.distance = float(v[4])
 			"--preset=factory":
