@@ -1844,14 +1844,18 @@ func _parse_cli_screenshot_args() -> void:
 				cam.yaw_deg = float(OS.get_environment("MV_YAW")) if OS.has_environment("MV_YAW") else 60.0
 				cam.pitch_deg = 10.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 9.0
 			"--preset=uw_naeson", "--preset=uw_baegun", "--preset=uw_station", "--preset=uw_hall", "--preset=uw_icd", "--preset=uw_sat", \
-					"--preset=ny_midtown", "--preset=ny_downtown", "--preset=ny_park", "--preset=ny_sat", "--preset=ny_skyline":
+					"--preset=ny_midtown", "--preset=ny_downtown", "--preset=ny_park", "--preset=ny_sat", "--preset=ny_skyline", \
+					"--preset=seoul_cbd", "--preset=seoul_han", "--preset=seoul_gangnam", "--preset=seoul_yeouido", "--preset=seoul_sat":
 				# real-city views: [x, y, yaw, pitch, distance]
 				var v: Array = {"--preset=uw_naeson": [800, 4500, 210, 40, 1400], "--preset=uw_baegun": [2900, 4100, 200, 30, 1700],
 					"--preset=uw_station": [-1700, -2700, 20, 36, 1300], "--preset=uw_hall": [0, 0, 200, 42, 1000],
 					"--preset=uw_icd": [-1000, -1350, 330, 40, 1100], "--preset=uw_sat": [1200, 1000, 0, 72, 10500],
 					"--preset=ny_midtown": [-760, -1700, 200, 24, 2300], "--preset=ny_downtown": [-3000, -6800, 160, 22, 2400],
 					"--preset=ny_park": [-200, 300, 200, 40, 3200], "--preset=ny_sat": [-200, -1200, 0, 72, 10500],
-					"--preset=ny_skyline": [-1500, -4000, 110, 12, 5200]}[arg]
+					"--preset=ny_skyline": [-1500, -4000, 110, 12, 5200],
+					"--preset=seoul_cbd": [-1768, 3000, 200, 26, 2600], "--preset=seoul_han": [-1000, -800, 160, 18, 5200],
+					"--preset=seoul_gangnam": [3800, -3900, 200, 24, 2800], "--preset=seoul_yeouido": [-6400, -1500, 150, 24, 2600],
+					"--preset=seoul_sat": [-500, 0, 0, 72, 12000]}[arg]
 				cam.target = CityAITools.to_world(float(v[0]), float(v[1])) + Vector3(0, 20, 0)
 				cam.yaw_deg = float(v[2]); cam.pitch_deg = float(v[3]); cam.distance = float(v[4])
 			"--preset=factory":

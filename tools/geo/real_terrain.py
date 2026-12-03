@@ -215,7 +215,8 @@ def inland(real, osm_water):
     low = game < OFFSET
     game[low] = OFFSET - 2.0 + 2.0 * np.exp((game[low] - OFFSET) / 2.0)
     # carve streams, wider downstream
-    ch = km2 >= CHANNEL_KM2
+    ch_km2 = float(CITY.get("channel_km2", CHANNEL_KM2))
+    ch = km2 >= ch_km2
     # a diagonal D8 step leaves two water cells touching only at a corner (the water breaks into pools):
     # carve the orthogonal cell in between as well
     rs_, cs_ = np.where(ch)
@@ -224,10 +225,11 @@ def inland(real, osm_water):
     extra = np.zeros_like(ch)
     extra[rs_[diag], rc[diag]] = True
     ch = ch | extra
-    half = np.where(ch, np.clip(3.0 + 7.0 * np.log10(np.maximum(km2 / CHANNEL_KM2, 1.0)), 3.0, 20.0), 0.0)
-    sr, sc, dist = nearest(ch, 200.0)
-    hw = np.where(sr >= 0, half[np.maximum(sr, 0), np.maximum(sc, 0)], 0.0)
-    game = np.minimum(game, np.where(sr >= 0, BED + np.maximum(dist - hw, 0.0) * 0.32, 1e9))
+    if ch.any():
+        half = np.where(ch, np.clip(3.0 + 7.0 * np.log10(np.maximum(km2 / ch_km2, 1.0)), 3.0, 20.0), 0.0)
+        sr, sc, dist = nearest(ch, 200.0)
+        hw = np.where(sr >= 0, half[np.maximum(sr, 0), np.maximum(sc, 0)], 0.0)
+        game = np.minimum(game, np.where(sr >= 0, BED + np.maximum(dist - hw, 0.0) * 0.32, 1e9))
     # reservoirs along their mapped (or DEM) shorelines, with gently shelving banks
     lake_out = []
     lake_mask = np.zeros((N, N), bool)
@@ -246,8 +248,9 @@ def inland(real, osm_water):
         rs, cs = np.where(m)
         lake_out.append((name, float(cs.mean() * STEP - C), float(C - rs.mean() * STEP), int(m.sum() * STEP * STEP)))
     # the other mapped reservoirs on the map (광교저수지, 일월저수지, 축만제, 반월호수 …)
+    carve_all = bool(CITY.get("carve_osm_water", False))
     for w in osm_water:
-        if len(w) > 4 and w[1] > 40000 and w[0] not in used and lake_names_ok(w[0]):
+        if len(w) > 4 and ((carve_all and w[1] > 3000) or (w[1] > 40000 and w[0] not in used and lake_names_ok(w[0]))):
             lake_mask |= polygon_mask(w[4])
     _, _, ld = nearest(lake_mask, 220.0)
     game = np.minimum(game, np.where(ld < 1e8, BED - 1.5 + np.maximum(ld - 8.0, 0.0) * 0.12 + np.maximum(ld - 60.0, 0.0) * 0.25, 1e9))
@@ -300,6 +303,9 @@ def main():
     city = sys.argv[1]
     setup(city)
     real = resample(fetch(sys.argv[2] if len(sys.argv) > 2 else "/tmp/terrarium_" + city))
+    if CITY.get("dem_smooth"):
+        # dense cities: the radar DEM also sees rooftops; a light blur keeps the landform, not the buildings
+        real = box(real, int(CITY["dem_smooth"]))
     osm = os.path.join(ROOT, "godot/data/maps/%s_osm.json" % city)
     osm_data = json.load(open(osm, encoding="utf-8")) if os.path.exists(osm) else {}
     osm_water = osm_data.get("water", [])
@@ -321,6 +327,9 @@ def main():
     game.tofile(os.path.join(ROOT, "godot/data/terrain_v3_%s.bin" % city))
 
     peaks = []
+    for name, la, lo in CITY.get("peaks_ll", []):
+        x, y = local(la, lo)
+        CITY["peaks"].append((name, x, y))
     for name, x, y in CITY["peaks"]:
         r, c = cell(x, y)
         w = real[r - 6:r + 7, c - 6:c + 7]
