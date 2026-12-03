@@ -72,7 +72,8 @@ static func build(sim: CitySimulation) -> void:
 		for tz in range(CitySimulation.TILES_N):
 			sim.owned_tiles[Vector2i(tx, tz)] = true
 	# arterials everywhere, local streets of 250 m and more (the alleys between them stay out of the network)
-	var rs := OsmCity.build_roads(sim, tools, 250.0)
+	# the street grid of the business districts in full, elsewhere the longer local streets
+	var rs := OsmCity.build_roads(sim, tools, 160.0, func(x: float, y: float) -> float: return 80.0 if _cbd(x, y) else 160.0)
 	sim.owned_tiles.clear()
 	for tx in range(CitySimulation.TILES_N):
 		for tz in range(CitySimulation.TILES_N):

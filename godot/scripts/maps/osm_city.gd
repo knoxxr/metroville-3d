@@ -122,8 +122,9 @@ static func _piece(sim: CitySimulation, a: Vector2, b: Vector2, rt: int, elev: i
 static func _grade_separated(name: String) -> bool:
 	return (RealCities.cfg().get("grade_separated", []) as Array).has(name) or name.ends_with("지하도로")
 
-# min_local_len: local streets shorter than this are left out (big cities: the alleys between the blocks)
-static func build_roads(sim: CitySimulation, tools: CityAITools, min_local_len: float = 0.0) -> Dictionary:
+# min_local_len: local streets shorter than this are left out (big cities: the alleys between the blocks);
+# local_min_at(x, y) -> float, when given, sets that length per place (e.g. a finer grid downtown)
+static func build_roads(sim: CitySimulation, tools: CityAITools, min_local_len: float = 0.0, local_min_at: Callable = Callable()) -> Dictionary:
 	var stats := {}
 	var roads: Array = data().get("roads", [])
 	var bb := Rect2(_city[0], Vector2.ZERO)
@@ -168,8 +169,12 @@ static func build_roads(sim: CitySimulation, tools: CityAITools, min_local_len: 
 						kind = RoadNetwork.RoadType.TWO_LANE
 						tol = 14.0
 				2:
+					var need := min_local_len
+					if local_min_at.is_valid() and not pts.is_empty():
+						var mid: Array = pts[pts.size() / 2]
+						need = float(local_min_at.call(float(mid[0]), float(mid[1])))
 					if (cls == "residential" or cls == "unclassified" or cls == "living_street") and _any_in_city(pts) \
-							and (min_local_len <= 0.0 or _len(pts) >= min_local_len):
+							and (need <= 0.0 or _len(pts) >= need):
 						kind = RoadNetwork.RoadType.TWO_LANE
 						tol = 9.0
 			if kind < 0:
