@@ -420,7 +420,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	progress.call(0.0, "도로망 생성 중…")
 	await get_tree().process_frame
 	if gen != _world_gen: return
-	if sim.roads.segments.size() >= ROAD_STREAM_FROM:
+	if sim.roads.segments.size() >= ROAD_STREAM_FROM and not OS.has_environment("MV_NO_STREAM"):
 		# metropolis maps: the roads around the camera now, the rest streams in over the next frames
 		_roads_sim = sim
 		_sig_heads.clear()
