@@ -191,6 +191,7 @@ func _ready() -> void:
 	var t_pre := Time.get_ticks_msec()
 	var boot_extra := _boot_world()
 	var t_sim := Time.get_ticks_msec()
+	renderer.stream_focus = _stream_focus()
 	await renderer.rebuild_world_async(sim, func(f: float, t: String): loading.set_progress(0.28 + 0.66 * f, t))
 	if OS.has_environment("MV_PROFILE"):
 		print("PROFILE pre_demo=%d sim=%d world=%d" % [t_pre - t_start, t_sim - t_pre, Time.get_ticks_msec() - t_sim])
@@ -247,6 +248,14 @@ func _after_boot(extra: Dictionary) -> void:
 			_real_view()
 
 # Overview of a real-city map
+# Where the camera will look once the city is shown (metropolis roads are built nearest it first)
+func _stream_focus() -> Vector3:
+	if RealCities.is_real():
+		var v: Array = RealCities.cfg().get("view", [0, 0, 200, 48, 5200])
+		var w := CityAITools.to_world(float(v[0]), float(v[1]))
+		return Vector3(w.x, 0.0, w.z)
+	return cam.target if cam != null else Vector3(TerrainField.WORLD_CENTER, 0.0, TerrainField.WORLD_CENTER)
+
 func _real_view() -> void:
 	var v: Array = RealCities.cfg().get("view", [0, 0, 200, 48, 5200])
 	cam.target = CityAITools.to_world(float(v[0]), float(v[1])) + Vector3(0, 30, 0)
@@ -288,6 +297,7 @@ func _on_world_changed() -> void:
 	_busy = true
 	loading.reset("도시 불러오는 중…")
 	get_viewport().disable_3d = true
+	renderer.stream_focus = _stream_focus()
 	await renderer.rebuild_world_async(sim, func(f: float, t: String): loading.set_progress(0.05 + 0.9 * f, t))
 	if g != _load_gen:
 		return
@@ -570,6 +580,7 @@ func _process(delta: float) -> void:
 		renderer.refresh_zones(sim)
 	if _auto_q:
 		_auto_quality_tick(delta)
+	renderer.stream_focus = cam.target
 	var pt := Time.get_ticks_usec()
 	var p_start := pt
 	var cpos := cam.global_position
@@ -654,8 +665,9 @@ func _process(delta: float) -> void:
 
 	if _shot_frames_left > 0:
 		_shot_frames_left -= 1
-		if _shot_frames_left == 1 and (renderer.pending_builds() > 0 or renderer.pending_shadow_cells() > 0):
-			# scripted screenshots: finish queued building meshes first
+		if _shot_frames_left == 1 and (renderer.pending_builds() > 0 or renderer.pending_shadow_cells() > 0 or renderer.roads_rebuild_pending()):
+			# scripted screenshots: finish queued road areas and building meshes first
+			renderer.flush_all_road_areas()
 			renderer.flush_build_queue(true)
 			renderer.flush_shadow_proxies(true)
 			_shot_frames_left = 4

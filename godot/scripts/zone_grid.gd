@@ -150,7 +150,29 @@ func _spot_free(pos: Vector3, min_d: float) -> bool:
 		return false
 	return true
 
-func generate_for_segment(net: RoadNetwork, seg: Dictionary) -> void:
+# How many rows each column/side of every road kept (saved with a city so loading can skip the lot checks):
+# seg_id -> one digit per column and side ("" for segments without cells)
+func row_counts(net: RoadNetwork) -> Dictionary:
+	var out := {}
+	for sid in seg_cells.keys():
+		if not net.segments.has(sid):
+			continue
+		var seg: Dictionary = net.segments[sid]
+		var cols: int = int(floor((float(seg["length"]) - END_CLEAR * 2.0) / CELL))
+		if cols < 1:
+			continue
+		var arr := PackedByteArray()
+		arr.resize(cols * 2)
+		arr.fill(48)   # "0"
+		for cid in seg_cells[sid]:
+			var c: Dictionary = cells[cid]
+			var i: int = int(c["col"]) * 2 + (0 if int(c["side"]) == 1 else 1)
+			if i < arr.size():
+				arr[i] = maxi(arr[i], 48 + int(c["row"]) + 1)
+		out[str(sid)] = arr.get_string_from_ascii()
+	return out
+
+func generate_for_segment(net: RoadNetwork, seg: Dictionary, rows_hint: String = "") -> void:
 	var spec: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
 	if not spec["zoning"] or seg["is_bridge"] or int(seg.get("elev", 0)) != 0:
 		return
@@ -161,15 +183,24 @@ func generate_for_segment(net: RoadNetwork, seg: Dictionary) -> void:
 		return
 	var start_d: float = (length - float(cols) * CELL) * 0.5 + CELL * 0.5
 	var off0: float = RoadNetwork.half_total_width(seg["type"]) + CELL * 0.5 + 0.4
+	var hinted := rows_hint.length() == cols * 2
 	for col in range(cols):
 		var t := net.t_at_distance(seg, start_d + float(col) * CELL)
 		var center := net.sample_pos(seg, t)
 		var tan_v := net.sample_tangent(seg, t)
 		var right := Vector3(-tan_v.z, 0.0, tan_v.x).normalized()
 		for side in [1, -1]:
-			for row in range(DEPTH):
+			var max_rows := DEPTH
+			if hinted:
+				max_rows = rows_hint.unicode_at(col * 2 + (0 if side == 1 else 1)) - 48
+			for row in range(max_rows):
 				var p: Vector3 = center + right * float(side) * (off0 + float(row) * CELL)
 				var gy := TerrainField.sample_height(p.x, p.z)
+				if hinted:
+					# a saved city: these lots were checked when it was built
+					p.y = gy
+					_add_cell(p, right, side, tan_v, seg["id"], col, row)
+					continue
 				if gy < TerrainField.WATER_LEVEL + 0.8:
 					break
 				# steep slopes cannot be zoned
@@ -182,22 +213,25 @@ func generate_for_segment(net: RoadNetwork, seg: Dictionary) -> void:
 					break
 				if not _road_clear(net, p, seg["id"]):
 					break
-				var front: Vector3 = -right * float(side)
-				var c := {
-					"id": _next_id,
-					"pos": p,
-					"yaw": atan2(front.x, front.z),
-					"dir": tan_v,
-					"seg_id": seg["id"],
-					"side": side,
-					"col": col,
-					"row": row,
-					"zone": Zone.NONE,
-					"bid": -1
-				}
-				_next_id += 1
-				_insert(c)
+				_add_cell(p, right, side, tan_v, seg["id"], col, row)
 	version += 1
+
+func _add_cell(p: Vector3, right: Vector3, side: int, tan_v: Vector3, seg_id: int, col: int, row: int) -> void:
+	var front: Vector3 = -right * float(side)
+	var c := {
+		"id": _next_id,
+		"pos": p,
+		"yaw": atan2(front.x, front.z),
+		"dir": tan_v,
+		"seg_id": seg_id,
+		"side": side,
+		"col": col,
+		"row": row,
+		"zone": Zone.NONE,
+		"bid": -1
+	}
+	_next_id += 1
+	_insert(c)
 
 # Removes cells (from any segment) which now collide with the given road segments. Returns removed cell infos.
 func invalidate_near_segments(net: RoadNetwork, seg_ids: Array) -> Array:

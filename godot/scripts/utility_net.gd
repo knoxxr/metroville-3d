@@ -155,13 +155,25 @@ func access_of(sim: CitySimulation, b: Dictionary) -> Array:
 	_acc[bid] = res
 	return res
 
+# Largest building half-size (cached per building count)
+var _mh_n: int = -1
+var _mh: float = 0.0
+func _max_half(sim: CitySimulation) -> float:
+	if _mh_n != sim.buildings.size():
+		_mh_n = sim.buildings.size()
+		_mh = 0.0
+		for b in sim.buildings:
+			_mh = maxf(_mh, maxf(float(b["w"]), float(b["d"])) * 0.5)
+	return _mh
+
 # Resolves a line endpoint to graph keys. Priority: a plant / facility (within END_SNAP), a road,
 # another line's endpoint, then any building the point lies on.
 func _resolve(sim: CitySimulation, p: Vector3, self_id: int, kind: String) -> Array:
 	var best_d := INF
 	var best: Array = []
 	var inside: Array = []
-	for b in sim.buildings:
+	# only buildings whose footprint can reach within END_SNAP (spatial index; a metropolis has tens of thousands)
+	for b in sim.buildings_near(p, END_SNAP + _max_half(sim)):
 		var bp: Vector3 = b["pos"]
 		var d := Vector2(bp.x - p.x, bp.z - p.z).length() - maxf(float(b["w"]), float(b["d"])) * 0.5
 		if d >= END_SNAP:
