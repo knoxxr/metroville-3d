@@ -665,9 +665,13 @@ func _process(delta: float) -> void:
 
 	if _shot_frames_left > 0:
 		_shot_frames_left -= 1
-		if _shot_frames_left == 1 and (renderer.pending_builds() > 0 or renderer.pending_shadow_cells() > 0 or renderer.roads_rebuild_pending()):
-			# scripted screenshots: finish queued road areas and building meshes first
-			renderer.flush_all_road_areas()
+		if _shot_frames_left == 1 and renderer.roads_rebuild_pending():
+			# scripted screenshots: finish the streamed road areas first, a slice per frame (one giant upload
+			# overwhelms software renderers)
+			renderer.flush_all_road_areas(96)
+			_shot_frames_left = 2
+		elif _shot_frames_left == 1 and (renderer.pending_builds() > 0 or renderer.pending_shadow_cells() > 0):
+			# scripted screenshots: finish queued building meshes first
 			renderer.flush_build_queue(true)
 			renderer.flush_shadow_proxies(true)
 			_shot_frames_left = 4

@@ -595,16 +595,19 @@ func _sort_area_queue() -> void:
 	for k in keys:
 		_area_queue[k] = true
 
-# Scripted screenshots: every queued road area now
-func flush_all_road_areas() -> void:
+# Scripted screenshots: the queued road areas now (all of them, or at most max_areas, nearest first)
+func flush_all_road_areas(max_areas: int = 1 << 30) -> void:
 	_flush_roads()
-	while not _area_queue.is_empty() and _roads_sim != null:
+	_sort_area_queue()
+	var done := 0
+	while not _area_queue.is_empty() and _roads_sim != null and done < max_areas:
 		var areas: Dictionary = {}
 		for k in _area_queue.keys():
 			areas[k] = true
 			_area_queue.erase(k)
-			if areas.size() >= 64:
+			if areas.size() >= mini(64, max_areas - done):
 				break
+		done += areas.size()
 		_rebuild_areas(_roads_sim, areas)
 
 func _flush_road_areas() -> void:
