@@ -153,6 +153,11 @@ static func build(sim: CitySimulation) -> void:
 	sim.state["treasury"] = 25000000
 	sim.state["market"] = 1.5
 	sim.state["tax_res"] = 0.10
+	# residents and jobs of every building at its final level and occupancy (the per-building update runs in slices)
+	for b in sim.buildings:
+		if b["zoned"] and b["status"] == "active":
+			b["residents"] = int(b["cap_res"] * b["fill"])
+			b["jobs"] = int(b["cap_jobs"] * b["fill"] * sim._jobs_mult(b))
 	sim._recompute_maps()
 	sim._instant_tick()
 	var pop0 := float(sim.state["population"])
