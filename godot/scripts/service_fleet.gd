@@ -45,6 +45,10 @@ func busy_units(home_id: int) -> int:
 			n += 1
 	return n
 
+# Vehicles a station may run: its base fleet scaled by the service budget (at least one)
+static func unit_cap(sim: CitySimulation, btype: String) -> int:
+	return maxi(1, int(round(float(UNITS[btype]) * sim.budget_eff(CitySimulation.budget_cat(btype)))))
+
 func count(svc: String) -> int:
 	var n := 0
 	for u in units:
@@ -159,7 +163,7 @@ func _nearest_station(sim: CitySimulation, btype: String, to_n: int) -> Array:
 	for st in sim.buildings:
 		if st["type"] != btype or st["status"] != "active":
 			continue
-		if busy_units(int(st["id"])) >= int(UNITS[btype]):
+		if busy_units(int(st["id"])) >= unit_cap(sim, btype):
 			continue
 		var sn := node_of(sim, st)
 		if sn < 0:
@@ -339,7 +343,7 @@ func _refill_fleet(sim: CitySimulation) -> void:
 		if t == "landfill" and float(st.get("fill_amt", 0.0)) >= float(CitySimulation.BUILDING_SPECS["landfill"]["gar_store"]):
 			continue
 		var have := busy_units(int(st["id"]))
-		if have >= int(UNITS[t]):
+		if have >= unit_cap(sim, t):
 			continue
 		var sn := node_of(sim, st)
 		if sn < 0:

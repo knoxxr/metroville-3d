@@ -7,7 +7,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 42
+const EXPECTED_CHECKS := 50
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -32,6 +32,7 @@ func _init() -> void:
 	commute()
 	dust_scenario()
 	save_roundtrip()
+	stage1_controls()
 	ai_tools()
 	uiwang_map()
 	newyork_map()
@@ -228,6 +229,113 @@ func save_roundtrip() -> void:
 	check("save.buildings", s2.buildings.size() == sim.buildings.size(), "%d/%d" % [s2.buildings.size(), sim.buildings.size()])
 	check("save.loans_districts", (s2.state["loans"] as Array).size() == 1 and not s2.districts.find_by_name("저장동").is_empty())
 	check("save.utility", s2.util.lines.size() == sim.util.lines.size())
+
+# v1.14: junction signal override, per-service budgets, undo of road/zone/bulldoze/oneway/signal actions
+func stage1_controls() -> void:
+	var sim := demo()
+	sim.state["unlock_all"] = true
+	sim.state["treasury"] = 5000000
+	run_days(sim, 0.3)
+	# --- signals
+	var jn := -1
+	for nid in sim.roads.nodes.keys():
+		if sim.roads.can_control_signal(nid) and sim.roads.is_signalized(nid):
+			jn = nid
+			break
+	sim.set_signal_mode(jn, RoadNetwork.SIG_OFF)
+	var off_ok := jn >= 0 and not sim.roads.is_signalized(jn)
+	sim.set_signal_mode(jn, RoadNetwork.SIG_ON)
+	var r2 := RoadNetwork.new()
+	r2.from_dict(sim.roads.to_dict())
+	check("signal.modes", off_ok and sim.roads.is_signalized(jn) and r2.signal_mode(jn) == RoadNetwork.SIG_ON and r2.is_signalized(jn))
+	sim.set_signal_mode(jn, RoadNetwork.SIG_AUTO)
+	# --- budgets
+	sim.run_tick(0.0)
+	var up0 := int(sim.state["upkeep_services"])
+	var pow0 := float(sim.state.get("power_prod", 0.0))
+	for k in CitySimulation.BUDGET_KEYS:
+		sim.set_budget(k, 0.5)
+	sim.run_tick(0.0)
+	var up1 := int(sim.state["upkeep_services"])
+	var pow1 := float(sim.state.get("power_prod", 0.0))
+	check("budget.scales", up1 < up0 * 0.6 and (pow0 == 0.0 or pow1 < pow0), "upkeep %d→%d power %.0f→%.0f" % [up0, up1, pow0, pow1])
+	sim.set_budget("fire", 1.3)
+	var err := SaveSystem.save(sim, "ci_s1", {})
+	var s2 := CitySimulation.new()
+	SaveSystem.load_into(s2, "ci_s1", {})
+	SaveSystem.delete("ci_s1")
+	var s3 := CitySimulation.new()
+	s3.new_city()
+	check("budget.persist", err == "" and is_equal_approx(s2.budget("fire"), 1.3) and is_equal_approx(s2.budget("power"), 0.5) and is_equal_approx(s3.budget("fire"), 1.0))
+	for k in CitySimulation.BUDGET_KEYS:
+		sim.set_budget(k, 1.0)
+	# --- undo: road crossing an existing street (splits it, may clear buildings)
+	var undo := UndoStack.new(sim)
+	var sid := -1
+	for s in sim.roads.segments.values():
+		if int(s["type"]) == RoadNetwork.RoadType.TWO_LANE and float(s["length"]) > 80.0 and not s.get("regional", false) and int(s.get("elev", 0)) == 0 and not s["is_bridge"]:
+			sid = s["id"]
+			break
+	var sg: Dictionary = sim.roads.segments[sid]
+	var mid := sim.roads.sample_pos(sg, 0.5)
+	var dir := (sg["p2"] - sg["p1"]) as Vector3
+	var perp := Vector3(-dir.z, 0, dir.x).normalized()
+	var a := mid - perp * 70.0
+	var b := mid + perp * 70.0
+	var seg_ids := sim.roads.segments.keys()
+	seg_ids.sort()
+	var nb := sim.buildings.size()
+	var tr0 := int(sim.state["treasury"])
+	var rr := Rect2(Vector2(a.x, a.z), Vector2.ZERO).expand(Vector2(b.x, b.z)).grow(60.0)
+	var res: Dictionary = undo.single("도로 건설", rr, func(): return sim.build_road(a, b, RoadNetwork.RoadType.TWO_LANE))
+	var built := not res.is_empty() and sim.roads.segments.size() > seg_ids.size()
+	undo.undo()
+	var after := sim.roads.segments.keys()
+	after.sort()
+	check("undo.road", built and after == seg_ids and sim.buildings.size() == nb and int(sim.state["treasury"]) == tr0,
+		"built=%s segs %d/%d blds %d/%d ₩%d" % [built, after.size(), seg_ids.size(), sim.buildings.size(), nb, int(sim.state["treasury"]) - tr0])
+	# --- undo: bulldoze a zoned building, then oneway + signal toggles
+	var vic: Dictionary = {}
+	for x in sim.buildings:
+		if x["zoned"] and x["status"] == "active" and float(x["w"]) <= 30.0 and x["type"] != "apt_complex":
+			vic = x
+			break
+	var vid: int = vic["id"]
+	var vpos: Vector3 = vic["pos"]
+	undo.single("건물 철거", Rect2(vpos.x - 30, vpos.z - 30, 60, 60), func(): return sim.bulldoze_by_id(vid))
+	var gone := not sim._b_index.has(vid)
+	undo.undo()
+	check("undo.bulldoze", gone and sim._b_index.has(vid) and sim.get_building(vid)["type"] == vic["type"])
+	var sg2: Dictionary = sim.roads.segments[sid]
+	undo.single("일방통행", (sg2["aabb"] as Rect2).grow(4.0), func(): return sim.toggle_oneway(sid))
+	var ow_set := int(sim.roads.segments[sid].get("oneway", 0)) != 0
+	var jp: Vector3 = sim.roads.nodes[jn]["pos"]
+	undo.single("신호", Rect2(jp.x - 6, jp.z - 6, 12, 12), func(): return sim.cycle_signal_mode(jn))
+	var sig_set := sim.roads.signal_mode(jn) != RoadNetwork.SIG_AUTO
+	undo.undo()
+	undo.undo()
+	check("undo.oneway_signal", ow_set and sig_set and int(sim.roads.segments[sid].get("oneway", 0)) == 0 and sim.roads.signal_mode(jn) == RoadNetwork.SIG_AUTO)
+	# --- undo: zone painting
+	var cell_pos: Vector3 = vpos
+	var before := {}
+	for cid in sim.zones.query_radius(cell_pos, 20.0):
+		before[cid] = int(sim.zones.cells[cid]["zone"])
+	undo.begin("용도지역 해제")
+	undo.act(Rect2(cell_pos.x - 24, cell_pos.z - 24, 48, 48), func(): sim.paint_zone(cell_pos, 20.0, 0))
+	undo.commit()
+	var cleared := false
+	for cid in before.keys():
+		if int(before[cid]) != 0 and sim.zones.cells.has(cid) and int(sim.zones.cells[cid]["zone"]) == 0:
+			cleared = true
+	undo.undo()
+	var same := true
+	for cid in before.keys():
+		var c := sim.zones.cell_at(sim.zones.cells[cid]["pos"]) if sim.zones.cells.has(cid) else {}
+		if c.is_empty() or int(c["zone"]) != int(before[cid]):
+			same = false
+	check("undo.zone", cleared and same and not before.is_empty() and not undo.can_undo(), "%d cells" % before.size())
+	run_days(sim, 0.2)
+	check("undo.sim_stable", sim.buildings.size() > 0 and int(sim.state["population"]) > 0)
 
 # Real-city example map: terrain landmarks, city build, a day of simulation, save/load across maps
 func uiwang_map() -> void:

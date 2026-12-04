@@ -99,6 +99,9 @@ static func definitions() -> Array:
 		{"stops": pts}, ["stops"]))
 	defs.append(_fn("set_tax", "세율 설정 (%). 9~12%가 적정, 12% 초과 시 수요·행복도 급감.",
 		{"category": {"type": "string", "enum": TAX_KEYS.keys()}, "percent": {"type": "number", "description": "0~29"}}, ["category", "percent"]))
+	defs.append(_fn("set_budget", "서비스별 예산 배정 (50~150%). 유지비는 비례, 발전·처리 용량·차량 수는 완만하게(^0.7), 서비스 반경은 √예산으로 변함. 서비스: " + \
+		", ".join(CitySimulation.BUDGET_KEYS.map(func(k): return "%s=%s" % [k, CitySimulation.BUDGET_NAMES[k]])),
+		{"service": {"type": "string", "enum": CitySimulation.BUDGET_KEYS}, "percent": {"type": "number", "description": "50~150"}}, ["service", "percent"]))
 	defs.append(_fn("set_policy", "도시 정책 시행/폐지.", {"policy": {"type": "string", "enum": CitySimulation.POLICIES.keys()}, "enabled": {"type": "boolean"}}, ["policy", "enabled"]))
 	defs.append(_fn("buy_land", "좌표가 속한 1km×1km 토지 구역을 매입 (소유 토지와 맞닿아야 함). 소유하지 않은 땅에는 아무것도 지을 수 없습니다.", _xy(), ["x", "y"]))
 	defs.append(_fn("bulldoze", "반경 안의 건물 또는 도로를 철거. 사용자가 철거를 원할 때만 사용하세요.",
@@ -143,6 +146,7 @@ static func describe(name: String, args: Dictionary) -> String:
 		"build_metro_line": return "지하철 노선 건설 · 역 %d곳" % _pts(args.get("stations", [])).size()
 		"build_bus_line": return "버스 노선 개설 · 정류장 %d곳" % _pts(args.get("stops", [])).size()
 		"set_tax": return "세율 조정: %s %s%%" % [str(args.get("category", "")), str(args.get("percent", ""))]
+		"set_budget": return "예산 배정: %s %s%%" % [CitySimulation.BUDGET_NAMES.get(str(args.get("service", "")), str(args.get("service", ""))), str(args.get("percent", ""))]
 		"set_policy": return "정책 %s: %s" % ["시행" if args.get("enabled", true) else "폐지", CitySimulation.POLICIES.get(str(args.get("policy", "")), {}).get("name", str(args.get("policy", "")))]
 		"buy_land": return "토지 매입" + at
 		"bulldoze": return "철거 (%s)%s" % ["건물" if str(args.get("target", "")) == "buildings" else "도로", at]
@@ -181,6 +185,7 @@ func execute(name: String, args: Dictionary) -> Dictionary:
 		"build_metro_line": out = build_metro_line(args)
 		"build_bus_line": out = build_bus_line(args)
 		"set_tax": out = set_tax(args)
+		"set_budget": out = set_budget(args)
 		"set_policy": out = set_policy(args)
 		"buy_land": out = buy_land(args)
 		"bulldoze": out = bulldoze(args)
@@ -291,6 +296,7 @@ func get_city_status() -> Dictionary:
 		"river": river, "road_connection_points": conn, "road_length_m": int(road_len),
 		"buildings": counts, "building_problems": probs, "zone_cells": zc, "zoned_cells_without_building": empty_cells,
 		"unlocked": {"zones": unl_z, "roads": unl_r, "buildings": unl_b},
+		"service_budget_percent": _budget_pcts(),
 		"policies_on": (st["policies"] as Dictionary).keys(), "metro_lines": sim.metro_lines.size(), "bus_lines": sim.bus_lines.size(),
 		"bank": {"credit_grade": sim.credit_grade(), "debt": sim.total_debt(), "daily_repayment": int(st["upkeep_loans"]),
 			"loans": (st["loans"] as Array).map(func(l): return {"loan": l["id"], "days_left": int(l["left"]), "daily": int(l["daily"])})},
@@ -303,6 +309,12 @@ func get_city_status() -> Dictionary:
 			"garbage_reach_m": int(UtilityNet.GARBAGE_REACH)},
 		"utility_networks": {"power_grids_with_plants": int(st["power_grids"]), "buildings_off_grid": int(st["util_nogrid"]), "buildings_low_water_pressure": int(st["util_lowpress"]),
 			"sewage_out_of_plant_reach_m3": int(st["sewage_unserved"]), "lines": sim.util.lines.size(), "water_reach_m": int(UtilityNet.WATER_REACH), "sewer_reach_m": int(UtilityNet.SEWER_REACH)}}
+
+func _budget_pcts() -> Dictionary:
+	var o := {}
+	for k in CitySimulation.BUDGET_KEYS:
+		o[k] = int(round(sim.budget(k) * 100.0))
+	return o
 
 func _count_signals() -> int:
 	var n := 0
@@ -797,6 +809,15 @@ func set_tax(args: Dictionary) -> Dictionary:
 	sim.state[TAX_KEYS[k]] = p / 100.0
 	sim.run_tick(0.0)
 	return {"ok": true, "category": k, "percent": p, "summary": "%s 세율 %d%%" % [{"res": "주거", "com": "상업", "ind": "산업", "office": "업무"}[k], int(p)]}
+
+func set_budget(args: Dictionary) -> Dictionary:
+	var k := str(args.get("service", ""))
+	if not CitySimulation.BUDGET_KEYS.has(k):
+		return {"ok": false, "error": "service는 %s 중 하나입니다" % "/".join(CitySimulation.BUDGET_KEYS)}
+	var p := clampf(_num(args, "percent", 100.0), 50.0, 150.0)
+	sim.set_budget(k, p / 100.0)
+	return {"ok": true, "service": k, "percent": int(round(sim.budget(k) * 100.0)), "daily_upkeep": int(round(sim.budget_base_upkeep(k) * sim.budget(k))),
+		"summary": "%s 예산 %d%%" % [CitySimulation.BUDGET_NAMES[k], int(round(sim.budget(k) * 100.0))]}
 
 func set_policy(args: Dictionary) -> Dictionary:
 	var k := str(args.get("policy", ""))

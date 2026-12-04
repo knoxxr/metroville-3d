@@ -26,6 +26,17 @@ signal ai_chat_toggled
 signal ui_size_changed(idx: int)
 signal cancel_requested
 signal rotate_requested
+signal undo_requested
+var _btn_undo: Button
+var _econ_budget_box: VBoxContainer
+var _budget_rows := {}
+var _budget_total: Label
+var _budget_sync := false
+var _econ_set_tab: Callable
+
+func show_budget_tab() -> void:
+	if _econ_set_tab.is_valid():
+		_econ_set_tab.call(true)
 
 const ACCENT := Color(0.18, 0.66, 0.92)
 const PANEL_BG := Color(0.07, 0.10, 0.15, 0.93)
@@ -507,6 +518,18 @@ func _build_top_left() -> void:
 	var b_ai := _icon_btn("chat", Vector2(44, 44), "AI 도시계획 비서 · EXAONE·Claude·GPT·Gemini (T)", Color(0.32, 0.20, 0.55))
 	b_ai.pressed.connect(func(): ai_chat_toggled.emit())
 	hb.add_child(_reg(b_ai))
+	_btn_undo = _icon_btn("undo", Vector2(44, 44), "실행 취소 (Ctrl+Z)", Color(0.30, 0.34, 0.40))
+	_btn_undo.focus_mode = Control.FOCUS_NONE
+	_btn_undo.pressed.connect(func(): undo_requested.emit())
+	hb.add_child(_reg(_btn_undo))
+	set_undo_available(false)
+
+func set_undo_available(on: bool, label: String = "") -> void:
+	if _btn_undo == null:
+		return
+	_btn_undo.disabled = not on
+	_btn_undo.modulate = Color(1, 1, 1, 1.0 if on else 0.45)
+	_btn_undo.tooltip_text = ("실행 취소: %s (Ctrl+Z)" % label) if on and label != "" else "실행 취소 (Ctrl+Z)"
 
 func _build_news() -> void:
 	var cc := CenterContainer.new()
@@ -786,6 +809,9 @@ func _select_category(cat: String) -> void:
 			var ow := _item_card("oneway", "traffic", "일방통행", "₩%d" % CitySimulation.ONEWAY_COST, "도로를 클릭할 때마다 양방향 → 일방통행(정방향) → 일방통행(역방향) → 양방향\n일방통행은 교통 용량 +35%%, 대신 돌아가는 길이 생깁니다\n신호교차로(인도가 있는 3갈래 이상)는 신호 대기 시간이 경로에 반영됩니다")
 			ow.pressed.connect(func(): _pick_item("oneway"); tool_selected.emit("oneway", ""))
 			_tray_items.add_child(ow)
+			var sg := _item_card("signal", "signal", "교차로 신호", "무료", "3갈래 이상 교차로를 클릭할 때마다 자동 → 신호등 → 비신호(양보) → 자동\n신호등: 교대로 정지·출발 (대기 시간 발생)\n비신호: 좁은 도로 쪽 차량이 감속·양보하며 진입")
+			sg.pressed.connect(func(): _pick_item("signal"); tool_selected.emit("signal", ""))
+			_tray_items.add_child(sg)
 			var bs := _opt_button("straight", "straight", "직선 도로", not _curved)
 			bs.pressed.connect(func(): _curved = false; _refresh_opts(); road_curve_changed.emit(false))
 			var bc := _opt_button("curve", "curve", "곡선 도로 (시작 → 곡률점 → 끝)", _curved)
@@ -1070,6 +1096,42 @@ func _build_econ_panel() -> void:
 	x.pressed.connect(func(): _econ_panel.visible = false)
 	head.add_child(x)
 
+	# Tabs: 개요 (income/expense/taxes/bank) | 예산 배정 (per-service funding 50–150%)
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 6)
+	vb.add_child(tabs)
+	var outer := vb
+	vb = VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	outer.add_child(vb)
+	var bvb := VBoxContainer.new()
+	bvb.add_theme_constant_override("separation", 5)
+	bvb.visible = false
+	outer.add_child(bvb)
+	_econ_budget_box = bvb
+	var tab_main := Button.new()
+	var tab_bud := Button.new()
+	for pair in [[tab_main, "개요"], [tab_bud, "예산 배정"]]:
+		var tb: Button = pair[0]
+		tb.text = pair[1]
+		tb.custom_minimum_size = Vector2(110, 28)
+		tb.focus_mode = Control.FOCUS_NONE
+		tb.add_theme_font_size_override("font_size", 13)
+		tabs.add_child(tb)
+	var main_vb := vb
+	var set_tab := func(budget_tab: bool):
+		main_vb.visible = not budget_tab
+		bvb.visible = budget_tab
+		_style_btn(tab_main, BTN_BG if budget_tab else ACCENT, 6)
+		_style_btn(tab_bud, ACCENT if budget_tab else BTN_BG, 6)
+		if budget_tab and _sim != null:
+			_refresh_budget()
+	tab_main.pressed.connect(func(): set_tab.call(false))
+	tab_bud.pressed.connect(func(): set_tab.call(true))
+	set_tab.call(false)
+	_econ_set_tab = set_tab
+	_build_budget_tab(bvb)
+
 	var cols := HBoxContainer.new()
 	cols.add_theme_constant_override("separation", 20)
 	vb.add_child(cols)
@@ -1151,6 +1213,87 @@ func _build_econ_panel() -> void:
 		row.add_child(btn)
 		_econ_labels["loan_" + lid] = [lab, btn]
 
+const BUDGET_COLORS := {"power": Color(1.0, 0.82, 0.25), "water": Color(0.35, 0.70, 1.0), "garbage": Color(0.72, 0.62, 0.45),
+	"fire": Color(1.0, 0.42, 0.30), "police": Color(0.45, 0.60, 1.0), "health": Color(0.95, 0.45, 0.65),
+	"edu": Color(0.55, 0.85, 0.45), "transit": Color(0.35, 0.90, 0.80)}
+
+func _build_budget_tab(bvb: VBoxContainer) -> void:
+	var hint := _label("서비스별 예산 50–150%: 유지비가 비례해 변하고, 발전·처리 용량과 차량 수는 완만하게(^0.7), 서비스 반경은 √예산으로 변합니다.", 12, TEXT_DIM)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.custom_minimum_size.x = 620
+	bvb.add_child(hint)
+	for cat in CitySimulation.BUDGET_KEYS:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		bvb.add_child(row)
+		var nl := _label(CitySimulation.BUDGET_NAMES[cat], 13, BUDGET_COLORS.get(cat, Color.WHITE))
+		nl.custom_minimum_size.x = 82
+		row.add_child(nl)
+		var sl := HSlider.new()
+		sl.min_value = CitySimulation.BUDGET_MIN * 100.0
+		sl.max_value = CitySimulation.BUDGET_MAX * 100.0
+		sl.step = 5
+		sl.value = 100
+		sl.custom_minimum_size = Vector2(0, 26)
+		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sl.focus_mode = Control.FOCUS_NONE
+		row.add_child(sl)
+		var pl := _label("100%", 13)
+		pl.custom_minimum_size.x = 48
+		pl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		row.add_child(pl)
+		var ul := _label("-₩0", 12, TEXT_DIM)
+		ul.custom_minimum_size.x = 120
+		ul.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		row.add_child(ul)
+		var c: String = cat
+		sl.value_changed.connect(func(v: float):
+			pl.text = "%d%%" % int(round(v))
+			if _sim != null and not _budget_sync:
+				_sim.set_budget(c, v / 100.0)
+				_refresh_budget()
+		)
+		_budget_rows[cat] = [sl, pl, ul]
+	_budget_total = _label("", 13, Color(0.70, 0.88, 1.0))
+	bvb.add_child(_budget_total)
+	var reset := Button.new()
+	reset.text = "모두 100%로"
+	reset.custom_minimum_size = Vector2(120, 28)
+	reset.focus_mode = Control.FOCUS_NONE
+	reset.add_theme_font_size_override("font_size", 12)
+	reset.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_style_btn(reset, BTN_BG, 6)
+	reset.pressed.connect(func():
+		if _sim != null:
+			for k in CitySimulation.BUDGET_KEYS:
+				_sim.set_budget(k, 1.0)
+			_refresh_budget()
+	)
+	bvb.add_child(reset)
+
+func _refresh_budget() -> void:
+	if _sim == null or _econ_budget_box == null:
+		return
+	var base: Dictionary = _sim.budget_base_upkeeps()
+	var tot := 0.0
+	var tot_base := 0.0
+	_budget_sync = true
+	for cat in CitySimulation.BUDGET_KEYS:
+		var r: Array = _budget_rows[cat]
+		var bv: float = _sim.budget(cat)
+		var sl: HSlider = r[0]
+		if not is_equal_approx(sl.value, bv * 100.0):
+			sl.value = bv * 100.0
+		(r[1] as Label).text = "%d%%" % int(round(bv * 100.0))
+		(r[1] as Label).add_theme_color_override("font_color", Color(1.0, 0.55, 0.45) if bv < 0.95 else (Color(0.5, 0.95, 0.6) if bv > 1.05 else Color.WHITE))
+		var cost := float(base[cat]) * bv
+		tot += cost
+		tot_base += float(base[cat])
+		(r[2] as Label).text = "-₩%s/일" % _fmt_num(int(round(cost)))
+	_budget_sync = false
+	var d := int(round(tot - tot_base))
+	_budget_total.text = "서비스 유지비 합계 -₩%s/일  (100%% 기준 대비 %s₩%s)" % [_fmt_num(int(round(tot))), "+" if d >= 0 else "-", _fmt_num(absi(d))]
+
 func _econ_row(parent: VBoxContainer, name_s: String) -> Label:
 	var h := HBoxContainer.new()
 	parent.add_child(h)
@@ -1162,6 +1305,8 @@ func _econ_row(parent: VBoxContainer, name_s: String) -> Label:
 	return v
 
 func _refresh_econ(s: Dictionary) -> void:
+	if _econ_budget_box != null and _econ_budget_box.visible and _econ_panel.visible:
+		_refresh_budget()
 	for k in ["income_res", "income_com", "income_ind", "income_off", "income_transit"]:
 		(_econ_labels[k] as Label).text = "+₩" + _fmt_num(s[k])
 	for k in ["upkeep_roads", "upkeep_services", "upkeep_transit", "upkeep_policy", "upkeep_import", "upkeep_loans"]:
@@ -1940,7 +2085,7 @@ func _refresh_inspector(b: Dictionary) -> void:
 		lines.append("서비스 반경 %dm · 유지비 ₩%d/일" % [int(sp["radius"]), sp["upkeep"]])
 	if ServiceFleet.UNITS.has(b["type"]) and _sim != null:
 		var vname: String = {"fire": "소방차", "hospital": "구급차", "police": "순찰차", "landfill": "청소차", "incinerator": "청소차"}[b["type"]]
-		var line := "%s %d/%d대 운행 중" % [vname, _sim.fleet.busy_units(int(b["id"])), int(ServiceFleet.UNITS[b["type"]])]
+		var line := "%s %d/%d대 운행 중" % [vname, _sim.fleet.busy_units(int(b["id"])), ServiceFleet.unit_cap(_sim, b["type"])]
 		if b["type"] == "fire" and int(_sim.fleet.stats["fire_resp_n"]) > 0:
 			line += " · 도시 평균 출동 %d초" % int(_sim.fleet.avg("fire"))
 		if b["type"] == "hospital" and int(_sim.fleet.stats["ems_resp_n"]) > 0:

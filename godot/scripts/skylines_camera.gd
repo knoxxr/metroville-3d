@@ -164,7 +164,7 @@ func cancel_drags() -> void:
 func _process(delta: float) -> void:
 	var h := 0.0
 	var v := 0.0
-	var focus_ok := get_viewport().gui_get_focus_owner() == null
+	var focus_ok := get_viewport().gui_get_focus_owner() == null and not Input.is_key_pressed(KEY_CTRL) and not Input.is_key_pressed(KEY_META)
 	if focus_ok:
 		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): h -= 1.0
 		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): h += 1.0

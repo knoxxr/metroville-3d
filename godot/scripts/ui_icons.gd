@@ -267,6 +267,21 @@ static func draw_icon(ci: CanvasItem, key: String, c: Vector2, r: float, col: Co
 		"ground":
 			ci.draw_line(c + Vector2(-0.95, 0.3) * r, c + Vector2(0.95, 0.3) * r, col, lw * 2.0)
 			ci.draw_line(c + Vector2(-0.95, 0.75) * r, c + Vector2(0.95, 0.75) * r, dim, lw)
+		"signal":
+			ci.draw_rect(Rect2(c + Vector2(-0.42, -0.95) * r, Vector2(0.84, 1.55) * r), dim)
+			ci.draw_circle(c + Vector2(0, -0.6) * r, r * 0.2, Color(1.0, 0.3, 0.25))
+			ci.draw_circle(c + Vector2(0, -0.15) * r, r * 0.2, Color(1.0, 0.78, 0.2))
+			ci.draw_circle(c + Vector2(0, 0.3) * r, r * 0.2, Color(0.3, 1.0, 0.5))
+			ci.draw_line(c + Vector2(0, 0.6) * r, c + Vector2(0, 0.98) * r, col, lw * 1.4)
+		"undo":
+			ci.draw_arc(c + Vector2(0.08, 0.1) * r, r * 0.62, -PI * 0.5, PI * 0.75, 20, col, lw * 1.4)
+			ci.draw_colored_polygon(_p(c, r, [[-0.95, -0.52], [-0.2, -0.95], [-0.2, -0.1]]), col)
+		"budget":
+			for i in range(3):
+				var x := -0.6 + float(i) * 0.6
+				ci.draw_line(c + Vector2(x, -0.9) * r, c + Vector2(x, 0.9) * r, dim, lw)
+				var y: float = [0.35, -0.4, 0.1][i]
+				ci.draw_rect(Rect2(c + Vector2(x - 0.2, y - 0.14) * r, Vector2(0.4, 0.28) * r), col)
 		_:
 			ci.draw_circle(c, r * 0.6, col)
 

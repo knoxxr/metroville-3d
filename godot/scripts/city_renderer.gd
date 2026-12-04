@@ -2431,7 +2431,7 @@ func _roads_diff(net: RoadNetwork) -> Dictionary:
 		for sid in node["segments"]:
 			parts.append("%d:%s" % [sid, new_seg[sid][0]])
 		parts.sort()
-		new_node[node["id"]] = ["%s|%s" % [node["pos"], ",".join(parts)], _road_key(node["pos"])]
+		new_node[node["id"]] = ["%s|%s|%d" % [node["pos"], ",".join(parts), int(node.get("sig_mode", 0))], _road_key(node["pos"])]
 	var areas: Dictionary = {}
 	for sid in _seg_sig.keys():
 		if not new_seg.has(sid) or new_seg[sid][0] != _seg_sig[sid][0]:

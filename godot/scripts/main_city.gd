@@ -3,6 +3,7 @@ extends Node3D
 enum LightPreset { DAY, SUNSET, NIGHT, AUTO }
 
 var sim := CitySimulation.new()
+var undo := UndoStack.new(sim)   # Ctrl+Z history of player actions
 var renderer: CityRenderer
 var cam: SkylinesCamera
 var hud: SkylinesHUD
@@ -31,6 +32,7 @@ const REDEVELOP_R: float = 70.0
 const DISTRICT_R: float = 56.0
 var _uline_a: Vector3 = Vector3.INF
 var _peds_shot: bool = false   # screenshot preset: keep the camera on a walking pedestrian
+var _shot_hover := Vector3.INF  # screenshot preset: world point the virtual mouse hovers
 var _district_paint_id: int = 0
 const QUALITY_NAMES := ["낮음", "중간", "높음", "최고"]
 const SETTINGS_PATH := "user://settings.cfg"
@@ -147,13 +149,19 @@ func _ready() -> void:
 	hud.road_curve_changed.connect(func(c): _curved = c; _cancel_draw())
 	hud.road_elev_changed.connect(func(e): _elev = e)
 	hud.zone_brush_changed.connect(func(b): _brush = b)
-	hud.bulldoze_building_requested.connect(func(bid): sim.bulldoze_by_id(bid))
+	hud.bulldoze_building_requested.connect(func(bid):
+		var bb := sim.get_building(bid)
+		if not bb.is_empty():
+			undo.single("건물 철거", _rect_at(bb["pos"], 30.0), func(): return sim.bulldoze_by_id(bid))
+	)
+	hud.undo_requested.connect(_undo)
 	hud.event_clicked.connect(_focus_event)
 	hud.view_preset_requested.connect(func(p):
 		if p == "satellite": cam.set_satellite_overview()
 		else: cam.set_downtown_view()
 	)
 
+	sim.world_changed.connect(func(): undo.clear(); hud.set_undo_available(false))
 	sim.world_changed.connect(_on_world_changed)
 	sim.roads_changed.connect(func(): if not _busy: renderer.request_roads_rebuild(sim); _probe_dirty = true)
 	sim.roads_changed.connect(func(): renderer.mark_lines_dirty())
@@ -566,6 +574,9 @@ func _cancel_draw() -> void:
 	_draw_has_mid = false
 	_painting = 0
 	_bulldozing = false
+	if undo != null and undo.is_open():
+		undo.commit()
+		_after_undoable()
 	if renderer != null:
 		renderer.update_road_preview([])
 		renderer.show_snap_marker(Vector3.ZERO, false)
@@ -785,6 +796,8 @@ func _prof_geo(n: Node, c: Dictionary) -> void:
 
 func _update_hover() -> void:
 	_mouse_pos = get_viewport().get_mouse_position()
+	if _shot_hover != Vector3.INF:
+		_mouse_pos = cam.unproject_position(_shot_hover)
 	var over_ui := hud.is_pointer_over_ui(_mouse_pos)
 	if _map_mode:
 		renderer.hide_ghost()
@@ -919,6 +932,18 @@ func _update_hover() -> void:
 			else:
 				renderer.update_road_preview([])
 				hud.hide_tooltip()
+		"signal":
+			var jn := sim.roads.junction_near(_hover_world, 24.0)
+			if jn >= 0:
+				var jp: Vector3 = sim.roads.nodes[jn]["pos"]
+				var md := sim.roads.signal_mode(jn)
+				var col: Color = [Color(0.45, 0.75, 1.0, 0.45), Color(1.0, 0.35, 0.30, 0.45), Color(1.0, 0.85, 0.25, 0.45)][md]
+				renderer.show_brush(jp, 12.0, col)
+				var now := "신호등 운영 중" if sim.roads.is_signalized(jn) else "신호 없음"
+				hud.show_tooltip("교차로 신호: %s (%s)\n클릭: %s로 변경" % [RoadNetwork.SIG_MODE_NAMES[md], now, RoadNetwork.SIG_MODE_NAMES[(md + 1) % 3]], _mouse_pos)
+			else:
+				renderer.hide_brush()
+				hud.show_tooltip("3갈래 이상 교차로 위에 커서를 올리세요", _mouse_pos)
 		"bulldoze", "upgrade":
 			var b := _pick_building(_mouse_pos) if _tool == "bulldoze" else {}
 			var seg_id := -1
@@ -932,13 +957,14 @@ func _update_hover() -> void:
 			if not b.is_empty():
 				hud.show_tooltip("철거: %s" % CitySimulation.BUILDING_SPECS[b["type"]]["name"], _mouse_pos)
 				if _bulldozing:
-					sim.bulldoze_by_id(b["id"])
+					var bid: int = b["id"]
+					undo.act(_rect_at(b["pos"], 30.0), func(): sim.bulldoze_by_id(bid))
 			elif seg_id > 0:
 				var sg: Dictionary = sim.roads.segments[seg_id]
 				if _tool == "bulldoze":
 					hud.show_tooltip("도로 철거 (%dm) · 환급 25%%" % int(sg["length"]), _mouse_pos)
 					if _bulldozing:
-						sim.bulldoze_road(seg_id)
+						undo.act((sg["aabb"] as Rect2).grow(30.0), func(): sim.bulldoze_road(seg_id))
 				else:
 					var cost := sim.upgrade_cost(sg, _road_type)
 					hud.show_tooltip("%s → %s 확장 공사 · ₩%s" % [RoadNetwork.ROAD_SPECS[sg["type"]]["name"], RoadNetwork.ROAD_SPECS[_road_type]["name"], SkylinesHUD._fmt_num(cost)], _mouse_pos)
@@ -953,10 +979,17 @@ func _brush_radius() -> float:
 func _paint_at(pos: Vector3) -> void:
 	_last_paint_pos = pos
 	var z := 0 if _painting < 0 else int(_sub)
+	if not undo.is_open():
+		undo.begin("용도지역 해제" if z == 0 else "용도지역 지정")
 	if _brush == "fill":
-		sim.fill_zone(pos, z)
+		var fr := _rect_at(pos, 140.0)
+		var fc := sim.zones.cell_at(pos)
+		if not fc.is_empty() and sim.roads.segments.has(int(fc["seg_id"])):
+			fr = fr.merge((sim.roads.segments[int(fc["seg_id"])]["aabb"] as Rect2).grow(48.0))
+		undo.act(fr, func(): sim.fill_zone(pos, z))
 	else:
-		sim.paint_zone(pos, _brush_radius(), z)
+		var r := _brush_radius()
+		undo.act(_rect_at(pos, r + 4.0), func(): sim.paint_zone(pos, r, z))
 
 func _snap_road_point(pos: Vector3) -> Dictionary:
 	var near := sim.roads.find_nearest_node(pos, 12.0)
@@ -1056,6 +1089,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		_mouse_pos = event.position
 	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_Z and (event.ctrl_pressed or event.meta_pressed):
+			_undo()
+			return
 		match event.keycode:
 			KEY_SPACE: _set_speed(0.0 if _speed_mult > 0.0 else 1.0)
 			KEY_1: _set_speed(1.0)
@@ -1099,12 +1135,17 @@ func _unhandled_input(event: InputEvent) -> void:
 					var hit := _raycast_ground(mb.position)
 					if hit["hit"]:
 						_paint_at(hit["pos"])
+				else:
+					undo.commit()
+					_after_undoable()
 			return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
 		if not mb.pressed:
 			_painting = 0
 			_bulldozing = false
+			undo.commit()
+			_after_undoable()
 			if _tool == "inspect" and cam.left_drag_moved_px < 8.0:
 				var b := _pick_building(mb.position)
 				hud.show_inspector(b)
@@ -1125,9 +1166,16 @@ func _unhandled_input(event: InputEvent) -> void:
 				_painting = 1
 				_paint_at(hit["pos"])
 			"build":
-				sim.place_service(_sub, hit["pos"], _build_yaw)
+				var bt := _sub
+				var bp: Vector3 = hit["pos"]
+				var by := _build_yaw
+				var sp: Dictionary = CitySimulation.BUILDING_SPECS[bt]
+				undo.single("%s 건설" % sp["name"], _rect_at(bp, maxf(float(sp["w"]), float(sp["d"])) + 40.0), func(): return sim.place_service(bt, bp, by), true)
 			"complex":
-				sim.place_complex(_sub, hit["pos"], _build_yaw)
+				var cz := _sub
+				var cp: Vector3 = hit["pos"]
+				var cy := _build_yaw
+				undo.single("아파트 단지 계획", _rect_at(cp, 130.0), func(): return sim.place_complex(cz, cp, cy))
 			"redevelop":
 				sim.redevelop_at(hit["pos"], REDEVELOP_R)
 			"uline":
@@ -1136,7 +1184,7 @@ func _unhandled_input(event: InputEvent) -> void:
 						sim.notify.emit("발전·취수 시설, 도로 또는 다른 선의 끝에서 시작하세요", "error")
 					else:
 						_uline_a = hit["pos"]
-				elif sim.build_utility_line(_sub, _uline_a, hit["pos"]) == "":
+				elif str(undo.single("송전선·상수도관", _rect_at(hit["pos"], 10.0), func(): return sim.build_utility_line(_sub, _uline_a, hit["pos"]), true)) == "":
 					# chain: the next line starts where this one ended
 					_uline_a = hit["pos"]
 			"district":
@@ -1163,21 +1211,41 @@ func _unhandled_input(event: InputEvent) -> void:
 				_delete_line_at(hit["pos"])
 			"bulldoze":
 				_bulldozing = true
+				undo.begin("철거", true)
 				var b := _pick_building(mb.position)
+				var hp: Vector3 = hit["pos"]
 				if not b.is_empty():
-					sim.bulldoze_by_id(b["id"])
+					var bid: int = b["id"]
+					undo.act(_rect_at(b["pos"], 30.0), func(): sim.bulldoze_by_id(bid))
 				else:
-					sim.bulldoze_at(hit["pos"])
+					var br := _rect_at(hp, 30.0)
+					var onb := sim.roads.nearest_on_segments(hp, 12.0)
+					if not onb.is_empty():
+						br = br.merge((sim.roads.segments[onb["seg_id"]]["aabb"] as Rect2).grow(30.0))
+					undo.act(br, func(): sim.bulldoze_at(hp))
 				renderer.clear_hover(sim)
 			"oneway":
 				var on1 := sim.roads.nearest_on_segments(hit["pos"], 14.0)
 				if not on1.is_empty():
-					sim.toggle_oneway(on1["seg_id"])
+					var osid: int = on1["seg_id"]
+					undo.single("일방통행 변경", (sim.roads.segments[osid]["aabb"] as Rect2).grow(4.0), func(): return sim.toggle_oneway(osid))
+			"signal":
+				var jn := sim.roads.junction_near(hit["pos"], 24.0)
+				if jn >= 0:
+					var jp: Vector3 = sim.roads.nodes[jn]["pos"]
+					var m: int = undo.single("교차로 신호 변경", _rect_at(jp, 6.0), func(): return sim.cycle_signal_mode(jn))
+					if m >= 0:
+						hud.toast("교차로 신호: %s" % RoadNetwork.SIG_MODE_NAMES[m])
+				else:
+					hud.toast("3갈래 이상 교차로를 클릭하세요")
 			"upgrade":
 				var on := sim.roads.nearest_on_segments(hit["pos"], 14.0)
 				if not on.is_empty():
-					sim.upgrade_road(on["seg_id"], _road_type)
+					var usid: int = on["seg_id"]
+					var urt := _road_type
+					undo.single("도로 확장", (sim.roads.segments[usid]["aabb"] as Rect2).grow(40.0), func(): return sim.upgrade_road(usid, urt))
 					renderer.clear_hover(sim)
+		_after_undoable()
 
 func _road_click() -> void:
 	var pos := _hover_world
@@ -1190,11 +1258,40 @@ func _road_click() -> void:
 		_draw_has_mid = true
 	else:
 		var mid = _draw_mid if (_curved and _draw_has_mid) else null
-		var res := sim.build_road(_draw_start, pos, _road_type, mid, _elev)
+		var a := _draw_start
+		var rr := Rect2(Vector2(a.x, a.z), Vector2.ZERO).expand(Vector2(pos.x, pos.z))
+		if mid != null:
+			rr = rr.expand(Vector2(mid.x, mid.z))
+		var rt := _road_type
+		var ev := _elev
+		var res: Dictionary = undo.single("도로 건설", rr.grow(60.0), func(): return sim.build_road(a, pos, rt, mid, ev))
+		_after_undoable()
 		if not res.is_empty():
 			_draw_start = _snap_road_point(pos)["pos"]
 		_draw_has_mid = false
 		renderer.update_road_preview([])
+
+# x/z rectangle of half-size r around p (the area an action may touch, recorded for undo)
+static func _rect_at(p: Vector3, r: float) -> Rect2:
+	return Rect2(p.x - r, p.z - r, r * 2.0, r * 2.0)
+
+func _after_undoable() -> void:
+	hud.set_undo_available(undo.can_undo(), undo.last_label())
+
+# Ctrl+Z / undo button: revert the most recent player action
+func _undo() -> void:
+	if _busy:
+		return
+	_cancel_draw()
+	_painting = 0
+	_bulldozing = false
+	var label := undo.undo()
+	renderer.clear_hover(sim)
+	hud.set_undo_available(undo.can_undo())
+	if label == "":
+		hud.toast("되돌릴 작업이 없습니다")
+	else:
+		hud.toast("실행 취소: %s" % label)
 
 # Ray-vs-oriented-box picking so tall towers can be clicked anywhere on their facade
 func _pick_building(screen_pos: Vector2) -> Dictionary:
@@ -1931,6 +2028,37 @@ func _parse_cli_screenshot_args() -> void:
 				if best > 0:
 					cam.target = sim.roads.nodes[best]["pos"] + Vector3(0, 2, 0)
 				cam.yaw_deg = float(OS.get_environment("MV_YAW")) if OS.has_environment("MV_YAW") else 35.0; cam.pitch_deg = float(OS.get_environment("MV_PITCH")) if OS.has_environment("MV_PITCH") else 68.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 110.0
+				_speed_mult = 0.0
+			"--preset=budget":
+				sim.set_budget("power", 0.8)
+				sim.set_budget("police", 1.25)
+				sim.set_budget("transit", 1.4)
+				sim.set_budget("garbage", 0.6)
+				var vb: Dictionary = {}
+				for b in sim.buildings:
+					if b["zoned"]:
+						vb = b
+						break
+				if not vb.is_empty():
+					var vid: int = vb["id"]
+					undo.single("건물 철거", _rect_at(vb["pos"], 30.0), func(): return sim.bulldoze_by_id(vid))
+					_after_undoable()
+				hud.toggle_econ_panel()
+				hud.show_budget_tab()
+			"--preset=signal":
+				var cc2 := Vector3(TerrainField.WORLD_CENTER, 0, TerrainField.WORLD_CENTER)
+				var js: Array = sim.roads.nodes.keys().filter(func(n): return sim.roads.can_control_signal(n))
+				js.sort_custom(func(a, b): return sim.roads.nodes[a]["pos"].distance_to(cc2) < sim.roads.nodes[b]["pos"].distance_to(cc2))
+				if js.size() > 1:
+					sim.set_signal_mode(js[1], RoadNetwork.SIG_OFF)
+					undo.single("교차로 신호 변경", _rect_at(sim.roads.nodes[js[0]]["pos"], 6.0), func(): return sim.set_signal_mode(js[0], RoadNetwork.SIG_ON))
+					_after_undoable()
+					cam.target = sim.roads.nodes[js[0]]["pos"] + Vector3(0, 2, 0)
+					_shot_hover = sim.roads.nodes[js[0]]["pos"]
+				hud._select_category("roads")
+				hud._pick_item("signal")
+				_on_tool_selected("signal", "")
+				cam.yaw_deg = 35.0; cam.pitch_deg = 52.0; cam.distance = 150.0
 				_speed_mult = 0.0
 			"--preset=farm", "--preset=pavilion", "--preset=bikepath":
 				var key: String = {"--preset=farm": "farm", "--preset=pavilion": "pavilion", "--preset=bikepath": "path"}[arg]

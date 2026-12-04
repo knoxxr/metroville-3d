@@ -61,7 +61,7 @@ func clear() -> void:
 func to_dict() -> Dictionary:
 	var ns: Array = []
 	for n in nodes.values():
-		ns.append([n["id"], n["pos"].x, n["pos"].y, n["pos"].z, n["hw_conn"]])
+		ns.append([n["id"], n["pos"].x, n["pos"].y, n["pos"].z, n["hw_conn"], int(n.get("sig_mode", SIG_AUTO))])
 	var ss: Array = []
 	for g in segments.values():
 		ss.append([g["id"], g["start_id"], g["end_id"], g["p1"].x, g["p1"].y, g["p1"].z, g["p2"].x, g["p2"].y, g["p2"].z,
@@ -72,6 +72,8 @@ func from_dict(d: Dictionary) -> void:
 	clear()
 	for n in d.get("nodes", []):
 		var node := {"id": int(n[0]), "pos": Vector3(n[1], n[2], n[3]), "hw_conn": bool(n[4]), "segments": [] as Array[int]}
+		if n.size() > 5 and int(n[5]) != SIG_AUTO:
+			node["sig_mode"] = int(n[5])
 		nodes[node["id"]] = node
 	for g in d.get("segments", []):
 		var sid := int(g[0])
@@ -362,6 +364,52 @@ func add_segment(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid
 	if elev != 0:
 		_refresh_ramps([n_start["id"], n_end["id"]])
 	return s
+
+# ---------------------------------------------------------------------------
+# Undo support: plain copies of segments / nodes, re-inserted later with their original ids
+# ---------------------------------------------------------------------------
+static func seg_record(seg: Dictionary) -> Dictionary:
+	return {"id": seg["id"], "start_id": seg["start_id"], "end_id": seg["end_id"], "p1": seg["p1"], "p2": seg["p2"],
+		"type": seg["type"], "is_bridge": seg["is_bridge"], "elev": int(seg.get("elev", 0)), "oneway": int(seg.get("oneway", 0)),
+		"regional": bool(seg.get("regional", false))}
+
+static func node_record(node: Dictionary) -> Dictionary:
+	return {"id": node["id"], "pos": node["pos"], "hw_conn": node["hw_conn"], "sig_mode": int(node.get("sig_mode", SIG_AUTO))}
+
+func restore_node(rec: Dictionary) -> Dictionary:
+	var nid: int = rec["id"]
+	if nodes.has(nid):
+		return nodes[nid]
+	var node := {"id": nid, "pos": rec["pos"], "hw_conn": rec["hw_conn"], "segments": [] as Array[int]}
+	if int(rec.get("sig_mode", SIG_AUTO)) != SIG_AUTO:
+		node["sig_mode"] = int(rec["sig_mode"])
+	nodes[nid] = node
+	_next_node_id = maxi(_next_node_id, nid + 1)
+	return node
+
+# Both end nodes must exist (restore_node them first)
+func restore_segment(rec: Dictionary) -> Dictionary:
+	var sid: int = rec["id"]
+	if segments.has(sid):
+		return segments[sid]
+	if not nodes.has(rec["start_id"]) or not nodes.has(rec["end_id"]):
+		return {}
+	var seg := {"id": sid, "start_id": rec["start_id"], "end_id": rec["end_id"], "p1": rec["p1"], "p2": rec["p2"],
+		"type": rec["type"], "is_bridge": rec["is_bridge"], "elev": rec["elev"], "length": 0.0, "traffic": 0.0, "congestion": 0.0}
+	if int(rec.get("oneway", 0)) != 0:
+		seg["oneway"] = int(rec["oneway"])
+	if rec.get("regional", false):
+		seg["regional"] = true
+	segments[sid] = seg
+	nodes[seg["start_id"]]["segments"].append(sid)
+	nodes[seg["end_id"]]["segments"].append(sid)
+	_next_seg_id = maxi(_next_seg_id, sid + 1)
+	_make_poly(seg)
+	_index_seg(seg, true)
+	return seg
+
+func refresh_ramps(node_ids: Array) -> void:
+	_refresh_ramps(node_ids)
 
 func remove_segment(seg_id: int) -> void:
 	if not segments.has(seg_id):
@@ -797,12 +845,64 @@ func set_oneway(sid: int, ow: int) -> void:
 
 # Junctions of ground-level streets with sidewalks get traffic lights when they are crossroads (4+ arms)
 # or involve an avenue; small 2-lane T-junctions are yield-controlled. Expressway ramps never have lights.
+# The player can override this per junction (sig_mode): SIG_ON forces lights, SIG_OFF makes it a yield junction.
+const SIG_AUTO := 0
+const SIG_ON := 1
+const SIG_OFF := 2
+const SIG_MODE_NAMES := {0: "자동", 1: "신호등", 2: "비신호 (양보)"}
+
+func signal_mode(nid: int) -> int:
+	return int(nodes.get(nid, {}).get("sig_mode", SIG_AUTO))
+
+# Only at-grade junctions of 3+ arms that are not motorway connections can be controlled
+func can_control_signal(nid: int) -> bool:
+	var node: Dictionary = nodes.get(nid, {})
+	if node.is_empty() or node["hw_conn"] or (node["segments"] as Array).size() < 3:
+		return false
+	for sid in node["segments"]:
+		var sg: Dictionary = segments.get(sid, {})
+		if not sg.is_empty() and not sg["is_bridge"] and int(sg.get("elev", 0)) == 0 and int(sg["type"]) != RoadType.SIX_LANE_HIGHWAY:
+			return true
+	return false
+
+func set_signal_mode(nid: int, mode: int) -> void:
+	if not nodes.has(nid):
+		return
+	var node: Dictionary = nodes[nid]
+	if mode == SIG_AUTO:
+		node.erase("sig_mode")
+	else:
+		node["sig_mode"] = mode
+	node.erase("_sig")
+	node.erase("_grp")
+
+# Junction (3+ arms) nearest to pos within r, or -1
+func junction_near(pos: Vector3, r: float) -> int:
+	var best := -1
+	var best_d := r
+	var p2 := Vector2(pos.x, pos.z)
+	for seg in segments_near(Rect2(p2 - Vector2(r, r), Vector2(r, r) * 2.0)):
+		for nid in [seg["start_id"], seg["end_id"]]:
+			var node: Dictionary = nodes.get(nid, {})
+			if node.is_empty() or not can_control_signal(nid):
+				continue
+			var d := Vector2(node["pos"].x, node["pos"].z).distance_to(p2)
+			if d < best_d:
+				best_d = d
+				best = nid
+	return best
+
 func is_signalized(nid: int) -> bool:
 	var node: Dictionary = nodes.get(nid, {})
 	if node.is_empty() or node["hw_conn"]:
 		return false
 	var segs: Array = node["segments"]
 	if segs.size() < 3:
+		return false
+	var mode := int(node.get("sig_mode", SIG_AUTO))
+	if mode == SIG_ON:
+		return true
+	if mode == SIG_OFF:
 		return false
 	var cache: Array = node.get("_sig", [])
 	if cache.size() == 2 and int(cache[0]) == _sig_key(segs):

@@ -312,6 +312,7 @@ func _reset_state() -> void:
 		"old_buildings": 0,
 		"env_grace": 0,
 		"policies": {},
+		"budgets": {},   # service -> funding 0.5..1.5 (absent = 100%)
 		"upkeep_policy": 0,
 		"svc_scale": 1.0, "outside_jobs": 0, "lot_scale": 1, "util_scale": 1.0, "garbage_export": 0.0, "import_cap": IMPORT_CAP, "res_density": 1.0, "job_density": 1.0,
 		"upkeep_lines": 0, "util_nogrid": 0, "util_lowpress": 0, "power_grids": 0, "sewage_unserved": 0.0,
@@ -1344,6 +1345,24 @@ func set_oneway(sid: int, ow: int) -> int:
 	roads_changed.emit()
 	return ow
 
+# 교차로 신호 제어: auto → forced traffic lights → forced yield (no lights) → auto
+func cycle_signal_mode(nid: int) -> int:
+	if not roads.nodes.has(nid):
+		return -1
+	if not roads.can_control_signal(nid):
+		notify.emit("3갈래 이상 지상 교차로에서만 신호를 바꿀 수 있습니다", "error")
+		return -1
+	var nxt := (roads.signal_mode(nid) + 1) % 3
+	return set_signal_mode(nid, nxt)
+
+func set_signal_mode(nid: int, mode: int) -> int:
+	if not roads.can_control_signal(nid):
+		return -1
+	roads.set_signal_mode(nid, clampi(mode, 0, 2))
+	_sig_q.clear()
+	roads_changed.emit()
+	return roads.signal_mode(nid)
+
 func bulldoze_by_id(bid: int) -> bool:
 	if not _b_index.has(bid):
 		return false
@@ -1579,7 +1598,7 @@ func _recompute_maps() -> void:
 		var spec: Dictionary = BUILDING_SPECS[b["type"]]
 		if spec.has("svc"):
 			var key: String = spec["svc"]
-			_splat(key, bp, float(spec["radius"]) * float(state.get("svc_scale", 1.0)), 1.0 if key != "park" else (0.7 if b["type"] == "park" else 1.0), key == "park")
+			_splat(key, bp, float(spec["radius"]) * float(state.get("svc_scale", 1.0)) * budget_reach(budget_cat(b["type"])), 1.0 if key != "park" else (0.7 if b["type"] == "park" else 1.0), key == "park")
 		if b["type"] == "ind" and b["status"] == "active":
 			_splat("poll", bp, 70.0 + 10.0 * float(b["level"]), 0.32 * _poll_mult(b), true)
 		if spec.has("nimby") and b["status"] == "active":
@@ -1993,7 +2012,10 @@ func find_bus_line_near(pos: Vector3, r: float = 40.0) -> Dictionary:
 	return {}
 
 func _bus_count(l: Dictionary) -> int:
-	return clampi(int(float(l["length"]) / 900.0) + 1, 2, 10) if l["ok"] else 0
+	if not l["ok"]:
+		return 0
+	var base := clampi(int(float(l["length"]) / 900.0) + 1, 2, 10)
+	return clampi(int(round(float(base) * budget_eff("transit"))), 1, 14)
 
 # Loop route through all stops and back to the first, rebuilt whenever the road network changes
 func _route_bus_line(l: Dictionary) -> void:
@@ -2080,13 +2102,17 @@ func _splat_transit() -> void:
 		for p in l["stops"]:
 			_splat("bus", p, BUS_RADIUS, 1.0, false)
 
-func transit_upkeep() -> int:
+func _transit_base_upkeep() -> float:
 	var up := 0.0
 	for l in metro_lines:
 		up += metro_line_length(l) / 10.0 * METRO_TRACK_UPKEEP_10M
 	for l in bus_lines:
-		up += float(_bus_count(l) * BUS_UPKEEP)
-	return int(up)
+		if l["ok"]:
+			up += float(clampi(int(float(l["length"]) / 900.0) + 1, 2, 10) * BUS_UPKEEP)
+	return up
+
+func transit_upkeep() -> int:
+	return int(_transit_base_upkeep() * budget("transit"))
 
 # ---------------------------------------------------------------------------
 # Scenarios
@@ -2252,6 +2278,90 @@ func set_policy(k: String, on: bool) -> bool:
 
 func old_days() -> int:
 	return 60 if policy("redevelop_ease") else OLD_DAYS
+
+# ---------------------------------------------------------------------------
+# Service budgets (예산 배정): each service can be funded at 50–150%.
+# Upkeep scales linearly with the budget; output / capacity / fleet with budget^0.7 (overfunding has
+# diminishing returns, underfunding saves more than it loses) and coverage radius with √budget (area ∝ budget).
+# ---------------------------------------------------------------------------
+const BUDGET_KEYS := ["power", "water", "garbage", "fire", "police", "health", "edu", "transit"]
+const BUDGET_NAMES := {"power": "전력", "water": "상하수도", "garbage": "쓰레기", "fire": "소방", "police": "치안",
+	"health": "의료·복지", "edu": "교육", "transit": "대중교통"}
+const BUDGET_MIN := 0.5
+const BUDGET_MAX := 1.5
+const _SVC_BUDGET := {"fire": "fire", "police": "police", "health": "health", "welfare": "health", "edu": "edu", "drain": "water"}
+static var _bcat_cache: Dictionary = {}
+
+# Budget category of a building type ("" = not budgeted: zoned buildings, parks & landmarks)
+static func budget_cat(btype: String) -> String:
+	if _bcat_cache.has(btype):
+		return _bcat_cache[btype]
+	var sp: Dictionary = BUILDING_SPECS.get(btype, {})
+	var c := ""
+	if sp.has("gar"):
+		c = "garbage"
+	elif sp.has("svc"):
+		c = _SVC_BUDGET.get(sp["svc"], "")
+	elif float(sp.get("pow", 0.0)) > 0.0:
+		c = "power"
+	elif float(sp.get("wat", 0.0)) > 0.0 or sp.has("sew") or sp.get("reservoir", false):
+		c = "water"
+	elif sp.get("transit", "") != "":
+		c = "transit"
+	_bcat_cache[btype] = c
+	return c
+
+func budget(cat: String) -> float:
+	if cat == "":
+		return 1.0
+	return clampf(float((state["budgets"] as Dictionary).get(cat, 1.0)), BUDGET_MIN, BUDGET_MAX)
+
+func budget_eff(cat: String) -> float:
+	return pow(budget(cat), 0.7)
+
+func budget_reach(cat: String) -> float:
+	return sqrt(budget(cat))
+
+func set_budget(cat: String, v: float) -> void:
+	if not BUDGET_KEYS.has(cat):
+		return
+	var b: Dictionary = state["budgets"]
+	var nv := clampf(snappedf(v, 0.05), BUDGET_MIN, BUDGET_MAX)
+	if absf(nv - budget(cat)) < 0.001:
+		return
+	if absf(nv - 1.0) < 0.001:
+		b.erase(cat)
+	else:
+		b[cat] = nv
+	if cat == "transit":
+		_respawn_buses()
+		transit_version += 1
+	_maps_dirty = true
+	_instant_tick()
+
+# Daily upkeep a category's facilities would cost at 100% (shown next to the sliders)
+func budget_base_upkeep(cat: String) -> int:
+	var s := 0.0
+	for b in buildings:
+		if budget_cat(b["type"]) == cat:
+			s += float(BUILDING_SPECS[b["type"]]["upkeep"])
+	if cat == "transit":
+		s += _transit_base_upkeep()
+	return int(s)
+
+# All categories in one pass over the buildings (the budget tab refreshes every tick)
+func budget_base_upkeeps() -> Dictionary:
+	var out := {}
+	for k in BUDGET_KEYS:
+		out[k] = 0.0
+	for b in buildings:
+		var c := budget_cat(b["type"])
+		if c != "":
+			out[c] += float(BUILDING_SPECS[b["type"]]["upkeep"])
+	out["transit"] += _transit_base_upkeep()
+	for k in BUDGET_KEYS:
+		out[k] = int(out[k])
+	return out
 
 # ---------------------------------------------------------------------------
 # Calendar & seasons
@@ -2832,6 +2942,9 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var pg_use: Dictionary = {}
 	var wg_prod: Dictionary = {}
 	var wg_use: Dictionary = {}
+	var eff_pow := budget_eff("power")
+	var eff_wat := budget_eff("water")
+	var eff_gar := budget_eff("garbage")
 	for b in buildings:
 		if b["status"] == "building" or b["status"] == "planned" or b.get("decor", false):
 			continue
@@ -2840,9 +2953,9 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		var sp: Dictionary = BUILDING_SPECS[b["type"]]
 		var on: float = 0.0 if (b["status"] == "abandoned" or b["status"] == "burning" or b["status"] == "flooded") else 1.0
 		if sp.has("gar") and on > 0.0 and (not sp.has("gar_store") or float(b["fill_amt"]) < float(sp["gar_store"])):
-			gar_cap += sp["gar"] * us
+			gar_cap += sp["gar"] * us * eff_gar
 		if sp.has("sew") and on > 0.0:
-			sew_cap += sp["sew"] * us
+			sew_cap += sp["sew"] * us * eff_wat
 		var occ: float = maxf(0.25, b["fill"]) if b["zoned"] else 1.0
 		if sp.get("complex", false):
 			occ *= float(b["area_mul"])
@@ -2850,14 +2963,15 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		var wg: int = b["wg"]
 		var lvm := on * occ * (1.0 + 0.25 * float(b["level"] - 1))
 		if sp["pow"] > 0.0:
-			p_prod += sp["pow"] * us
-			pg_prod[pg] = float(pg_prod.get(pg, 0.0)) + float(sp["pow"]) * on * us
+			var pe: float = eff_pow if not sp.has("gar") else 1.0
+			p_prod += sp["pow"] * us * pe
+			pg_prod[pg] = float(pg_prod.get(pg, 0.0)) + float(sp["pow"]) * on * us * pe
 		else:
 			p_use += -sp["pow"] * lvm
 			pg_use[pg] = float(pg_use.get(pg, 0.0)) - float(sp["pow"]) * lvm
 		if sp["wat"] > 0.0:
-			w_prod += sp["wat"] * us
-			wg_prod[wg] = float(wg_prod.get(wg, 0.0)) + float(sp["wat"]) * on * us
+			w_prod += sp["wat"] * us * eff_wat
+			wg_prod[wg] = float(wg_prod.get(wg, 0.0)) + float(sp["wat"]) * on * us * eff_wat
 		else:
 			var wu: float = -sp["wat"] * lvm
 			w_use += wu
@@ -2913,7 +3027,10 @@ func run_tick(tick_dt: float = 0.0) -> void:
 
 	var acc := {"pop": 0, "jobs": 0, "com_jobs": 0, "ind_jobs": 0, "off_jobs": 0, "ind_goods": 0.0, "com_demand": 0.0,
 		"r_base": 0.0, "c_base": 0.0, "i_base": 0.0, "o_base": 0.0, "happy_sum": 0.0, "happy_n": 0, "lv_sum": 0.0, "lv_n": 0, "transit_pop": 0.0}
-	var svc_upkeep := 0
+	var svc_upkeep_f := 0.0
+	var bmul := {"": 1.0}
+	for k in BUDGET_KEYS:
+		bmul[k] = budget(k)
 	var to_remove: Array[int] = []
 	# Large cities: each zoned building runs its detailed update every `slices` ticks (with a scaled timestep)
 	var slices := maxi(1, int(ceil(float(buildings.size()) / 1500.0)))
@@ -2924,7 +3041,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 
 	for b in buildings:
 		var sp: Dictionary = BUILDING_SPECS[b["type"]]
-		svc_upkeep += sp["upkeep"]
+		svc_upkeep_f += float(sp["upkeep"]) * float(bmul[budget_cat(b["type"])])
 		if b["status"] == "planned":
 			# Planned complexes break ground once the housing market is hot enough
 			if tick_dt > 0.0 and is_zone_unlocked(ZoneGrid.Zone.RES_HIGH) and float(state["demand_r"]) >= 0.32 and rng.randf() < 0.06 * tick_dt:
@@ -3183,6 +3300,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			push_news("버려진 건물이 붕괴되어 철거되었습니다.", bb["pos"], -1, "warn")
 		_remove_building(bid, true)
 
+	var svc_upkeep := int(round(svc_upkeep_f))
 	# Road upkeep
 	var road_upkeep := 0
 	for seg in roads.segments.values():
@@ -3239,7 +3357,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["avg_land_value"] = lv_sum / float(lv_n) if lv_n > 0 else 0.0
 
 	# Public transit: mode share from residents within walking distance of stations & stops
-	var share := clampf(MAX_TRANSIT_SHARE * float(acc["transit_pop"]) / float(pop), 0.0, MAX_TRANSIT_SHARE) if pop > 0 else 0.0
+	var share := clampf(MAX_TRANSIT_SHARE * float(acc["transit_pop"]) / float(pop) * budget_reach("transit"), 0.0, MAX_TRANSIT_SHARE) if pop > 0 else 0.0
 	if policy("transit_free") and share > 0.0:
 		share = minf(0.75, share + 0.12)
 	var riders := int(float(emp) * share * 2.0 + float(pop - workforce) * share * 0.6)
@@ -3833,6 +3951,21 @@ func _update_vehicles(dt: float) -> void:
 	for v in buses:
 		_step_vehicle(v, dt, 2.0, nids)
 
+# True when `seg` enters unsignalised junction nid as the lesser road (narrower than some other arm)
+func _minor_approach(nid: int, seg: Dictionary) -> bool:
+	var node: Dictionary = roads.nodes.get(nid, {})
+	if node.is_empty() or node["hw_conn"]:
+		return false
+	var arms: Array = node["segments"]
+	if arms.size() < 3 or roads.is_signalized(nid):
+		return false
+	var lanes: int = RoadNetwork.ROAD_SPECS[seg["type"]]["lanes"]
+	for sid in arms:
+		var o: Dictionary = roads.segments.get(sid, {})
+		if not o.is_empty() and int(RoadNetwork.ROAD_SPECS[o["type"]]["lanes"]) > lanes:
+			return true
+	return false
+
 func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) -> void:
 	if not roads.segments.has(v["seg_id"]):
 		return
@@ -3868,6 +4001,9 @@ func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) ->
 				signal_waits += 1
 		else:
 			v.erase("qslot")
+			# Yield junction: traffic from the minor road eases off before crossing the major one
+			if float(v["t"]) > 0.82 and _minor_approach(end_n, seg):
+				v["t"] = t_prev + (float(v["t"]) - t_prev) * 0.55
 	var exact := true
 	if pose_near_r2 < INF:
 		var vp: Vector3 = v["pos"]
