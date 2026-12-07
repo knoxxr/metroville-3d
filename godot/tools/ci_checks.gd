@@ -7,7 +7,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 50
+const EXPECTED_CHECKS := 57
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -33,6 +33,8 @@ func _init() -> void:
 	dust_scenario()
 	save_roundtrip()
 	stage1_controls()
+	audio_synth()
+	mobile_large_city()
 	ai_tools()
 	uiwang_map()
 	newyork_map()
@@ -336,6 +338,83 @@ func stage1_controls() -> void:
 	check("undo.zone", cleared and same and not before.is_empty() and not undo.can_undo(), "%d cells" % before.size())
 	run_days(sim, 0.2)
 	check("undo.sim_stable", sim.buildings.size() > 0 and int(sim.state["population"]) > 0)
+
+# v1.15: synthesized sound effects & seamless ambience loops, ambience mix rule, audio settings persistence
+static func _pcm(w: AudioStreamWAV, i: int) -> float:
+	return float(w.data.decode_s16(i * 2)) / 32000.0
+
+func audio_synth() -> void:
+	var t0 := Time.get_ticks_msec()
+	var ok := true
+	var info := ""
+	for n in GameAudio.SFX_NAMES:
+		var w := GameAudio.make_sfx(n)
+		var peak := 0.0
+		for i in range(0, w.data.size() / 2, 3):
+			peak = maxf(peak, absf(_pcm(w, i)))
+		if w.data.size() < 1000 or peak < 0.05 or peak > 1.0:
+			ok = false
+			info += " %s peak=%.2f" % [n, peak]
+	check("audio.sfx", ok, "%d effects%s" % [GameAudio.SFX_NAMES.size(), info])
+	var t1 := Time.get_ticks_msec()
+	var seam := true
+	info = ""
+	for n in GameAudio.AMB_NAMES:
+		var w := GameAudio.make_ambience(n)
+		var cnt := w.data.size() / 2
+		var peak := 0.0
+		var step := 0.0
+		for i in range(1, cnt):
+			var a := _pcm(w, i)
+			peak = maxf(peak, absf(a))
+			step = maxf(step, absf(a - _pcm(w, i - 1)))
+		var jump := absf(_pcm(w, 0) - _pcm(w, cnt - 1))
+		if w.loop_mode != AudioStreamWAV.LOOP_FORWARD or w.loop_end != cnt or peak < 0.02 or jump > step + 0.02:
+			seam = false
+		info += " %s(peak %.2f seam %.3f)" % [n, peak, jump]
+	check("audio.ambience_loops", seam, "%s · synth %d+%d ms" % [info, t1 - t0, Time.get_ticks_msec() - t1])
+	var close_day := GameAudio.ambience_mix(120.0, 13.0, 0.8, false)
+	var far_day := GameAudio.ambience_mix(3000.0, 13.0, 0.8, false)
+	var close_night := GameAudio.ambience_mix(120.0, 1.0, 0.2, false)
+	var paused := GameAudio.ambience_mix(120.0, 13.0, 0.8, true)
+	check("audio.mix", close_day["traffic"] > far_day["traffic"] and far_day["wind"] > close_day["wind"]
+		and close_night["crickets"] > close_night["birds"] and close_day["birds"] > close_night["birds"] and paused["traffic"] < close_day["traffic"])
+	var ga := GameAudio.new()
+	ga.enabled = false
+	ga.cfg_path = "user://ci_audio.cfg"
+	ga.vol["sfx"] = 0.35
+	ga.muted = true
+	ga.save_settings()
+	var gb := GameAudio.new()
+	gb.cfg_path = "user://ci_audio.cfg"
+	gb.load_settings()
+	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://ci_audio.cfg"))
+	check("audio.settings", is_equal_approx(float(gb.vol["sfx"]), 0.35) and gb.muted and is_equal_approx(float(gb.vol["master"]), 0.8))
+	ga.free()
+	gb.free()
+
+# v1.15: mobile large-city optimizations (merged simple towers/apts/parks, no Label3Ds, sim vehicle/fleet limits & zoned_row0)
+func mobile_large_city() -> void:
+	var bb := BuildingBuilder.new()
+	bb.mobile_simple = true
+	bb.no_labels = true
+	var labels := 0
+	for spec in [["tower", 30.0, 30.0, 220.0], ["apt_complex", 90.0, 70.0, 60.0], ["park", 32.0, 32.0, 4.0], ["res_high", 24.0, 24.0, 40.0]]:
+		var b := {"id": 101, "type": spec[0], "pos": Vector3.ZERO, "yaw": 0.0, "w": spec[1], "d": spec[2], "h": spec[3],
+			"level": 3, "style": 2, "status": "active", "zoned": spec[0] == "res_high", "name": "테스트단지"}
+		var n := bb.build_building(b)
+		labels += n.find_children("*", "Label3D", true, false).size()
+		var merged := n.get_meta("merged") as MeshInstance3D if n.has_meta("merged") else null
+		if merged == null or merged.mesh == null or merged.mesh.get_surface_count() == 0:
+			labels = 999
+		n.free()
+	check("mobile.simple_meshes_no_labels", labels == 0, "labels=%d" % labels)
+	var sim := demo()
+	sim.vehicle_limit = 45
+	sim.fleet.max_units = 20
+	run_days(sim, 0.5)
+	check("mobile.sim_caps", sim.vehicles.size() <= 45 and sim.fleet.units.size() <= 20, "veh=%d fleet=%d" % [sim.vehicles.size(), sim.fleet.units.size()])
+	check("mobile.zoned_row0_index", sim.zones.zoned_row0.size() < sim.zones.cells.size(), "row0=%d/%d" % [sim.zones.zoned_row0.size(), sim.zones.cells.size()])
 
 # Real-city example map: terrain landmarks, city build, a day of simulation, save/load across maps
 func uiwang_map() -> void:

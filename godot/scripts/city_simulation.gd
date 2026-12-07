@@ -359,6 +359,12 @@ func _clear_all() -> void:
 	_b_grid.clear()
 	TerrainField.reset_edits()
 	vehicles.clear()
+	_traffic_segs.clear()
+	_nids_cache.clear()
+	_nids_sig = Vector2i(-1, -1)
+	_congested_segs.clear()
+	_road_upkeep_sig = Vector2i(-1, -1)
+	_did_ver = -1
 	news.clear()
 	_next_b_id = 1
 	_next_v_id = 1
@@ -588,7 +594,7 @@ func reset_and_build_demo() -> void:
 			else:
 				z = ZoneGrid.Zone.RES_LOW if r < 0.45 else (ZoneGrid.Zone.RES_MID if r < 0.78 else ZoneGrid.Zone.COM_LOW)
 			side_zone[key] = z
-		c["zone"] = side_zone[key]
+		zones.set_cell_zone(c, side_zone[key])
 
 	_recompute_maps()
 	_revalidate_bus_lines()
@@ -1056,7 +1062,8 @@ func _register(b: Dictionary) -> void:
 	if not _b_grid.has(gk):
 		_b_grid[gk] = []
 	_b_grid[gk].append(b)
-	_maps_dirty = true
+	if _affects_maps(b):
+		_maps_dirty = true
 
 func _place_building_at(btype: String, pos: Vector3, yaw: float, level: int, free: bool) -> Dictionary:
 	var spec: Dictionary = BUILDING_SPECS[btype]
@@ -1408,9 +1415,10 @@ func _remove_building(bid: int, free_cells: bool) -> void:
 		(_b_grid[gk] as Array).erase(b)
 	for cid in b["cells"]:
 		if zones.cells.has(cid) and zones.cells[cid]["bid"] == bid:
-			zones.cells[cid]["bid"] = -1
+			zones.set_cell_bid(zones.cells[cid], -1)
 	zones.version += 1
-	_maps_dirty = true
+	if _affects_maps(b):
+		_maps_dirty = true
 	if b["type"] == "metro_station":
 		_metro_station_removed(bid)
 	building_removed.emit(bid)
@@ -1422,15 +1430,26 @@ func _zone_candidates() -> Dictionary:
 	if _cand_version == zones.version:
 		return _cand_cache
 	var by_zone: Dictionary = {}
-	for c in zones.cells.values():
-		if c["row"] != 0 or c["bid"] > 0 or c["zone"] == ZoneGrid.Zone.NONE:
+	for cid in zones.zoned_row0.keys():
+		var c: Dictionary = zones.cells.get(cid, {})
+		if c.is_empty() or int(c["bid"]) > 0 or int(c["zone"]) == ZoneGrid.Zone.NONE:
 			continue
-		if not by_zone.has(c["zone"]):
-			by_zone[c["zone"]] = []
-		by_zone[c["zone"]].append(c)
+		var z: int = c["zone"]
+		if not by_zone.has(z):
+			by_zone[z] = []
+		by_zone[z].append(c)
 	_cand_cache = by_zone
 	_cand_version = zones.version
 	return by_zone
+
+static func _pop_at(arr: Array, idx: int) -> void:
+	if arr.size() <= 4000:
+		arr.remove_at(idx)
+		return
+	var last := arr.size() - 1
+	if idx != last:
+		arr[idx] = arr[last]
+	arr.pop_back()
 
 func _try_grow(zone: int, cands: Array, instant: bool) -> Dictionary:
 	var info: Dictionary = ZoneGrid.ZONE_INFO[zone]
@@ -1443,7 +1462,7 @@ func _try_grow(zone: int, cands: Array, instant: bool) -> Dictionary:
 		var idx := rng.randi_range(0, cands.size() - 1)
 		var c: Dictionary = cands[idx]
 		if c["bid"] > 0:
-			cands.remove_at(idx)
+			_pop_at(cands, idx)
 			continue
 		for vi in range(fws.size() * (2 if ls > 1 else 1)):
 			var fw: int = fws[vi % fws.size()] * (ls if vi < fws.size() else 1)
@@ -1456,15 +1475,15 @@ func _try_grow(zone: int, cands: Array, instant: bool) -> Dictionary:
 					fd = maxi(2, fd - 1)
 			if fp.is_empty():
 				continue
-			cands.remove_at(idx)
+			_pop_at(cands, idx)
 			return _spawn_zoned(zone, fp, fw, fd, instant)
 		# Narrow 1-cell-wide row houses / corner shops fill leftover frontage
 		if zone == ZoneGrid.Zone.RES_LOW or zone == ZoneGrid.Zone.COM_LOW:
 			var nfp := zones.footprint_from(c, 1, 2)
 			if not nfp.is_empty():
-				cands.remove_at(idx)
+				_pop_at(cands, idx)
 				return _spawn_zoned(zone, nfp, 1, 2, instant)
-		cands.remove_at(idx)
+		_pop_at(cands, idx)
 	return {}
 
 func _spawn_zoned(zone: int, fp: Array, fw: int, fd: int, instant: bool) -> Dictionary:
@@ -1482,7 +1501,7 @@ func _spawn_zoned(zone: int, fp: Array, fw: int, fd: int, instant: bool) -> Dict
 	_apply_level_stats(b)
 	var ids: Array[int] = []
 	for c in fp:
-		c["bid"] = b["id"]
+		zones.set_cell_bid(c, b["id"])
 		ids.append(c["id"])
 	b["cells"] = ids
 	if not instant:
@@ -1574,16 +1593,31 @@ func _splat(key: String, pos: Vector3, radius: float, strength: float, additive:
 	var r_cells := int(ceil(radius / MAP_CELL))
 	var cgx := int(pos.x / MAP_CELL)
 	var cgz := int(pos.z / MAP_CELL)
+	var px := pos.x
+	var pz := pos.z
+	var r2 := radius * radius
+	var inv_r := 1.0 / radius
+	var x0 := maxi(0, cgx - r_cells)
+	var x1 := mini(MAP_RES, cgx + r_cells + 1)
 	for gz in range(maxi(0, cgz - r_cells), mini(MAP_RES, cgz + r_cells + 1)):
-		for gx in range(maxi(0, cgx - r_cells), mini(MAP_RES, cgx + r_cells + 1)):
-			var wx := (float(gx) + 0.5) * MAP_CELL
-			var wz := (float(gz) + 0.5) * MAP_CELL
-			var d := Vector2(wx - pos.x, wz - pos.z).length()
-			if d > radius:
+		var dz := (float(gz) + 0.5) * MAP_CELL - pz
+		var dz2 := dz * dz
+		if dz2 > r2:
+			continue
+		var row_off := off + gz * MAP_RES
+		for gx in range(x0, x1):
+			var dx := (float(gx) + 0.5) * MAP_CELL - px
+			var d2 := dx * dx + dz2
+			if d2 > r2:
 				continue
-			var v := strength * clampf((1.0 - d / radius) * 1.6, 0.0, 1.0)
-			var i := off + gz * MAP_RES + gx
+			var v := strength * minf((1.0 - sqrt(d2) * inv_r) * 1.6, 1.0)
+			var i := row_off + gx
 			_maps_buf[i] = minf(1.5, _maps_buf[i] + v) if additive else maxf(_maps_buf[i], v)
+
+static func _affects_maps(b: Dictionary) -> bool:
+	var t: String = b["type"]
+	var sp: Dictionary = BUILDING_SPECS[t]
+	return sp.has("svc") or t == "ind" or sp.has("nimby") or t == "incinerator" or bool(b.get("hagwon", false))
 
 func _recompute_maps() -> void:
 	_maps_buf.fill(0.0)
@@ -1739,7 +1773,7 @@ func load_dict(d: Dictionary) -> void:
 	for z in d.get("zones", []):
 		var c := zones.cell_at(Vector3(z[0], 0.0, z[1]))
 		if not c.is_empty():
-			c["zone"] = int(z[2])
+			zones.set_cell_zone(c, int(z[2]))
 	for e in d.get("buildings", []):
 		var b := _make_building(e["type"], Vector3(e["pos"][0], e["pos"][1], e["pos"][2]), float(e["yaw"]), int(e["level"]))
 		for k in _B_KEYS:
@@ -2773,11 +2807,11 @@ func build_new_town(center: Vector3, yaw: float) -> bool:
 			continue
 		var dcen := Vector2(u, v).length()
 		if dcen < 120.0:
-			cell["zone"] = ZoneGrid.Zone.COM_HIGH if rng.randf() < 0.6 else ZoneGrid.Zone.OFFICE
+			zones.set_cell_zone(cell, ZoneGrid.Zone.COM_HIGH if rng.randf() < 0.6 else ZoneGrid.Zone.OFFICE)
 		elif absf(u) < 30.0 or absf(v) < 30.0:
-			cell["zone"] = ZoneGrid.Zone.MIXED if rng.randf() < 0.6 else ZoneGrid.Zone.COM_LOW
+			zones.set_cell_zone(cell, ZoneGrid.Zone.MIXED if rng.randf() < 0.6 else ZoneGrid.Zone.COM_LOW)
 		else:
-			cell["zone"] = ZoneGrid.Zone.RES_HIGH if rng.randf() < 0.55 else ZoneGrid.Zone.RES_MID
+			zones.set_cell_zone(cell, ZoneGrid.Zone.RES_HIGH if rng.randf() < 0.55 else ZoneGrid.Zone.RES_MID)
 	zones.version += 1
 	# Four apartment complexes, one per quadrant
 	var placed := 0
@@ -2889,13 +2923,15 @@ func step_frame(delta: float, speed_mult: float) -> void:
 	fleet.update(self, dt)
 	_tick_acc += dt
 	var ticked := false
-	while _tick_acc >= TICK:
-		_tick_acc -= TICK
-		run_tick(TICK)
+	var tick_step := TICK * (tick_interval_mul if buildings.size() > 3000 else 1.0)
+	while _tick_acc >= tick_step:
+		_tick_acc -= tick_step
+		run_tick(tick_step)
 		ticked = true
 	# Spread the work: the influence maps are refreshed on a frame halfway between two ticks
 	# (at most every 3rd tick), so they never land on the same frame as the tick itself
-	if not ticked and _maps_dirty and _tick_acc >= TICK * 0.5 and _tick_count - _maps_tick >= 3:
+	var mgap := 6 if buildings.size() > 5000 else 3
+	if not ticked and _maps_dirty and _tick_acc >= TICK * 0.5 and _tick_count - _maps_tick >= mgap:
 		_recompute_maps()
 		_maps_tick = _tick_count
 
@@ -2920,7 +2956,7 @@ func _instant_tick() -> void:
 
 func run_tick(tick_dt: float = 0.0) -> void:
 	_tick_count += 1
-	if _maps_dirty and (tick_dt == 0.0 or _tick_count - _maps_tick >= 3):
+	if _maps_dirty and (tick_dt == 0.0 or _tick_count - _maps_tick >= (6 if buildings.size() > 5000 else 3)):
 		_recompute_maps()
 		_maps_tick = _tick_count
 
@@ -3031,6 +3067,16 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var bmul := {"": 1.0}
 	for k in BUDGET_KEYS:
 		bmul[k] = budget(k)
+	var type_upkeep := {}
+	for bt in BUILDING_SPECS.keys():
+		type_upkeep[bt] = float(BUILDING_SPECS[bt]["upkeep"]) * float(bmul[budget_cat(bt)])
+	var did_refresh := (not districts.cells.is_empty()) and (_did_ver != districts.version)
+	var old_cutoff := day_now - old_days()
+	var w_reach := util.water_reach()
+	var terminals := 0
+	var boost_o := 0.0
+	var boost_c := 0.0
+	var seen_boost: Dictionary = {}
 	var to_remove: Array[int] = []
 	# Large cities: each zoned building runs its detailed update every `slices` ticks (with a scaled timestep)
 	var slices := maxi(1, int(ceil(float(buildings.size()) / 1500.0)))
@@ -3040,8 +3086,16 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var far_budget := 8 if tick_dt > 0.0 else 0
 
 	for b in buildings:
-		var sp: Dictionary = BUILDING_SPECS[b["type"]]
-		svc_upkeep_f += float(sp["upkeep"]) * float(bmul[budget_cat(b["type"])])
+		var btype: String = b["type"]
+		var sp: Dictionary = BUILDING_SPECS[btype]
+		svc_upkeep_f += float(type_upkeep[btype])
+		if b["status"] == "active":
+			if btype == "cargo_terminal":
+				terminals += 1
+			if sp.has("boost") and not seen_boost.has(btype):
+				seen_boost[btype] = true
+				boost_o += float(sp["boost"].get("o", 0.0))
+				boost_c += float(sp["boost"].get("c", 0.0))
 		if b["status"] == "planned":
 			# Planned complexes break ground once the housing market is hot enough
 			if tick_dt > 0.0 and is_zone_unlocked(ZoneGrid.Zone.RES_HIGH) and float(state["demand_r"]) >= 0.32 and rng.randf() < 0.06 * tick_dt:
@@ -3055,7 +3109,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			if b["build_t"] <= 0.0:
 				b["status"] = "active"
 				b["fill"] = 0.05
-				_maps_dirty = true
+				if _affects_maps(b):
+					_maps_dirty = true
 				if sp.get("complex", false):
 					var tax := int(b["cap_res"]) * 22
 					state["treasury"] += tax
@@ -3066,18 +3121,19 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		var had_power: bool = b["has_power"]
 		var had_water: bool = b["has_water"]
 		var uwhy := ""
-		if sp["pow"] >= 0.0 or UtilityNet.exempt(b):
+		var ex: bool = sp.has("transit") or bool(b.get("decor", false))
+		if sp["pow"] >= 0.0 or ex:
 			b["has_power"] = true
 		else:
 			var gr: float = pg_ratio.get(int(b["pg"]), 1.0)
 			b["has_power"] = hsh < gr
 			if gr < 0.02 and p_ratio > 0.5:
 				uwhy = "nogrid"
-		if sp["wat"] >= 0.0 or UtilityNet.exempt(b):
+		if sp["wat"] >= 0.0 or ex:
 			b["has_water"] = true
 		else:
 			var wr: float = wg_ratio.get(int(b["wg"]), 1.0)
-			var press: bool = float(b["wd"]) <= util.water_reach()
+			var press: bool = float(b["wd"]) <= w_reach
 			b["has_water"] = press and fposmod(hsh * 7.31, 1.0) < wr
 			if not press and wr > 0.0:
 				uwhy = "pressure" if uwhy == "" else uwhy
@@ -3093,8 +3149,10 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			b["residents"] = 0
 			b["jobs"] = 0
 			continue
-		var did: int = districts.at(b["pos"]) if not districts.cells.is_empty() else 0
-		b["did"] = did
+		var did: int = int(b.get("did", -1))
+		if did < 0 or did_refresh:
+			did = districts.at(b["pos"]) if not districts.cells.is_empty() else 0
+			b["did"] = did
 		if b["type"] == "res_low" or b["type"] == "com_low":
 			# 역사문화지구: houses and shops are (re)built as hanok
 			var hk: bool = did > 0 and districts.policy_on(did, "heritage")
@@ -3112,7 +3170,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 				building_updated.emit(b)
 			continue
 
-		var is_old: bool = day_now - int(b["born"]) >= old_days()
+		var is_old: bool = int(b["born"]) <= old_cutoff
 		if is_old:
 			old_n += 1
 		if is_res_type(b["type"]) and b["status"] == "active":
@@ -3127,6 +3185,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		var lv := sample_map("lv", b["pos"])
 		b["land_value"] = lv
 		b["transit_acc"] = transit_access(b["pos"])
+		b["_trv"] = maps_version
 		# 역세권 up-zoning: FAR bonus up to +30 % within the station catchment
 		var fm := 1.0 + 0.3 * minf(sample_map("metro", b["pos"]), 1.0)
 		if absf(fm - float(b["far_mult"])) > 0.06 and b["status"] == "active" and far_budget > 0:
@@ -3278,6 +3337,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 
 		_acc_building(b, acc)
 
+	_did_ver = districts.version
 	var pop: int = acc["pop"]
 	var jobs: int = acc["jobs"]
 	var com_jobs: int = acc["com_jobs"]
@@ -3301,13 +3361,18 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		_remove_building(bid, true)
 
 	var svc_upkeep := int(round(svc_upkeep_f))
-	# Road upkeep
-	var road_upkeep := 0
-	for seg in roads.segments.values():
-		if seg.get("regional", false):
-			continue
-		var rsp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
-		road_upkeep += maxi(1, int(seg["length"] / 10.0 * rsp["upkeep_10m"] * ROAD_UPKEEP_MUL * float(RoadNetwork.ELEV_UPKEEP_MUL[int(seg.get("elev", 0))])))
+	# Road upkeep (cached until road network changes)
+	var rsig := Vector2i(roads.segments.size(), roads._next_seg_id)
+	if rsig != _road_upkeep_sig or tick_dt == 0.0:
+		_road_upkeep_sig = rsig
+		var ru := 0
+		for seg in roads.segments.values():
+			if seg.get("regional", false):
+				continue
+			var rsp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
+			ru += maxi(1, int(seg["length"] / 10.0 * rsp["upkeep_10m"] * ROAD_UPKEEP_MUL * float(RoadNetwork.ELEV_UPKEEP_MUL[int(seg.get("elev", 0))])))
+		_road_upkeep_cache = ru
+	var road_upkeep := _road_upkeep_cache
 
 	# Goods supply chain
 	state["goods_prod"] = ind_goods
@@ -3315,10 +3380,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var net_g: float = ind_goods - com_demand
 	state["goods_export"] = net_g if net_g > 0.0 else 0.0
 	state["goods_import"] = minf(-net_g, com_demand * float(state.get("import_cap", IMPORT_CAP))) if net_g < 0.0 else 0.0
-	var terminals := 0
-	for tb in buildings:
-		if tb["type"] == "cargo_terminal" and tb["status"] == "active":
-			terminals += 1
+
 	state["cargo_terminals"] = terminals
 	# a freight terminal consolidates loads: deliveries suffer less from congestion and imports cost less
 	var delivery := clampf((float(state["traffic_flow"]) - 0.45) / 0.35, 0.8 if terminals > 0 else 0.6, 1.0)
@@ -3327,7 +3389,9 @@ func run_tick(tick_dt: float = 0.0) -> void:
 
 	var edu_cov := 0.0
 	var edu_n := 0
-	for b in buildings:
+	var edu_step := 1 if buildings.size() <= 4000 else maxi(1, buildings.size() / 2000)
+	for bi in range(0, buildings.size(), edu_step):
+		var b: Dictionary = buildings[bi]
 		if b["zoned"] and is_res_type(b["type"]) and b["status"] == "active":
 			edu_cov += minf(1.0, sample_map("edu", b["pos"])) * float(b["residents"])
 			edu_n += b["residents"]
@@ -3337,7 +3401,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["edu_basic"] = 0.42 - edu_boost * 0.12
 	state["edu_unedu"] = maxf(0.03, 1.0 - (state["edu_high"] + state["edu_well"] + state["edu_basic"]))
 
-	_update_district_stats()
+	if buildings.size() <= 5000 or tick_dt == 0.0 or _tick_count % 4 == 1:
+		_update_district_stats()
 	_reconcile_cohorts(pop)
 	var coh_tot := float(state["n_child"]) + float(state["n_work"]) + float(state["n_old"])
 	var workforce: int = int(float(pop) * (float(state["n_work"]) / coh_tot) * 0.86) if coh_tot > 0.0 else int(pop * 0.62)
@@ -3397,16 +3462,34 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["daily_upkeep"] = road_upkeep + svc_upkeep + import_cost + int(state["upkeep_transit"]) + pol_up + loan_up
 	state["daily_net"] = state["daily_income"] - state["daily_upkeep"]
 
-	var flow_sum := 0.0
-	for seg in roads.segments.values():
+	var total_segs := roads.segments.size()
+	var active_sids: Dictionary = {}
+	for sid in _traffic_segs:
+		active_sids[sid] = true
+	for sid in _congested_segs.keys():
+		active_sids[sid] = true
+	_congested_segs.clear()
+	var smart_sig := policy("smart_signal")
+	var flow_sum := float(maxi(0, total_segs - active_sids.size()))
+	for sid in active_sids.keys():
+		if not roads.segments.has(sid):
+			continue
+		var seg: Dictionary = roads.segments[sid]
+		var tr: float = float(seg["traffic"])
+		if tr <= 0.0:
+			seg["congestion"] = 0.0
+			flow_sum += 1.0
+			continue
 		var rsp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
-		# one-way streets carry more (no opposing turns), signals at both ends cut capacity a little
 		var cap: float = float(rsp["capacity"]) * (1.35 if int(seg.get("oneway", 0)) != 0 else 1.0)
 		var sigs := int(roads.is_signalized(int(seg["start_id"]))) + int(roads.is_signalized(int(seg["end_id"])))
-		cap *= 1.0 - 0.06 * float(sigs) * (0.6 if policy("smart_signal") else 1.0)
-		seg["congestion"] = seg["traffic"] / maxf(1.0, cap * maxf(0.4, seg["length"] / 120.0)) * (0.85 if policy("smart_signal") else 1.0)
-		flow_sum += clampf(1.0 - seg["congestion"] * 0.55, 0.25, 1.0)
-	state["traffic_flow"] = flow_sum / float(roads.segments.size()) if roads.segments.size() > 0 else 1.0
+		cap *= 1.0 - 0.06 * float(sigs) * (0.6 if smart_sig else 1.0)
+		var cg := tr / maxf(1.0, cap * maxf(0.4, float(seg["length"]) / 120.0)) * (0.85 if smart_sig else 1.0)
+		seg["congestion"] = cg
+		if cg > 0.0:
+			_congested_segs[sid] = true
+		flow_sum += clampf(1.0 - cg * 0.55, 0.25, 1.0)
+	state["traffic_flow"] = flow_sum / float(total_segs) if total_segs > 0 else 1.0
 
 	var city_happy := happy_sum / float(happy_n) if happy_n > 0 else 0.8
 	state["happiness"] = city_happy
@@ -3431,13 +3514,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	if policy("edu_zone"): do_ += 0.05
 	if policy("local_currency"): dc += 0.10
 	# late-game landmarks pull business and visitors to the whole city (each kind counts once)
-	var seen_boost: Dictionary = {}
-	for lb in buildings:
-		var lsp: Dictionary = BUILDING_SPECS[lb["type"]]
-		if lsp.has("boost") and lb["status"] == "active" and not seen_boost.has(lb["type"]):
-			seen_boost[lb["type"]] = true
-			do_ += float(lsp["boost"].get("o", 0.0))
-			dc += float(lsp["boost"].get("c", 0.0))
+	do_ += boost_o
+	dc += boost_c
 	if not is_zone_unlocked(ZoneGrid.Zone.OFFICE):
 		di += do_ * 0.5
 	state["demand_r"] = clampf(dr, 0.0, 1.0)
@@ -3652,10 +3730,16 @@ func _acc_building(b: Dictionary, acc: Dictionary) -> void:
 	match cat_of(b["type"]):
 		"res":
 			acc["r_base"] += b["residents"] * lvf
-			acc["transit_pop"] += float(b["residents"]) * transit_access(b["pos"])
+			if int(b.get("_trv", -1)) != maps_version:
+				b["transit_acc"] = transit_access(b["pos"])
+				b["_trv"] = maps_version
+			acc["transit_pop"] += float(b["residents"]) * float(b["transit_acc"])
 		"mixed":
 			acc["r_base"] += b["residents"] * lvf
-			acc["transit_pop"] += float(b["residents"]) * transit_access(b["pos"])
+			if int(b.get("_trv", -1)) != maps_version:
+				b["transit_acc"] = transit_access(b["pos"])
+				b["_trv"] = maps_version
+			acc["transit_pop"] += float(b["residents"]) * float(b["transit_acc"])
 			acc["com_jobs"] += b["jobs"]
 			acc["com_demand"] += 1.4 * b["fill"] * float(b["area_mul"]) * lvf
 			acc["c_base"] += b["jobs"] * lvf
@@ -3769,8 +3853,25 @@ static func traffic_factor(hours: float) -> float:
 	var f: float = hours - floor(hours)
 	return lerpf(float(TRAFFIC_PROFILE[h]), float(TRAFFIC_PROFILE[(h + 1) % 24]), f) / 1.0
 
+var vehicle_limit: int = 300
+var tick_interval_mul: float = 1.0
+var _did_ver: int = -1
+var _traffic_segs: Array = []
+var _nids_cache: Array = []
+var _nids_sig := Vector2i(-1, -1)
+var _congested_segs: Dictionary = {}
+var _road_upkeep_cache: int = 0
+var _road_upkeep_sig := Vector2i(-1, -1)
+
+func _cached_nids() -> Array:
+	var sig := Vector2i(roads.nodes.size(), roads._next_node_id)
+	if sig != _nids_sig:
+		_nids_sig = sig
+		_nids_cache = roads.nodes.keys()
+	return _nids_cache
+
 func target_vehicle_count() -> int:
-	return clampi(int(float(base_vehicle_count()) * traffic_factor(float(state["time_hours"]))), 8, 300)
+	return clampi(int(float(base_vehicle_count()) * traffic_factor(float(state["time_hours"]))), 8, vehicle_limit)
 
 # Trip ends: homes, workplaces, shops (sampled from the buildings, refreshed when the city changes)
 var _trip_pool: Dictionary = {}
@@ -3856,7 +3957,7 @@ func _plan_trip() -> Array:
 	return [from_n, to_n, purpose]
 
 func _spawn_vehicle() -> bool:
-	var nids := roads.nodes.keys()
+	var nids := _cached_nids()
 	if nids.size() < 2:
 		return false
 	var trip := _plan_trip()
@@ -3915,10 +4016,20 @@ func _fix_vehicles() -> void:
 func signal_half() -> float:
 	return RoadNetwork.SIGNAL_HALF * (0.75 if policy("smart_signal") else 1.0)   # adaptive signals cycle faster
 
+func add_traffic(sid: int, amount: float) -> void:
+	var seg: Dictionary = roads.segments.get(sid, {})
+	if seg.is_empty():
+		return
+	if float(seg["traffic"]) == 0.0:
+		_traffic_segs.append(sid)
+	seg["traffic"] = float(seg["traffic"]) + amount
+
 func _update_vehicles(dt: float) -> void:
 	signal_waits = 0
-	for seg in roads.segments.values():
-		seg["traffic"] = 0.0
+	for sid in _traffic_segs:
+		if roads.segments.has(sid):
+			roads.segments[sid]["traffic"] = 0.0
+	_traffic_segs.clear()
 	var share: float = state["transit_share"]
 	var target := int(float(target_vehicle_count()) * (1.0 - 0.5 * share))
 	if vehicles.size() < target:
@@ -3930,9 +4041,9 @@ func _update_vehicles(dt: float) -> void:
 			tries += 1
 			_spawn_vehicle()
 		_spawn_acc = minf(_spawn_acc, 3.0)
-	elif vehicles.size() > target * 3 / 2 + 6:
-		vehicles.pop_back()
-	var nids := roads.nodes.keys()
+	elif vehicles.size() > maxi(target * 3 / 2 + 6, vehicle_limit):
+		vehicles.resize(mini(vehicles.size(), maxi(target, vehicle_limit)))
+	var nids := _cached_nids()
 	# Each simulated car stands for many trips (fixed over the day, so rush hours really load the roads);
 	# riders on transit take cars off the road
 	var trip_weight := maxf(1.0, float(state["population"]) / maxf(1.0, float(base_vehicle_count()) * 35.0)) * (1.0 - 0.85 * share)
@@ -3970,7 +4081,7 @@ func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) ->
 	if not roads.segments.has(v["seg_id"]):
 		return
 	var seg: Dictionary = roads.segments[v["seg_id"]]
-	seg["traffic"] += trip_weight
+	add_traffic(int(v["seg_id"]), trip_weight)
 	var spec: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
 	var spd: float = spec["speed"] * maxf(0.30, 1.0 - seg["congestion"] * 0.45)
 	if v.has("bus_line"):

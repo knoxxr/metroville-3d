@@ -15,6 +15,7 @@ uniform float punched = 0.0;   // 1 = residential punched windows with sills, 0 
 varying vec3 v_world_pos;
 global uniform vec2 cloud_offset;
 global uniform float cloud_shadow;
+global uniform float low_gfx;
 varying vec3 v_world_norm;
 varying float v_local_y;
 varying vec4 v_attr;
@@ -56,7 +57,7 @@ void fragment() {
 		// Roof membrane with seams and gravel
 		vec2 r_uv = v_world_pos.xz * 0.25;
 		float seam = step(0.95, fract(r_uv.x)) + step(0.95, fract(r_uv.y));
-		float gravel = vnoise(v_world_pos.xz * 2.0) * 0.06 + vnoise(v_world_pos.xz * 0.3) * 0.05;
+		float gravel = low_gfx > 0.5 ? 0.04 : (vnoise(v_world_pos.xz * 2.0) * 0.06 + vnoise(v_world_pos.xz * 0.3) * 0.05);
 		vec3 roof_base = fcol * vec3(0.50, 0.52, 0.56) + vec3(gravel);
 		ALBEDO = mix(roof_base, roof_base * 0.72, clamp(seam, 0.0, 1.0)) * grime;
 		ROUGHNESS = 0.9;
@@ -101,9 +102,11 @@ void fragment() {
 		vec3 glass_col = mix(room_col * glass_tint * 1.35, sky_refl, clamp(fres * 0.30, 0.0, 0.35));
 		glass_col *= mix(0.78, 1.0, inner_bevel);
 
-		float stone_grain = (vnoise(vec2(horiz * 1.3, v_world_pos.y * 1.3)) - 0.5) * 0.05 + (vnoise(vec2(horiz * 0.15, v_world_pos.y * 0.4)) - 0.5) * 0.05;
-		// rain streaks below window sills
-		stone_grain -= smoothstep(0.6, 1.0, vnoise(vec2(horiz * 3.0, v_world_pos.y * 0.25))) * 0.04;
+		float stone_grain = 0.0;
+		if (low_gfx < 0.5) {
+			stone_grain = (vnoise(vec2(horiz * 1.3, v_world_pos.y * 1.3)) - 0.5) * 0.05 + (vnoise(vec2(horiz * 0.15, v_world_pos.y * 0.4)) - 0.5) * 0.05;
+			stone_grain -= smoothstep(0.6, 1.0, vnoise(vec2(horiz * 3.0, v_world_pos.y * 0.25))) * 0.04;
+		}
 		vec3 frame_col = fcol * mix(1.0, 0.86, clamp(is_spandrel, 0.0, 1.0)) + vec3(stone_grain);
 		if (punched > 0.5) {
 			// window sill shadow line
@@ -143,7 +146,9 @@ void fragment() {
 		EMISSION = glow * lit_room * (0.10 + 0.22 * back_uv.y + 0.45 * ceiling_strip) * (0.55 + 0.6 * room_rand) * (1.0 - is_blind * 0.5);
 		EMISSION += (shop + fascia) * night_factor * vec3(1.0, 0.85, 0.6) * 0.9 * (1.0 - abandoned);
 	}
-	vec2 cp = v_world_pos.xz * 0.0016 + cloud_offset;
-	float cm = smoothstep(0.52, 0.78, vnoise(cp) * 0.6 + vnoise(cp * 2.3) * 0.3 + vnoise(cp * 5.1) * 0.1);
-	ALBEDO *= 1.0 - cm * cloud_shadow;
+	if (low_gfx < 0.5) {
+		vec2 cp = v_world_pos.xz * 0.0016 + cloud_offset;
+		float cm = smoothstep(0.52, 0.78, vnoise(cp) * 0.6 + vnoise(cp * 2.3) * 0.3 + vnoise(cp * 5.1) * 0.1);
+		ALBEDO *= 1.0 - cm * cloud_shadow;
+	}
 }

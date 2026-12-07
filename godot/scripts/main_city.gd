@@ -32,6 +32,7 @@ const REDEVELOP_R: float = 70.0
 const DISTRICT_R: float = 56.0
 var _uline_a: Vector3 = Vector3.INF
 var _peds_shot: bool = false   # screenshot preset: keep the camera on a walking pedestrian
+var audio: GameAudio
 var _shot_hover := Vector3.INF  # screenshot preset: world point the virtual mouse hovers
 var _district_paint_id: int = 0
 const QUALITY_NAMES := ["낮음", "중간", "높음", "최고"]
@@ -164,7 +165,7 @@ func _ready() -> void:
 	sim.world_changed.connect(func(): undo.clear(); hud.set_undo_available(false))
 	sim.world_changed.connect(_on_world_changed)
 	sim.roads_changed.connect(func(): if not _busy: renderer.request_roads_rebuild(sim); _probe_dirty = true)
-	sim.roads_changed.connect(func(): renderer.mark_lines_dirty())
+	sim.roads_changed.connect(func(): if not _busy: renderer.mark_lines_dirty())
 	sim.building_added.connect(func(_b): _probe_dirty = true)
 	sim.building_added.connect(func(b): renderer.note_building(b))
 	hud.quality_changed.connect(func(q): _auto_q = false; _apply_quality(q, true))
@@ -173,6 +174,15 @@ func _ready() -> void:
 	hud.cancel_requested.connect(_cancel_action)
 	hud.rotate_requested.connect(func(): _build_yaw += PI * 0.25)
 	hud.save_requested.connect(_save_slot)
+	# sound: synthesized effects + ambience, volumes in the menu
+	audio = GameAudio.new()
+	add_child(audio)
+	hud.audio = audio
+	hud.sync_audio()
+	hud.ui_clicked.connect(func(): audio.play("click"))
+	undo.committed.connect(_on_action_sound)
+	sim.notify.connect(func(_t, k): if k == "error": audio.play("error"))
+	sim.milestone_reached.connect(func(_i): audio.play("milestone"))
 	hud.load_requested.connect(_load_slot)
 	hud.map_mode_toggled.connect(func(): _set_map_mode(not _map_mode))
 	hud.scenario_requested.connect(_start_scenario)
@@ -183,7 +193,7 @@ func _ready() -> void:
 	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
 	sim.zones_changed.connect(func(): _zones_dirty = true)   # refreshed once per frame in _process
 	sim.districts_changed.connect(func(): renderer.refresh_districts(sim))
-	sim.utility_changed.connect(func(): renderer.mark_lines_dirty())
+	sim.utility_changed.connect(func(): if not _busy: renderer.refresh_utility(sim))
 	sim.building_added.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_updated.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_removed.connect(func(bid): if not _busy: renderer.remove_building(bid))
@@ -364,7 +374,7 @@ func _update_weather(delta: float) -> void:
 	flood_mi.position.y = lvl - 0.03
 	var rain: float = sim.state["rain"]
 	var cd := cam.current_distance()
-	var raining := rain > 0.15 and cd < 1500.0
+	var raining := rain > 0.15 and cd < 1500.0 and not (is_mobile() and _quality == 0)
 	rain_fx.emitting = raining
 	if raining:
 		var f := cam.global_position.lerp(cam.target, 0.65)
@@ -602,6 +612,8 @@ func _process(delta: float) -> void:
 	var p_start := pt
 	var cpos := cam.global_position
 	sim.pose_focus = cpos
+	if audio != null:
+		audio.update_ambience(cam.distance, float(sim.state["time_hours"]), clampf(float(sim.vehicles.size()) / 160.0, 0.0, 1.0), _speed_mult <= 0.0)
 	var near_r := clampf((cpos.y - TerrainField.sample_height(cpos.x, cpos.z)) * 2.0 + 350.0, 450.0, 1400.0)
 	sim.pose_near_r2 = near_r * near_r
 	sim.step_frame(delta, _speed_mult)
@@ -627,7 +639,8 @@ func _process(delta: float) -> void:
 
 	# Dynamic shadow range & depth-of-field follow the zoom level for crisp close-ups
 	var cd := cam.current_distance()
-	sun_light.directional_shadow_max_distance = clampf(cd * 2.6, 320.0, _shadow_cap)
+	if sun_light.shadow_enabled:
+		sun_light.directional_shadow_max_distance = clampf(cd * 2.6, 320.0, maxf(320.0, _shadow_cap))
 	# Thin the depth fog when zoomed out over the whole region
 	var pm_f := clampf((float(sim.state["pm25"]) - 25.0) / 60.0, 0.0, 1.0)
 	world_env.environment.fog_density = (0.00006 if _quality >= 2 else 0.00011) * clampf(1800.0 / maxf(cd, 1.0), 0.25, 1.0) \
@@ -977,6 +990,7 @@ func _brush_radius() -> float:
 	return 11.0 if _brush == "small" else 26.0
 
 func _paint_at(pos: Vector3) -> void:
+	audio.play("zone", 0.08)
 	_last_paint_pos = pos
 	var z := 0 if _painting < 0 else int(_sub)
 	if not undo.is_open():
@@ -1271,6 +1285,17 @@ func _road_click() -> void:
 		_draw_has_mid = false
 		renderer.update_road_preview([])
 
+# One effect per recorded player action
+func _on_action_sound(label: String, new_segs: int, new_blds: int) -> void:
+	if label.contains("철거"):
+		audio.play("bulldoze")
+	elif label.begins_with("용도지역"):
+		pass   # brush strokes already play while painting
+	elif new_segs > 0 or new_blds > 0 or label.contains("건설") or label.contains("확장") or label.contains("계획"):
+		audio.play("build")
+	else:
+		audio.play("click")
+
 # x/z rectangle of half-size r around p (the area an action may touch, recorded for undo)
 static func _rect_at(p: Vector3, r: float) -> Rect2:
 	return Rect2(p.x - r, p.z - r, r * 2.0, r * 2.0)
@@ -1286,6 +1311,8 @@ func _undo() -> void:
 	_painting = 0
 	_bulldozing = false
 	var label := undo.undo()
+	if label != "":
+		audio.play("undo")
 	renderer.clear_hover(sim)
 	hud.set_undo_available(undo.can_undo())
 	if label == "":
@@ -1530,8 +1557,10 @@ func _setup_terrain_and_water() -> void:
 	var terrain_root := Node3D.new()
 	terrain_root.name = "Terrain"
 	add_child(terrain_root)
+	var steps: Array = [32.0, 64.0] if is_mobile() else LOD_STEPS
+	var ranges: Array = [[0.0, 2600.0], [2600.0, 0.0]] if is_mobile() else LOD_RANGES
 	var lod_meshes: Array = []
-	for st in LOD_STEPS:
+	for st in steps:
 		lod_meshes.append(TerrainField.build_chunk_grid(CHUNK_SIZE, st))
 	var n := int(TerrainField.WORLD_SIZE / CHUNK_SIZE)
 	for cz in range(n):
@@ -1539,18 +1568,18 @@ func _setup_terrain_and_water() -> void:
 			var x0 := float(cx) * CHUNK_SIZE
 			var z0 := float(cz) * CHUNK_SIZE
 			var hr := TerrainField.chunk_height_range(x0, z0, CHUNK_SIZE)
-			for l in range(LOD_STEPS.size()):
+			for l in range(steps.size()):
 				var mi := MeshInstance3D.new()
 				mi.mesh = lod_meshes[l]
 				mi.material_override = terrain_mat
 				mi.position = Vector3(x0 + CHUNK_SIZE * 0.5, 0.0, z0 + CHUNK_SIZE * 0.5)
 				mi.custom_aabb = AABB(Vector3(-CHUNK_SIZE * 0.5, hr.x - 40.0, -CHUNK_SIZE * 0.5), Vector3(CHUNK_SIZE, hr.y - hr.x + 80.0, CHUNK_SIZE))
-				var rg: Array = LOD_RANGES[l]
+				var rg: Array = ranges[l]
 				mi.visibility_range_begin = rg[0]
 				mi.visibility_range_end = rg[1]
 				mi.visibility_range_begin_margin = 0.0
 				mi.visibility_range_end_margin = 0.0
-				if l == 2:
+				if l == steps.size() - 1 or is_mobile():
 					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				terrain_root.add_child(mi)
 
@@ -1564,7 +1593,7 @@ func _setup_terrain_and_water() -> void:
 	outer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(outer)
 
-	var w_mesh := TerrainField.build_water_mesh(2)
+	var w_mesh := TerrainField.build_water_mesh(4 if is_mobile() else 2)
 	water_mat = ShaderMaterial.new()
 	water_mat.shader = load("res://shaders/cities_water.gdshader")
 	water_mat.set_shader_parameter("ripple_tex", TextureKit.water_ripples())
@@ -1578,7 +1607,7 @@ func _setup_terrain_and_water() -> void:
 	# Flood-plain water layer: raised with the river during 장마/태풍 floods
 	flood_mi = MeshInstance3D.new()
 	flood_mi.name = "FloodWater"
-	flood_mi.mesh = TerrainField.build_water_mesh(2, 3.6)
+	flood_mi.mesh = TerrainField.build_water_mesh(4 if is_mobile() else 2, 3.6)
 	flood_mi.material_override = water_mat
 	flood_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	flood_mi.visible = false
@@ -1632,6 +1661,7 @@ func _map_click(pos: Vector3) -> void:
 	if _pending_tile == t and _pending_tile_t > 0.0:
 		if sim.buy_tile(t):
 			renderer.refresh_tiles(sim)
+			audio.play("coin")
 		_pending_tile = Vector2i(-1, -1)
 	else:
 		_pending_tile = t
@@ -1709,7 +1739,9 @@ func _load_quality() -> int:
 
 # Starting point from the GPU kind; _auto_quality_tick then measures real frame rate and steps down if needed
 func _detect_quality() -> int:
-	if OS.has_feature("mobile") or RenderingServer.get_rendering_device() == null:
+	if is_mobile():
+		return 0
+	if RenderingServer.get_rendering_device() == null:
 		return 1
 	match RenderingServer.get_video_adapter_type():
 		RenderingDevice.DEVICE_TYPE_DISCRETE_GPU:
@@ -1836,21 +1868,47 @@ func _apply_quality(q: int, save: bool) -> void:
 	sun_light.light_angular_distance = 0.6 if q >= 2 else 0.0
 	renderer.set_street_light_budget([0, 16, 48, 96][q])
 	renderer.B.particles_enabled = q >= 1
+	var prev_sig := "%s|%d|%s|%s|%.2f|%s|%.0f|%.0f" % [renderer.batched_roads, renderer.road_detail, renderer.B.mobile_simple, renderer.B.no_labels, renderer.forest_scale, renderer.shadow_proxies, renderer.road_vis_range, renderer.bld_vis_range]
+	sun_light.shadow_enabled = true
+	renderer.shadow_proxies = true
+	renderer.batched_roads = false
+	renderer.road_detail = 2
+	renderer.road_vis_range = 0.0
+	renderer.road_stream_cap = 0.0
+	renderer.bld_vis_range = 0.0
+	renderer.simple_buildings_from = CityRenderer.SIMPLE_BUILDINGS_FROM
+	renderer.forest_scale = 1.0
+	renderer.forest_vis_range = 5200.0
+	renderer.road_stream_near = CityRenderer.ROAD_STREAM_NEAR
+	renderer.road_area_budget_usec = 8000
+	renderer.max_icons = 400
+	renderer.B.mobile_simple = false
+	renderer.B.no_labels = false
+	RenderingServer.global_shader_parameter_set("low_gfx", 0.0)
+	if cam != null:
+		cam.far = 60000.0
+	if sim != null:
+		sim.vehicle_limit = 300
+		sim.fleet.max_units = 120
+		sim.tick_interval_mul = 1.0
 	_shadow_cap = 7000.0
 	renderer.veh_cap = CityRenderer.MAX_VEHICLES
 	var peds := CityRenderer.MAX_PEDS
 	Engine.max_fps = 0
 	if is_mobile():
 		_apply_mobile_quality(q, vp)
-		peds = [100, 220, 380, 520][q]
+		peds = [0, 80, 220, 420][q]
+	var new_sig := "%s|%d|%s|%s|%.2f|%s|%.0f|%.0f" % [renderer.batched_roads, renderer.road_detail, renderer.B.mobile_simple, renderer.B.no_labels, renderer.forest_scale, renderer.shadow_proxies, renderer.road_vis_range, renderer.bld_vis_range]
 	if peds != renderer.ped_cap:
 		renderer.ped_cap = peds
-		if sim != null and not _busy:
+		if sim != null and not _busy and prev_sig == new_sig:
 			renderer.respawn_pedestrians(sim.roads)
 	hud.set_quality_label(QUALITY_NAMES[q], q)
 	if save:
 		_save_quality(q)
 		hud.toast("그래픽 품질: %s" % QUALITY_NAMES[q])
+	if prev_sig != new_sig and sim != null and not _busy and not _booting:
+		_rebuild_for_quality()
 
 # Phones render with the Compatibility (OpenGL ES) renderer on a small, hot, battery-powered GPU with a
 # 2.5K+ panel. The biggest wins: draw the 3D scene at a fraction of the panel resolution (the UI stays sharp),
@@ -1860,21 +1918,54 @@ var _shadow_cap: float = 7000.0
 
 func _apply_mobile_quality(q: int, vp: Viewport) -> void:
 	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-	vp.scaling_3d_scale = [0.5, 0.62, 0.78, 1.0][q]
-	vp.msaa_3d = Viewport.MSAA_2X if q >= 2 else Viewport.MSAA_DISABLED
-	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if q == 1 else Viewport.SCREEN_SPACE_AA_DISABLED
+	vp.scaling_3d_scale = [0.45, 0.58, 0.75, 1.0][q]
+	vp.msaa_3d = Viewport.MSAA_2X if q >= 3 else Viewport.MSAA_DISABLED
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if q == 2 else Viewport.SCREEN_SPACE_AA_DISABLED
 	vp.use_taa = false
-	Engine.max_fps = 30 if q == 0 else 60
-	RenderingServer.directional_shadow_atlas_set_size([1024, 2048, 4096, 4096][q], true)
-	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD if q <= 1 else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
-	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if q == 0 else (DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if q <= 2 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS)
+	Engine.max_fps = [30, 45, 60, 60][q]
+	# Mobile large-city priority: q=0 turns off shadows, batches all roads & buildings into 256 m chunks,
+	# drops Label3D signs & street furniture, trims forest & shader noise so mega-cities (Seoul/NY) run smoothly.
+	sun_light.shadow_enabled = q >= 1
+	renderer.shadow_proxies = q >= 1
+	RenderingServer.directional_shadow_atlas_set_size([1024, 1024, 2048, 4096][q], true)
+	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD if q <= 2 else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
+	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if q <= 1 else (DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if q == 2 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS)
 	sun_light.light_angular_distance = 0.0
-	_shadow_cap = [900.0, 1600.0, 3000.0, 7000.0][q]
-	world_env.environment.glow_enabled = q >= 1
-	renderer.veh_cap = [70, 130, 190, 240][q]
-	renderer.set_street_light_budget([0, 8, 24, 64][q])
+	_shadow_cap = [0.0, 900.0, 1800.0, 4000.0][q]
+	world_env.environment.glow_enabled = q >= 2
+	RenderingServer.global_shader_parameter_set("low_gfx", 1.0 if q <= 1 else 0.0)
+	renderer.batched_roads = q <= 1
+	renderer.road_detail = [0, 1, 2, 2][q]
+	renderer.road_vis_range = 0.0
+	renderer.road_stream_cap = [3000.0, 4500.0, 0.0, 0.0][q]
+	renderer.bld_vis_range = [3800.0, 5500.0, 0.0, 0.0][q]
+	renderer.simple_buildings_from = [0, 400, 2500, CityRenderer.SIMPLE_BUILDINGS_FROM][q]
+	renderer.B.mobile_simple = q <= 1
+	renderer.B.no_labels = q <= 1
+	renderer.forest_scale = [0.08, 0.22, 0.50, 1.0][q]
+	renderer.forest_vis_range = [2200.0, 3200.0, 4200.0, 5200.0][q]
+	renderer.road_stream_near = [1800.0, 2000.0, 2200.0, CityRenderer.ROAD_STREAM_NEAR][q]
+	renderer.road_area_budget_usec = [4000, 5000, 6500, 8000][q]
+	renderer.max_icons = [60, 120, 240, 400][q]
+	renderer.veh_cap = [45, 95, 160, 220][q]
+	if sim != null:
+		sim.vehicle_limit = [50, 100, 170, 260][q]
+		sim.fleet.max_units = [24, 48, 80, 120][q]
+		sim.tick_interval_mul = [2.4, 1.6, 1.2, 1.0][q]
+	renderer.set_street_light_budget([0, 6, 20, 48][q])
+	if cam != null:
+		cam.far = [16000.0, 24000.0, 40000.0, 60000.0][q]
 	if probe != null:
 		probe.visible = q >= 3
+
+func _rebuild_for_quality() -> void:
+	_busy = true
+	loading.set_progress(0.05, "그래픽 설정 적용 중…")
+	loading.visible = true
+	loading.modulate = Color(1, 1, 1, 1)
+	await renderer.rebuild_world_async(sim, func(f: float, t: String): loading.set_progress(0.05 + 0.90 * f, t))
+	loading.visible = false
+	_busy = false
 
 # ---------------------------------------------------------------------------
 # Headless screenshot presets (CI / docs)
@@ -2029,6 +2120,11 @@ func _parse_cli_screenshot_args() -> void:
 					cam.target = sim.roads.nodes[best]["pos"] + Vector3(0, 2, 0)
 				cam.yaw_deg = float(OS.get_environment("MV_YAW")) if OS.has_environment("MV_YAW") else 35.0; cam.pitch_deg = float(OS.get_environment("MV_PITCH")) if OS.has_environment("MV_PITCH") else 68.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 110.0
 				_speed_mult = 0.0
+			"--preset=sound":
+				hud._toggle_panel(hud._menu_panel)
+				var msc := hud._menu_panel.get_child(0) as ScrollContainer
+				get_tree().create_timer(0.4).timeout.connect(func(): msc.scroll_vertical = 640)
+				audio.play("milestone")
 			"--preset=budget":
 				sim.set_budget("power", 0.8)
 				sim.set_budget("police", 1.25)

@@ -21,6 +21,11 @@ const EMS_BAD_RESP := 45.0       # seconds; slower than this is a failed call
 const CARGO_WEIGHT := 3.0        # one cargo truck loads a road like this many simulated cars
 
 var units: Array = []
+var max_units: int = 120
+var _st_cache: Dictionary = {}
+var _st_cache_n: int = -1
+var _gate_cache: Array = []
+var _gate_cache_sig := Vector2i(-1, -1)
 var _next_id: int = 1000000
 var _ems_acc: float = 0.0
 var _patrol_acc: float = 0.0
@@ -31,6 +36,10 @@ var stats := {"fire_calls": 0, "fire_resp_sum": 0.0, "fire_resp_n": 0, "fire_unr
 func clear() -> void:
 	units.clear()
 	_ems_acc = 0.0
+	_st_cache.clear()
+	_st_cache_n = -1
+	_gate_cache.clear()
+	_gate_cache_sig = Vector2i(-1, -1)
 	for k in stats.keys():
 		stats[k] = 0 if stats[k] is int else 0.0
 
@@ -117,7 +126,7 @@ func _advance(sim: CitySimulation, u: Dictionary, dt: float, mult: float, weight
 		if not sim.roads.segments.has(sid):
 			return true
 		var seg: Dictionary = sim.roads.segments[sid]
-		seg["traffic"] = float(seg["traffic"]) + weight
+		sim.add_traffic(int(seg["id"]), weight)
 		var spec: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
 		var cong_k := 0.45 if mult < 2.0 else 0.15
 		var spd: float = float(spec["speed"]) * mult * maxf(0.30, 1.0 - float(seg["congestion"]) * cong_k)
@@ -158,10 +167,32 @@ func _end_node(u: Dictionary) -> int:
 # Dispatch
 # ---------------------------------------------------------------------------
 # Picks the station of `btype` with a free unit and the shortest drive to node `to_n`
+func _stations_of(sim: CitySimulation, btype: String) -> Array:
+	if _st_cache_n != sim.buildings.size():
+		_st_cache.clear()
+		_st_cache_n = sim.buildings.size()
+		for b in sim.buildings:
+			var t: String = b["type"]
+			if t == "fire" or t == "hospital" or t == "police" or t == "landfill" or t == "incinerator" or t == "cargo_terminal":
+				if not _st_cache.has(t):
+					_st_cache[t] = []
+				(_st_cache[t] as Array).append(b)
+	return _st_cache.get(btype, [])
+
+func _cached_gates(sim: CitySimulation) -> Array:
+	var sig := Vector2i(sim.roads.nodes.size(), sim.roads._next_node_id)
+	if sig != _gate_cache_sig:
+		_gate_cache_sig = sig
+		_gate_cache.clear()
+		for nid in sim.roads.nodes.keys():
+			if sim.roads.nodes[nid].get("hw_conn", false):
+				_gate_cache.append(int(nid))
+	return _gate_cache
+
 func _nearest_station(sim: CitySimulation, btype: String, to_n: int) -> Array:
 	var cands: Array = []
-	for st in sim.buildings:
-		if st["type"] != btype or st["status"] != "active":
+	for st in _stations_of(sim, btype):
+		if st["status"] != "active":
 			continue
 		if busy_units(int(st["id"])) >= unit_cap(sim, btype):
 			continue
@@ -231,11 +262,12 @@ func update(sim: CitySimulation, dt: float) -> void:
 		units.clear()
 		return
 	var pop := int(sim.state["population"])
-	# emergency calls: about one per 8,000 residents per day
-	_ems_acc += dt * float(pop) / 8000.0 / CitySimulation.DAY_SECONDS
-	while _ems_acc >= 1.0:
-		_ems_acc -= 1.0
-		_ems_call(sim)
+	# emergency calls: about one per 8,000 residents per day (capped on mega-cities so pathfinding stays smooth)
+	_ems_acc += dt * minf(float(pop) / 8000.0, 20.0) / CitySimulation.DAY_SECONDS
+	if _ems_acc >= 1.0:
+		_ems_acc = fmod(_ems_acc, 1.0)
+		if units.size() < max_units and count("ambulance") < mini(12, maxi(4, max_units / 3)):
+			_ems_call(sim)
 	_patrol_acc -= dt
 	if _patrol_acc <= 0.0:
 		_patrol_acc = 2.0
@@ -334,28 +366,28 @@ func _go_home(sim: CitySimulation, u: Dictionary) -> bool:
 # Standing fleets: patrols and garbage rounds
 # ---------------------------------------------------------------------------
 func _refill_fleet(sim: CitySimulation) -> void:
-	for st in sim.buildings:
-		if st["status"] != "active":
-			continue
-		var t: String = st["type"]
-		if t != "police" and t != "landfill" and t != "incinerator":
-			continue
-		if t == "landfill" and float(st.get("fill_amt", 0.0)) >= float(CitySimulation.BUILDING_SPECS["landfill"]["gar_store"]):
-			continue
-		var have := busy_units(int(st["id"]))
-		if have >= unit_cap(sim, t):
-			continue
-		var sn := node_of(sim, st)
-		if sn < 0:
-			continue
-		var tn := _patrol_stop(sim, st) if t == "police" else _garbage_stop(sim, st)
-		if tn < 0:
-			continue
-		var u := _make_unit(sim, KIND_OF[t], int(st["id"]), sn, tn)
-		if not u.is_empty():
-			u["lane"] = 0
-			units.append(u)
-		return   # one new vehicle per refill pass keeps the cost flat
+	if units.size() >= max_units:
+		return
+	for t in ["police", "landfill", "incinerator"]:
+		for st in _stations_of(sim, t):
+			if st["status"] != "active":
+				continue
+			if t == "landfill" and float(st.get("fill_amt", 0.0)) >= float(CitySimulation.BUILDING_SPECS["landfill"]["gar_store"]):
+				continue
+			var have := busy_units(int(st["id"]))
+			if have >= unit_cap(sim, t):
+				continue
+			var sn := node_of(sim, st)
+			if sn < 0:
+				continue
+			var tn := _patrol_stop(sim, st) if t == "police" else _garbage_stop(sim, st)
+			if tn < 0:
+				continue
+			var u := _make_unit(sim, KIND_OF[t], int(st["id"]), sn, tn)
+			if not u.is_empty():
+				u["lane"] = 0
+				units.append(u)
+			return   # one new vehicle per refill pass keeps the cost flat
 
 func _patrol_stop(sim: CitySimulation, st: Dictionary) -> int:
 	var r: float = float(CitySimulation.BUILDING_SPECS["police"]["radius"])
@@ -408,7 +440,7 @@ func cargo_target(sim: CitySimulation) -> int:
 	return clampi(int(flow / 9.0), 0, 70)
 
 func _spawn_cargo(sim: CitySimulation) -> void:
-	if count("cargo") >= cargo_target(sim):
+	if units.size() >= max_units or count("cargo") >= mini(cargo_target(sim), maxi(4, max_units / 2)):
 		return
 	var inds: Array = []
 	var coms: Array = []
@@ -421,13 +453,10 @@ func _spawn_cargo(sim: CitySimulation) -> void:
 			inds.append(b)
 		elif CitySimulation.is_com_type(b["type"]) and coms.size() < 2:
 			coms.append(b)
-	for b in sim.buildings:
-		if b["type"] == "cargo_terminal" and b["status"] == "active":
+	for b in _stations_of(sim, "cargo_terminal"):
+		if b["status"] == "active":
 			terms.append(b)
-	var gates: Array = []
-	for nid in sim.roads.nodes.keys():
-		if sim.roads.nodes[nid].get("hw_conn", false):
-			gates.append(int(nid))
+	var gates: Array = _cached_gates(sim)
 	var imp := float(sim.state.get("goods_import", 0.0))
 	var exp_ := float(sim.state.get("goods_export", 0.0))
 	var loc := float(sim.state.get("goods_prod", 0.0)) - exp_

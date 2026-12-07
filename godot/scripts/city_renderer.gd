@@ -22,6 +22,18 @@ const MAX_PEDS: int = 520
 # Live caps (<= the MAX_ constants above); lowered on phones by the quality preset
 var veh_cap: int = MAX_VEHICLES
 var ped_cap: int = MAX_PEDS
+# Large-city mobile performance knobs (untouched defaults on desktop)
+var batched_roads: bool = false          # merge road ribbons per 256 m chunk (uses 4 shared materials, ~50-100x fewer draw calls)
+var road_detail: int = 2                 # 2 = full street furniture, 1 = sparse lamps only, 0 = none
+var road_vis_range: float = 0.0
+var road_stream_cap: float = 0.0         # > 0: only stream/keep road chunks within this ground radius of cam.target          # > 0: hide road chunks beyond this distance (m)
+var bld_vis_range: float = 0.0           # > 0: hide building chunks/nodes beyond this distance (m)
+var simple_buildings_from: int = SIMPLE_BUILDINGS_FROM
+var forest_scale: float = 1.0            # 1.0 = full forest; < 1 = reduced density & simpler canopies
+var forest_vis_range: float = 5200.0
+var road_stream_near: float = ROAD_STREAM_NEAR
+var max_icons: int = 400
+var _traffic_mesh: MeshInstance3D
 const BOAT_COUNT: int = 7
 var _veh_mm: Dictionary = {}
 var _veh_mat: ShaderMaterial
@@ -285,6 +297,61 @@ func refresh_road_flags(sim: CitySimulation) -> void:
 		mat.set_shader_parameter("bus_lane", 1.0 if (bus_segs.has(sid) and seg["type"] == RoadNetwork.RoadType.FOUR_LANE) else 0.0)
 
 func set_traffic_overlay(enabled: bool, sim: CitySimulation) -> void:
+	if batched_roads:
+		if _traffic_mesh != null and is_instance_valid(_traffic_mesh):
+			_traffic_mesh.queue_free()
+			_traffic_mesh = null
+		if not enabled:
+			return
+		# Single merged ribbon mesh for traffic heat map when road surfaces share materials
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var focus := Vector2(stream_focus.x, stream_focus.z)
+		var rmax := road_vis_range if road_vis_range > 0.0 else 4500.0
+		var added := 0
+		for seg in sim.roads.segments.values():
+			var aabb: Rect2 = seg["aabb"]
+			if aabb.get_center().distance_to(focus) > rmax:
+				continue
+			var poly: Array = seg["poly"]
+			if poly.size() < 2:
+				continue
+			var hw: float = RoadNetwork.ROAD_SPECS[seg["type"]]["asphalt_w"] * 0.48
+			var cong: float = clampf(float(seg["congestion"]), 0.05, 1.0)
+			var col := Color(0.14, 0.80, 0.36).lerp(Color(0.96, 0.24, 0.22), cong)
+			st.set_color(col)
+			var step_i := maxi(1, poly.size() / 6)
+			var prev: Vector3 = poly[0]
+			for i in range(step_i, poly.size(), step_i):
+				var cur: Vector3 = poly[i]
+				var d := Vector3(cur.x - prev.x, 0.0, cur.z - prev.z)
+				var l := d.length()
+				if l > 0.5:
+					var r := Vector3(-d.z / l, 0.0, d.x / l) * hw
+					var y0 := prev.y + 0.55
+					var y1 := cur.y + 0.55
+					var p0 := Vector3(prev.x, y0, prev.z) - r
+					var p1 := Vector3(prev.x, y0, prev.z) + r
+					var p2 := Vector3(cur.x, y1, cur.z) - r
+					var p3 := Vector3(cur.x, y1, cur.z) + r
+					st.add_vertex(p0); st.add_vertex(p2); st.add_vertex(p1)
+					st.add_vertex(p1); st.add_vertex(p2); st.add_vertex(p3)
+					added += 1
+				prev = cur
+		if added == 0:
+			return
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.vertex_color_use_as_albedo = true
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.albedo_color = Color(1, 1, 1, 0.72)
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_traffic_mesh = MeshInstance3D.new()
+		_traffic_mesh.mesh = st.commit()
+		_traffic_mesh.material_override = mat
+		_traffic_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		roads_root.add_child(_traffic_mesh)
+		return
 	for entry in _road_mesh_entries:
 		var mat: ShaderMaterial = entry["mat"]
 		var sid: int = entry["seg_id"]
@@ -313,6 +380,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 	_icons.clear()
 	_rotors.clear()
 	_road_mesh_entries.clear()
+	_traffic_mesh = null
 	_hover_target = null
 	var t0 := Time.get_ticks_msec()
 	_build_all_roads(sim.roads)
@@ -323,7 +391,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 	_build_railways()
 	_road_flags_key = ""
 	var t2 := Time.get_ticks_msec()
-	B.simple = sim.buildings.size() > SIMPLE_BUILDINGS_FROM
+	B.simple = B.mobile_simple or sim.buildings.size() > simple_buildings_from
 	for b in sim.buildings:
 		add_building(b)
 	_flush_schunks()
@@ -396,6 +464,7 @@ func _update_signal_lamps(sim: CitySimulation) -> void:
 			i += 1
 	_sig_mm.visible_instance_count = i
 	_sig_dirty = false
+	_sig_dirty = false
 
 # Same as rebuild_world but spread over frames so a loading screen can animate and report progress.
 # progress(fraction, text). Aborts quietly if another rebuild starts meanwhile.
@@ -419,6 +488,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_icons.clear()
 	_rotors.clear()
 	_road_mesh_entries.clear()
+	_traffic_mesh = null
 	_hover_target = null
 	progress.call(0.0, "도로망 생성 중…")
 	await get_tree().process_frame
@@ -437,7 +507,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 		var near: Array = []
 		var far: Array = []
 		for k in all_areas:
-			if _area_dist(k, stream_focus) < ROAD_STREAM_NEAR:
+			if _area_dist(k, stream_focus) < road_stream_near:
 				near.append(k)
 			else:
 				far.append(k)
@@ -462,7 +532,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_build_power_lines(sim)
 	_build_railways()
 	_road_flags_key = ""
-	B.simple = sim.buildings.size() > SIMPLE_BUILDINGS_FROM
+	B.simple = B.mobile_simple or sim.buildings.size() > simple_buildings_from
 	var list: Array = sim.buildings.duplicate()
 	var n := list.size()
 	var slice_t := Time.get_ticks_msec()
@@ -564,7 +634,17 @@ func request_roads_rebuild(sim: CitySimulation) -> void:
 	_roads_sim = sim
 
 func roads_rebuild_pending() -> bool:
-	return _roads_dirty or not _area_queue.is_empty()
+	if _roads_dirty:
+		return true
+	if _area_queue.is_empty():
+		return false
+	if batched_roads and road_stream_cap > 0.0:
+		var max_r := road_stream_cap
+		for k in _area_queue.keys():
+			if _area_dist(k, stream_focus) <= max_r:
+				return true
+		return false
+	return true
 
 func _flush_roads() -> void:
 	if not _roads_dirty or _roads_sim == null:
@@ -603,27 +683,54 @@ func flush_all_road_areas(max_areas: int = 1 << 30) -> void:
 	_flush_roads()
 	_sort_area_queue()
 	var done := 0
+	var max_r := road_stream_cap if (batched_roads and road_stream_cap > 0.0) else 0.0
 	while not _area_queue.is_empty() and _roads_sim != null and done < max_areas:
 		var areas: Dictionary = {}
 		for k in _area_queue.keys():
+			if max_r > 0.0 and _area_dist(k, stream_focus) > max_r:
+				break
 			areas[k] = true
 			_area_queue.erase(k)
 			if areas.size() >= mini(64, max_areas - done):
 				break
+		if areas.is_empty():
+			break
 		done += areas.size()
 		_rebuild_areas(_roads_sim, areas)
 
 func _flush_road_areas() -> void:
-	if _area_queue.is_empty() or _roads_sim == null or _stream_hold:
+	if _roads_sim == null or _stream_hold:
+		return
+	# Mobile VRAM guard: evict far road chunks beyond the visibility range back into the queue
+	var max_r := road_stream_cap if (batched_roads and road_stream_cap > 0.0) else 0.0
+	if max_r > 0.0 and _road_chunks.size() > 260:
+		var evict_r := road_stream_cap + 900.0
+		var evicted := 0
+		for k in _road_chunks.keys():
+			if _area_dist(k, stream_focus) > evict_r:
+				var n: Node = _road_chunks[k]
+				if is_instance_valid(n):
+					n.queue_free()
+				_road_chunks.erase(k)
+				_chunk_lamps.erase(k)
+				_area_queue[k] = true
+				evicted += 1
+				if evicted >= 16:
+					break
+	if _area_queue.is_empty():
 		return
 	_sort_area_queue()
 	var t0 := Time.get_ticks_usec()
 	var areas: Dictionary = {}
 	for k in _area_queue.keys():
+		if max_r > 0.0 and _area_dist(k, stream_focus) > max_r:
+			break
 		areas[k] = true
 		_area_queue.erase(k)
 		if areas.size() >= _areas_per_frame:
 			break
+	if areas.is_empty():
+		return
 	_rebuild_areas(_roads_sim, areas)
 	var spent := Time.get_ticks_usec() - t0
 	# adapt how many areas we take per frame to the measured cost
@@ -684,6 +791,7 @@ func rebuild_roads(sim: CitySimulation) -> void:
 	_hover_target = null
 	_clear_children(roads_root)
 	_road_mesh_entries.clear()
+	_traffic_mesh = null
 	_build_all_roads(sim.roads)
 	respawn_pedestrians(sim.roads)
 	for seg in sim.roads.segments.values():
@@ -1013,7 +1121,11 @@ var _schunk_of: Dictionary = {}     # bid -> Vector2i
 var _schunk_dirty: Dictionary = {}
 
 func _simple_ok(b: Dictionary) -> bool:
-	return B.simple and b["zoned"] and BuildingBuilder.SIMPLE_TYPES.has(b["type"]) and b["status"] == "active"
+	if b["status"] != "active":
+		return false
+	if B.mobile_simple and BuildingBuilder.MOBILE_SIMPLE_TYPES.has(b["type"]):
+		return true
+	return B.simple and b["zoned"] and BuildingBuilder.SIMPLE_TYPES.has(b["type"])
 
 func _flush_schunks() -> void:
 	for k in _schunk_dirty.keys():
@@ -1027,7 +1139,8 @@ func _flush_schunks() -> void:
 		if members.is_empty():
 			_schunks.erase(k)
 			continue
-		var origin := Vector3((float(k.x) + 0.5) * SIMPLE_CHUNK, 0.0, (float(k.y) + 0.5) * SIMPLE_CHUNK)
+		var cs := 512.0 if B.mobile_simple else SIMPLE_CHUNK
+		var origin := Vector3((float(k.x) + 0.5) * cs, 0.0, (float(k.y) + 0.5) * cs)
 		var acc: Dictionary = {}        # material -> merged arrays
 		B.collect_out = acc
 		for b in members.values():
@@ -1043,6 +1156,9 @@ func _flush_schunks() -> void:
 		cm.name = "City_%d_%d" % [k.x, k.y]
 		cm.mesh = am
 		cm.position = origin
+
+		if not shadow_proxies:
+			cm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		buildings_root.add_child(cm)
 		ch["node"] = cm
 	_schunk_dirty.clear()
@@ -1052,7 +1168,8 @@ func add_building(b: Dictionary) -> void:
 	remove_building(b["id"])
 	t = _pa("remove", t)
 	if _simple_ok(b):
-		var k := Vector2i(int(floor(b["pos"].x / SIMPLE_CHUNK)), int(floor(b["pos"].z / SIMPLE_CHUNK)))
+		var cs := 512.0 if B.mobile_simple else SIMPLE_CHUNK
+		var k := Vector2i(int(floor(b["pos"].x / cs)), int(floor(b["pos"].z / cs)))
 		if not _schunks.has(k):
 			_schunks[k] = {"members": {}, "node": null}
 		_schunks[k]["members"][b["id"]] = b
@@ -1065,6 +1182,16 @@ func add_building(b: Dictionary) -> void:
 	var node := B.build_building(b)
 	_bsig[b["id"]] = _vis_sig(b)
 	t = _pa("build", t)
+	if bld_vis_range > 0.0 or not shadow_proxies:
+		var vr := bld_vis_range * (1.6 if float(b["h"]) > 40.0 else 1.0)
+		for ch in node.get_children():
+			if ch is GeometryInstance3D:
+				var gi := ch as GeometryInstance3D
+				if bld_vis_range > 0.0:
+					gi.visibility_range_end = vr
+					gi.visibility_range_end_margin = 200.0
+				if not shadow_proxies:
+					gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	buildings_root.add_child(node)
 	t = _pa("add_child", t)
 	_bnodes[b["id"]] = node
@@ -1149,6 +1276,8 @@ func _update_icon(b: Dictionary) -> void:
 	if _icons.has(bid):
 		sp = _icons[bid]
 	else:
+		if _icons.size() >= max_icons:
+			return
 		sp = Sprite3D.new()
 		sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		sp.fixed_size = true
@@ -1493,6 +1622,20 @@ func refresh_infoview(sim: CitySimulation) -> void:
 		set_traffic_overlay(true, sim)
 
 func refresh_icons(sim: CitySimulation) -> void:
+	var big := sim.buildings.size() > 800
+	var focus := Vector2(stream_focus.x, stream_focus.z)
+	var r2 := 1500.0 * 1500.0
+	if big:
+		# Drop icons that moved far from the camera before adding nearby ones
+		for bid in _icons.keys():
+			var sp: Node3D = _icons[bid]
+			if not is_instance_valid(sp) or Vector2(sp.position.x - focus.x, sp.position.z - focus.y).length_squared() > r2:
+				if is_instance_valid(sp):
+					sp.queue_free()
+				_icons.erase(bid)
+		for b in sim.buildings_near(stream_focus, 1500.0):
+			_update_icon(b)
+		return
 	for b in sim.buildings:
 		_update_icon(b)
 
@@ -1675,6 +1818,10 @@ func _init_vehicle_multimeshes() -> void:
 # ---------------------------------------------------------------------------
 func respawn_pedestrians(net: RoadNetwork) -> void:
 	_peds.clear()
+	if ped_cap <= 0:
+		if _ped_mm != null:
+			_ped_mm.visible_instance_count = 0
+		return
 	var segs: Array = []
 	var total := 0.0
 	for seg in net.segments.values():
@@ -1827,13 +1974,17 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 		groups[key]["cols"].append(col)
 
 	# Korean countryside: rice paddies, greenhouse rows, riverside bike paths, hilltop pavilions
-	var farm := _place_korean_landscape(sim, bbk, rng, add)
+	var farm := {} if forest_scale <= 0.15 else _place_korean_landscape(sim, bbk, rng, add)
 
 	# Real-city maps: the mountains are densely wooded (pine and oak), like Korea's forested hills
-	if TerrainField.map_id != "default":
+	var fs := clampf(forest_scale, 0.0, 1.0)
+	var lite_forest := fs <= 0.25
+	if TerrainField.map_id != "default" and fs > 0.0:
 		var mp := 0
 		var ma := 0
-		while mp < 26000 and ma < 120000:
+		var mp_max := int(26000.0 * fs)
+		var ma_max := int(120000.0 * maxf(fs, 0.12))
+		while mp < mp_max and ma < ma_max:
 			ma += 1
 			var x := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
 			var z := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
@@ -1854,7 +2005,9 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 	# Trees: groves of conifers, broadleaf oaks and columnar poplars
 	var placed := 0
 	var attempts := 0
-	while placed < 38000 and attempts < 110000:
+	var v_max := int(38000.0 * fs)
+	var a_max := int(110000.0 * maxf(fs, 0.12))
+	while placed < v_max and attempts < a_max:
 		attempts += 1
 		var x := rng.randf_range(120.0, TerrainField.WORLD_SIZE - 120.0)
 		var z := rng.randf_range(120.0, TerrainField.WORLD_SIZE - 120.0)
@@ -1884,7 +2037,7 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 			add.call("poplar", xf, POPLAR_PALETTE[rng.randi() % POPLAR_PALETTE.size()])
 		placed += 1
 		# understory shrubs around grove trees
-		if rng.randf() < 0.55:
+		if not lite_forest and rng.randf() < 0.55:
 			for _k in range(rng.randi_range(1, 3)):
 				var bp := p + Vector3(rng.randf_range(-6.0, 6.0), 0.0, rng.randf_range(-6.0, 6.0))
 				bp.y = TerrainField.sample_height(bp.x, bp.z)
@@ -1893,7 +2046,7 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 					add.call("bush", Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(bs, bs * rng.randf_range(0.7, 1.0), bs)), bp), BUSH_PALETTE[rng.randi() % BUSH_PALETTE.size()])
 
 	# Scattered meadow shrubs and hedgerow clumps
-	for _i in range(16000):
+	for _i in range(0 if lite_forest else int(16000.0 * fs)):
 		var x := rng.randf_range(200.0, TerrainField.WORLD_SIZE - 200.0)
 		var z := rng.randf_range(200.0, TerrainField.WORLD_SIZE - 200.0)
 		var y := TerrainField.sample_height(x, z)
@@ -1908,7 +2061,7 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 	# Boulders on slopes, mountainsides and river banks
 	var rocks := 0
 	var ra := 0
-	while rocks < 6500 and ra < 60000:
+	while not lite_forest and rocks < int(6500.0 * fs) and ra < int(60000.0 * fs):
 		ra += 1
 		var x := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
 		var z := rng.randf_range(160.0, TerrainField.WORLD_SIZE - 160.0)
@@ -1928,12 +2081,12 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 	var trunk_p := B.make_cyl(0.30, 0.55, 4.6)
 	var trunk_o := B.make_cyl(0.36, 0.62, 5.0)
 	var trunk_pop := B.make_cyl(0.22, 0.38, 4.0)
-	var cone1 := B.make_cone(3.9, 5.8); cone1.radial_segments = 9
+	var cone1 := B.make_cone(3.9, 8.2 if lite_forest else 5.8); cone1.radial_segments = 5 if lite_forest else 9
 	var cone2 := B.make_cone(3.0, 5.0); cone2.radial_segments = 9
 	var cone3 := B.make_cone(2.0, 4.4); cone3.radial_segments = 8
-	var sp_main := SphereMesh.new(); sp_main.radius = 3.5; sp_main.height = 5.6; sp_main.radial_segments = 12; sp_main.rings = 7
+	var sp_main := SphereMesh.new(); sp_main.radius = 3.6; sp_main.height = 6.0 if lite_forest else 5.6; sp_main.radial_segments = 6 if lite_forest else 12; sp_main.rings = 4 if lite_forest else 7
 	var sp_sub := SphereMesh.new(); sp_sub.radius = 2.5; sp_sub.height = 4.0; sp_sub.radial_segments = 10; sp_sub.rings = 6
-	var sp_pop := SphereMesh.new(); sp_pop.radius = 1.9; sp_pop.height = 8.5; sp_pop.radial_segments = 9; sp_pop.rings = 7
+	var sp_pop := SphereMesh.new(); sp_pop.radius = 1.9; sp_pop.height = 8.5; sp_pop.radial_segments = 6 if lite_forest else 9; sp_pop.rings = 4 if lite_forest else 7
 	var sp_bush := SphereMesh.new(); sp_bush.radius = 1.3; sp_bush.height = 1.9; sp_bush.radial_segments = 8; sp_bush.rings = 5
 	var rock_mesh := DetailMeshes.rock()
 	var rock_mat := B.std_mat(Color(1, 1, 1), 0.92, 0.0)
@@ -1960,14 +2113,16 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 		match g["species"]:
 			"pine":
 				_add_tree_layer(gi, trunk_p, B.mat_trunk, g, Vector3(0, 2.3, 0), 0.0, false)
-				_add_tree_layer(gi, cone1, B.mat_pine, g, Vector3(0, 5.2, 0), 0.0, true)
-				_add_tree_layer(gi, cone2, B.mat_pine, g, Vector3(0.12, 8.2, -0.1), 0.7, true)
-				_add_tree_layer(gi, cone3, B.mat_pine, g, Vector3(-0.1, 10.9, 0.1), 1.4, true)
+				_add_tree_layer(gi, cone1, B.mat_pine, g, Vector3(0, 6.4 if lite_forest else 5.2, 0), 0.0, true)
+				if not lite_forest:
+					_add_tree_layer(gi, cone2, B.mat_pine, g, Vector3(0.12, 8.2, -0.1), 0.7, true)
+					_add_tree_layer(gi, cone3, B.mat_pine, g, Vector3(-0.1, 10.9, 0.1), 1.4, true)
 			"oak":
 				_add_tree_layer(gi, trunk_o, B.mat_trunk, g, Vector3(0, 2.5, 0), 0.0, false)
 				_add_tree_layer(gi, sp_main, B.mat_oak, g, Vector3(0, 7.0, 0), 0.0, true)
-				_add_tree_layer(gi, sp_sub, B.mat_oak, g, Vector3(1.9, 6.1, 1.1), 0.0, true)
-				_add_tree_layer(gi, sp_sub, B.mat_oak, g, Vector3(-1.7, 6.4, -1.2), 0.0, true)
+				if not lite_forest:
+					_add_tree_layer(gi, sp_sub, B.mat_oak, g, Vector3(1.9, 6.1, 1.1), 0.0, true)
+					_add_tree_layer(gi, sp_sub, B.mat_oak, g, Vector3(-1.7, 6.4, -1.2), 0.0, true)
 			"poplar":
 				_add_tree_layer(gi, trunk_pop, B.mat_trunk, g, Vector3(0, 2.0, 0), 0.0, false)
 				_add_tree_layer(gi, sp_pop, B.mat_oak, g, Vector3(0, 7.6, 0), 0.0, true)
@@ -2193,10 +2348,10 @@ func _add_tree_layer(gi: int, mesh: Mesh, mat: Material, g: Dictionary, local_of
 	mmi.position = org
 	# Engine HLOD: chunks fade out with distance (the terrain shader paints far forests as canopy colour)
 	var small: bool = mesh is ArrayMesh or (mesh is SphereMesh and (mesh as SphereMesh).radius < 1.5)
-	mmi.visibility_range_end = 2600.0 if small else 5200.0
-	mmi.visibility_range_end_margin = 300.0
+	mmi.visibility_range_end = minf(2600.0, forest_vis_range * 0.65) if small else forest_vis_range
+	mmi.visibility_range_end_margin = 200.0
 	mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
-	if small:
+	if small or forest_scale <= 0.25 or not shadow_proxies:
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	forest_root.add_child(mmi)
 	_tree_layers.append({"mm": mm, "group": gi})
@@ -2309,23 +2464,26 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 			t_end = 1.0
 		var trimmed_len: float = maxf(4.0, seg_len * (t_end - t_start))
 
-		var slices: int = clampi(int(ceil(trimmed_len / 4.0)), 8, 56)
+		var slices: int = clampi(int(ceil(trimmed_len / 8.0)), 3, 24) if batched_roads else clampi(int(ceil(trimmed_len / 4.0)), 8, 56)
 		var base_mat: ShaderMaterial = [B.mat_road_2, B.mat_road_4, B.mat_road_6, B.mat_road_x][seg["type"]]
 		var elev: int = int(seg.get("elev", 0))
-		var seg_mat: ShaderMaterial = base_mat.duplicate()
-		seg_mat.set_shader_parameter("seg_length", trimmed_len)
-		seg_mat.set_shader_parameter("has_start_xwalk", 1.0 if (start_deg >= 3 and spec["sidewalks"]) else 0.0)
-		seg_mat.set_shader_parameter("has_end_xwalk", 1.0 if (end_deg >= 3 and spec["sidewalks"]) else 0.0)
-		seg_mat.set_shader_parameter("has_start_stop", 1.0 if net.is_signalized(start_id) else 0.0)
-		seg_mat.set_shader_parameter("has_end_stop", 1.0 if net.is_signalized(end_id) else 0.0)
-		seg_mat.set_shader_parameter("oneway", float(int(seg.get("oneway", 0))))
-
 		var asph_mesh := _extrude_ribbon(net, seg, slices, -spec["asphalt_w"] * 0.5, spec["asphalt_w"] * 0.5, 0.16, 0.55, t_start, t_end)
-		var road_node := B.add_mesh_node(roads_root, "Road_%d" % seg["id"], asph_mesh, seg_mat)
-		road_node.set_meta("keep", true)
-		if elev <= 0 and not seg["is_bridge"]:
-			road_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF   # lies on the ground: no visible shadow
-		_road_mesh_entries.append({"seg_id": seg["id"], "mat": seg_mat, "node": road_node, "home": home})
+		if batched_roads:
+			var road_node := B.add_mesh_node(roads_root, "Road_%d" % seg["id"], asph_mesh, base_mat)
+			road_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		else:
+			var seg_mat: ShaderMaterial = base_mat.duplicate()
+			seg_mat.set_shader_parameter("seg_length", trimmed_len)
+			seg_mat.set_shader_parameter("has_start_xwalk", 1.0 if (start_deg >= 3 and spec["sidewalks"]) else 0.0)
+			seg_mat.set_shader_parameter("has_end_xwalk", 1.0 if (end_deg >= 3 and spec["sidewalks"]) else 0.0)
+			seg_mat.set_shader_parameter("has_start_stop", 1.0 if net.is_signalized(start_id) else 0.0)
+			seg_mat.set_shader_parameter("has_end_stop", 1.0 if net.is_signalized(end_id) else 0.0)
+			seg_mat.set_shader_parameter("oneway", float(int(seg.get("oneway", 0))))
+			var road_node := B.add_mesh_node(roads_root, "Road_%d" % seg["id"], asph_mesh, seg_mat)
+			road_node.set_meta("keep", true)
+			if elev <= 0 and not seg["is_bridge"]:
+				road_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF   # lies on the ground: no visible shadow
+			_road_mesh_entries.append({"seg_id": seg["id"], "mat": seg_mat, "node": road_node, "home": home})
 
 		if spec["sidewalks"]:
 			var hw: float = spec["asphalt_w"] * 0.5
@@ -2348,7 +2506,7 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 				_build_suspension_bridge(net, seg, spec)
 			else:
 				_build_girder_bridge(net, seg, spec, slices, t_start, t_end)   # short crossings: plain beam bridge
-		elif spec["sidewalks"] and elev >= 0:
+		elif spec["sidewalks"] and elev >= 0 and road_detail > 0:
 			_build_streetlamps(net, seg, spec, t_start, t_end)
 
 	# Intersections: polygon surface following each road's edges, filleted curb corners with sidewalks,
@@ -2367,7 +2525,17 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 
 	roads_root = base
 	for k in touched.keys():
-		B.batch(_road_chunks[k], 1.0e6)   # one merged mesh per material in each area
+		var ch: Node3D = _road_chunks[k]
+		B.batch(ch, 1.0e6)   # one merged mesh per material in each area
+		if road_vis_range > 0.0 or batched_roads or not shadow_proxies:
+			for c in ch.get_children():
+				if c is GeometryInstance3D:
+					var gi := c as GeometryInstance3D
+					if road_vis_range > 0.0:
+						gi.visibility_range_end = road_vis_range
+						gi.visibility_range_end_margin = 200.0
+					if batched_roads or not shadow_proxies:
+						gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_lamp_pos = PackedVector3Array()
 	for lp in _chunk_lamps.values():
 		_lamp_pos.append_array(lp)
@@ -2676,7 +2844,7 @@ func _build_bend(net: RoadNetwork, node: Dictionary, node_trim: Dictionary) -> v
 		return
 	var ctrl: Vector3 = node["pos"]
 	ctrl.y = (pa.y + pb.y) * 0.5
-	var n := clampi(int(pa.distance_to(pb) / 1.5) + 2, 3, 40)
+	var n := clampi(int(pa.distance_to(pb) / 4.5) + 2, 2, 10) if batched_roads else clampi(int(pa.distance_to(pb) / 1.5) + 2, 3, 40)
 	var pts: Array = []
 	var rights: Array = []
 	var length := 0.0
@@ -2693,12 +2861,15 @@ func _build_bend(net: RoadNetwork, node: Dictionary, node_trim: Dictionary) -> v
 		pts.append(q)
 		rights.append(rgt)
 	var hw: float = spec["asphalt_w"] * 0.5
-	var mat: ShaderMaterial = ([B.mat_road_2, B.mat_road_4, B.mat_road_6, B.mat_road_x][sa["type"]] as ShaderMaterial).duplicate()
-	mat.set_shader_parameter("seg_length", maxf(length, 1.0))
-	mat.set_shader_parameter("has_start_xwalk", 0.0)
-	mat.set_shader_parameter("has_end_xwalk", 0.0)
+	var bbase: ShaderMaterial = [B.mat_road_2, B.mat_road_4, B.mat_road_6, B.mat_road_x][sa["type"]]
+	var mat: ShaderMaterial = bbase if batched_roads else bbase.duplicate()
+	if not batched_roads:
+		mat.set_shader_parameter("seg_length", maxf(length, 1.0))
+		mat.set_shader_parameter("has_start_xwalk", 0.0)
+		mat.set_shader_parameter("has_end_xwalk", 0.0)
 	var road := B.add_mesh_node(roads_root, "Bend_%d" % nid, _extrude_path(pts, rights, -hw, hw, 0.16, 0.55), mat)
-	road.set_meta("keep", true)
+	if not batched_roads:
+		road.set_meta("keep", true)
 	road.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if spec["sidewalks"]:
 		var outer: float = hw + spec["sidewalk_w"]
@@ -2711,7 +2882,8 @@ func _build_bend(net: RoadNetwork, node: Dictionary, node_trim: Dictionary) -> v
 			var hi := maxf(sgn * off, sgn * (off + 0.35))
 			B.add_mesh_node(roads_root, "BendWallBase_%d" % nid, _extrude_path(pts, rights, lo, hi, 1.1, 1.3), B.mat_concrete)
 			var panel := B.add_mesh_node(roads_root, "BendWallPanel_%d" % nid, _extrude_path(pts, rights, lo + 0.08, hi - 0.08, 4.4, 3.3), B.mat_sound_wall)
-			panel.set_meta("keep", true)
+			if not batched_roads:
+				panel.set_meta("keep", true)
 			panel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			B.add_mesh_node(roads_root, "BendWallRail_%d" % nid, _extrude_path(pts, rights, lo - 0.05, hi + 0.05, 4.6, 0.25), B.mat_aluminum)
 		B.add_mesh_node(roads_root, "BendMedian_%d" % nid, _extrude_path(pts, rights, -0.35, 0.35, 0.95, 0.8), B.mat_concrete)
@@ -2976,7 +3148,8 @@ func _build_cable_span(a: Vector3, b: Vector3, sag: float, net: RoadNetwork, seg
 
 func _build_streetlamps(net: RoadNetwork, seg: Dictionary, spec: Dictionary, t_start: float, t_end: float) -> void:
 	var usable_len: float = seg["length"] * (t_end - t_start)
-	var count := maxi(1, int(floor(usable_len / 28.0)))
+	var spacing := 28.0 if road_detail >= 2 else 68.0
+	var count := maxi(1, int(floor(usable_len / spacing)))
 	var sw: float = spec["sidewalk_w"]
 	var hw: float = spec["asphalt_w"] * 0.5
 	var side_off: float = hw + sw * 0.30
@@ -2995,6 +3168,8 @@ func _build_streetlamps(net: RoadNetwork, seg: Dictionary, spec: Dictionary, t_s
 		if is_four or i % 2 == 0:
 			_spawn_arched_lamp(c - r * side_off - Vector3(0, 0.30, 0), r, yaw)
 
+		if road_detail < 2:
+			continue
 		# Street trees in sidewalk tree pits (both sides on avenues, alternating on local streets)
 		var mid_t := lerpf(t_start, t_end, (float(i) + 0.5) / float(count))
 		var mc := net.sample_pos(seg, mid_t)
@@ -3188,7 +3363,8 @@ func _build_sound_walls(net: RoadNetwork, seg: Dictionary, spec: Dictionary, sli
 		B.add_mesh_node(roads_root, "WallBase_%d" % seg["id"], _extrude_ribbon(net, seg, slices, lo, hi, 1.1, 1.3, t0, t1), B.mat_concrete)
 		var panel := B.add_mesh_node(roads_root, "WallPanel_%d" % seg["id"], _extrude_ribbon(net, seg, slices, lo + 0.08, hi - 0.08, 4.4, 3.3, t0, t1), B.mat_sound_wall)
 		# translucent glass would otherwise drop solid, jagged shadow wedges beside the road
-		panel.set_meta("keep", true)
+		if not batched_roads:
+			panel.set_meta("keep", true)
 		panel.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		B.add_mesh_node(roads_root, "WallRail_%d" % seg["id"], _extrude_ribbon(net, seg, slices, lo - 0.05, hi + 0.05, 4.6, 0.25, t0, t1), B.mat_aluminum)
 	# Median barrier
@@ -3593,6 +3769,14 @@ func refresh_lines_if_needed(sim: CitySimulation) -> void:
 		print("TOWERS total=%d bad=%d" % [tower_spots.size(), bad])
 
 func _spawn_pylon(root: Node3D, base: Vector3, dir: Vector3, side: Vector3, th: float) -> Array:
+	if batched_roads:
+		B.spawn_box(root, base + Vector3(0, th * 0.5, 0), Vector3(1.1, th, 1.1), 0.0, B.mat_aluminum)
+		var out_s: Array = []
+		var y := th * 0.82
+		B.spawn_beam(root, base - side * 6.5 + Vector3(0, y, 0), base + side * 6.5 + Vector3(0, y, 0), 0.45, B.mat_aluminum)
+		out_s.append(base - side * 6.0 + Vector3(0, y - 1.2, 0))
+		out_s.append(base + side * 6.0 + Vector3(0, y - 1.2, 0))
+		return out_s
 	var bw := 4.5
 	var tw := 1.2
 	var corners := [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]

@@ -22,6 +22,7 @@ varying vec3 v_wn_road;
 uniform sampler2D asphalt_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 global uniform vec2 cloud_offset;
 global uniform float cloud_shadow;
+global uniform float low_gfx;
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(127.1, 311.7));
@@ -51,10 +52,14 @@ float lane_arrow(float a, float l) {
 void fragment() {
 	vec2 uv = UV;
 	// World-space aggregate asphalt grain matching junction_asphalt.gdshader seamlessly!
-	float near_g = smoothstep(120.0, 15.0, length(CAMERA_POSITION_WORLD - v_world_pos));
-	float grain = (vnoise(v_world_pos.xz * 5.0) - 0.5) * 0.045 + (vnoise(v_world_pos.xz * 21.0) - 0.5) * 0.04 * near_g;
-	float macro = (vnoise(v_world_pos.xz * 0.15) - 0.5) * 0.03;
-	vec3 col = asphalt_base + vec3(grain + macro);
+	float grain = 0.0;
+	vec3 col = asphalt_base;
+	if (low_gfx < 0.5) {
+		float near_g = smoothstep(120.0, 15.0, length(CAMERA_POSITION_WORLD - v_world_pos));
+		grain = (vnoise(v_world_pos.xz * 5.0) - 0.5) * 0.045 + (vnoise(v_world_pos.xz * 21.0) - 0.5) * 0.04 * near_g;
+		float macro = (vnoise(v_world_pos.xz * 0.15) - 0.5) * 0.03;
+		col += vec3(grain + macro);
+	}
 
 	// Distance in real meters along the trimmed road ribbon (uv.y = meters * 0.1)
 	float dist_start = uv.y * 10.0;
@@ -65,34 +70,32 @@ void fragment() {
 	float track = smoothstep(0.32, 0.0, abs(lane_phase - 0.5));
 	col *= (1.0 - track * 0.10);
 
-	float cam_d = length(CAMERA_POSITION_WORLD - v_world_pos);
-	float detail = smoothstep(340.0, 40.0, cam_d);
+	float detail = 0.0;
 	float across_m = uv.x * road_w;
-	// Asphalt colour drift between resurfacing campaigns
-	col *= 0.94 + 0.10 * vnoise(vec2(dist_start * 0.02, seg_length * 0.13));
-	// Rectangular patch repairs
-	vec2 pg = vec2(dist_start / 7.5, across_m / 3.2);
-	float ph = hash21(floor(pg) + vec2(seg_length * 0.37, 1.7));
-	vec2 pf = fract(pg);
-	float inside = step(0.12, pf.x) * step(pf.x, 0.78) * step(0.15, pf.y) * step(pf.y, 0.85);
-	if (ph > 0.84) {
-		col = mix(col, col * (ph > 0.92 ? 1.13 : 0.84), inside * detail);
+	if (low_gfx < 0.5) {
+		float cam_d = length(CAMERA_POSITION_WORLD - v_world_pos);
+		detail = smoothstep(340.0, 40.0, cam_d);
+		col *= 0.94 + 0.10 * vnoise(vec2(dist_start * 0.02, seg_length * 0.13));
+		vec2 pg = vec2(dist_start / 7.5, across_m / 3.2);
+		float ph = hash21(floor(pg) + vec2(seg_length * 0.37, 1.7));
+		vec2 pf = fract(pg);
+		float inside = step(0.12, pf.x) * step(pf.x, 0.78) * step(0.15, pf.y) * step(pf.y, 0.85);
+		if (ph > 0.84) {
+			col = mix(col, col * (ph > 0.92 ? 1.13 : 0.84), inside * detail);
+		}
+		float cn = vnoise(v_world_pos.xz * 0.42 + vec2(seg_length));
+		float crack = (1.0 - smoothstep(0.0, 0.022, abs(cn - 0.5))) * step(0.58, vnoise(v_world_pos.xz * 0.07 + 3.0));
+		col *= 1.0 - crack * 0.38 * detail;
+		float gut = 1.0 - smoothstep(0.0, 0.45, min(across_m, road_w - across_m));
+		col *= 1.0 - gut * 0.22;
+		float lane_c = (0.5 + 0.5 / float(lane_count)) * road_w;
+		vec2 mp = vec2(mod(dist_start + 11.0, 37.0) - 18.5, across_m - lane_c);
+		float md = length(mp);
+		float cover = 1.0 - smoothstep(0.40, 0.46, md);
+		float rim = smoothstep(0.36, 0.40, md) * cover;
+		float grid = step(0.5, fract((mp.x + mp.y) * 3.5)) * 0.06;
+		col = mix(col, vec3(0.17, 0.17, 0.18) + grid - rim * 0.06, cover * detail);
 	}
-	// Hairline cracks
-	float cn = vnoise(v_world_pos.xz * 0.42 + vec2(seg_length));
-	float crack = (1.0 - smoothstep(0.0, 0.022, abs(cn - 0.5))) * step(0.58, vnoise(v_world_pos.xz * 0.07 + 3.0));
-	col *= 1.0 - crack * 0.38 * detail;
-	// Darker gutters along the curbs
-	float gut = 1.0 - smoothstep(0.0, 0.45, min(across_m, road_w - across_m));
-	col *= 1.0 - gut * 0.22;
-	// Manhole covers every ~37 m in the right-hand lane
-	float lane_c = (0.5 + 0.5 / float(lane_count)) * road_w;
-	vec2 mp = vec2(mod(dist_start + 11.0, 37.0) - 18.5, across_m - lane_c);
-	float md = length(mp);
-	float cover = 1.0 - smoothstep(0.40, 0.46, md);
-	float rim = smoothstep(0.36, 0.40, md) * cover;
-	float grid = step(0.5, fract((mp.x + mp.y) * 3.5)) * 0.06;
-	col = mix(col, vec3(0.17, 0.17, 0.18) + grid - rim * 0.06, cover * detail);
 
 	// Check if pixel lies in intersection approach crosswalk or stop-bar zone
 	bool in_start_xwalk = (has_start_xwalk > 0.5) && (dist_start >= 0.45 && dist_start <= 3.35);
@@ -173,13 +176,14 @@ void fragment() {
 		col = mix(col, heat, 0.58);
 	}
 
-	// Cloud shadows
-	vec2 cp = v_world_pos.xz * 0.0016 + cloud_offset;
-	float cm = smoothstep(0.52, 0.78, vnoise(cp) * 0.6 + vnoise(cp * 2.3) * 0.3 + vnoise(cp * 5.1) * 0.1);
-	col *= 1.0 - cm * cloud_shadow;
+	if (low_gfx < 0.5) {
+		vec2 cp = v_world_pos.xz * 0.0016 + cloud_offset;
+		float cm = smoothstep(0.52, 0.78, vnoise(cp) * 0.6 + vnoise(cp * 2.3) * 0.3 + vnoise(cp * 5.1) * 0.1);
+		col *= 1.0 - cm * cloud_shadow;
+	}
 	ALBEDO = col;
 	// Aggregate micro-normal from the engine noise texture (top surfaces only)
-	if (abs(v_wn_road.y) > 0.5) {
+	if (low_gfx < 0.5 && abs(v_wn_road.y) > 0.5) {
 		vec3 an = texture(asphalt_normal, v_world_pos.xz * 0.6).rgb * 2.0 - 1.0;
 		float nf = smoothstep(150.0, 10.0, length(CAMERA_POSITION_WORLD - v_world_pos));
 		vec3 wn = normalize(vec3(an.x * 0.6 * nf, 1.0, an.y * 0.6 * nf));

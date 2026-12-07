@@ -40,7 +40,8 @@ static func zone_of_btype(btype: String) -> int:
 	return Zone.NONE
 
 var cells: Dictionary = {}       # id -> cell dict
-var seg_cells: Dictionary = {}   # seg_id -> Array[int]
+var seg_cells: Dictionary = {}
+var zoned_row0: Dictionary = {}   # cid -> true for row-0 cells with zone != NONE   # seg_id -> Array[int]
 var key_index: Dictionary = {}   # "seg:side:col:row" -> id
 var _buckets: Dictionary = {}    # Vector2i -> Array[int]
 var _next_id: int = 1
@@ -49,6 +50,7 @@ var version: int = 0
 func clear() -> void:
 	cells.clear()
 	seg_cells.clear()
+	zoned_row0.clear()
 	key_index.clear()
 	_buckets.clear()
 	_next_id = 1
@@ -110,6 +112,7 @@ func _erase(cid: int) -> void:
 	if seg_cells.has(c["seg_id"]):
 		seg_cells[c["seg_id"]].erase(cid)
 	cells.erase(cid)
+	zoned_row0.erase(cid)
 
 # Removes cells of the given segments; returns [{pos, zone, bid}] so zoning can be restored afterwards.
 func remove_segment_cells(seg_ids: Array) -> Array:
@@ -269,7 +272,7 @@ func restore_zones(saved: Array) -> void:
 			continue
 		var c := cell_at(s["pos"])
 		if not c.is_empty() and c["zone"] == Zone.NONE:
-			c["zone"] = s["zone"]
+			set_cell_zone(c, s["zone"])
 	version += 1
 
 func paint(pos: Vector3, radius: float, zone: int, only_empty_or_same: bool = false) -> Array[int]:
@@ -284,7 +287,7 @@ func paint(pos: Vector3, radius: float, zone: int, only_empty_or_same: bool = fa
 				continue
 			if not changed_bids.has(c["bid"]):
 				changed_bids.append(c["bid"])
-		c["zone"] = zone
+		set_cell_zone(c, zone)
 	version += 1
 	return changed_bids
 
@@ -300,9 +303,25 @@ func fill_block(pos: Vector3, zone: int) -> Array[int]:
 			continue
 		if c["bid"] > 0 and c["zone"] != zone and not changed_bids.has(c["bid"]):
 			changed_bids.append(c["bid"])
-		c["zone"] = zone
+		set_cell_zone(c, zone)
 	version += 1
 	return changed_bids
+
+func set_cell_zone(c: Dictionary, z: int) -> void:
+	c["zone"] = z
+	if int(c["row"]) == 0:
+		if z != Zone.NONE and int(c["bid"]) <= 0:
+			zoned_row0[c["id"]] = true
+		else:
+			zoned_row0.erase(c["id"])
+
+func set_cell_bid(c: Dictionary, bid: int) -> void:
+	c["bid"] = bid
+	if int(c["row"]) == 0:
+		if bid <= 0 and int(c["zone"]) != Zone.NONE:
+			zoned_row0[c["id"]] = true
+		else:
+			zoned_row0.erase(c["id"])
 
 func get_cell(seg_id: int, side: int, col: int, row: int) -> Dictionary:
 	var k := cell_key(seg_id, side, col, row)

@@ -27,12 +27,29 @@ signal ui_size_changed(idx: int)
 signal cancel_requested
 signal rotate_requested
 signal undo_requested
+signal ui_clicked
+var audio: GameAudio
+var _audio_sliders := {}
+var _audio_mute: CheckButton
 var _btn_undo: Button
 var _econ_budget_box: VBoxContainer
 var _budget_rows := {}
 var _budget_total: Label
 var _budget_sync := false
 var _econ_set_tab: Callable
+
+# Menu sliders follow the loaded audio settings
+func sync_audio() -> void:
+	if audio == null:
+		return
+	_budget_sync = true
+	for k in _audio_sliders.keys():
+		(_audio_sliders[k] as HSlider).value = float(audio.vol[k]) * 100.0
+	_audio_mute.button_pressed = audio.muted
+	_budget_sync = false
+	for k in _audio_sliders.keys():
+		var sl: HSlider = _audio_sliders[k]
+		((sl.get_parent().get_child(2)) as Label).text = "%d%%" % int(sl.value)
 
 func show_budget_tab() -> void:
 	if _econ_set_tab.is_valid():
@@ -318,6 +335,7 @@ func _style_btn(b: Button, bg: Color, radius: int = 8) -> void:
 
 func _icon_btn(icon: String, sz: Vector2, tip: String, bg: Color = BTN_BG, icon_col: Color = Color(0.92, 0.96, 1.0)) -> Button:
 	var b := Button.new()
+	b.button_down.connect(func(): ui_clicked.emit())
 	b.custom_minimum_size = sz
 	b.tooltip_text = tip
 	b.focus_mode = Control.FOCUS_NONE
@@ -459,6 +477,7 @@ func _build_ui() -> void:
 	_root.theme = theme
 	add_child(_root)
 
+	_touch_ui = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available() or "--mobile" in OS.get_cmdline_user_args()
 	_build_top_left()
 	_build_news()
 	_build_top_right()
@@ -746,6 +765,7 @@ func _build_tray() -> void:
 
 func _item_card(key: String, icon: String, name_s: String, cost_s: String, tip: String, icon_col: Color = Color(0.92, 0.96, 1.0)) -> Button:
 	var b := Button.new()
+	b.button_down.connect(func(): ui_clicked.emit())
 	b.custom_minimum_size = Vector2(88, 92) if _compact else Vector2(104, 92)
 	b.focus_mode = Control.FOCUS_NONE
 	b.tooltip_text = tip
@@ -1043,6 +1063,7 @@ func _build_infoview_panel() -> void:
 	vb.add_child(grid)
 	for it in INFOVIEWS:
 		var b := Button.new()
+		b.button_down.connect(func(): ui_clicked.emit())
 		b.custom_minimum_size = Vector2(66, 58)
 		b.focus_mode = Control.FOCUS_NONE
 		b.tooltip_text = it[1]
@@ -1575,7 +1596,7 @@ func _build_menu_panel() -> void:
 		_style_btn(bl, BTN_BG)
 		bl.pressed.connect(func(): load_requested.emit(sl))
 		row.add_child(bl)
-	vb.add_child(_label("그래픽 품질 (최고: SDFGI 전역 조명)", 12, Color(0.70, 0.88, 1.0)))
+	vb.add_child(_label("그래픽 품질 (낮음: 대규모 도시 최적화 · 그림자 끄기)" if _touch_ui else "그래픽 품질 (최고: SDFGI 전역 조명)", 12, Color(0.70, 0.88, 1.0)))
 	var qh := HBoxContainer.new()
 	qh.add_theme_constant_override("separation", 4)
 	vb.add_child(qh)
@@ -1603,6 +1624,40 @@ func _build_menu_panel() -> void:
 		ub.pressed.connect(func(): ui_size_changed.emit(ui_lv))
 		uh.add_child(ub)
 		_ui_size_buttons.append(ub)
+	vb.add_child(_label("소리 (효과음 · 도시 환경음)", 12, Color(0.70, 0.88, 1.0)))
+	for pair in [["master", "전체"], ["sfx", "효과음"], ["ambience", "환경음"]]:
+		var ah := HBoxContainer.new()
+		ah.add_theme_constant_override("separation", 6)
+		vb.add_child(ah)
+		var al := _label(pair[1], 12, TEXT_DIM)
+		al.custom_minimum_size.x = 52
+		ah.add_child(al)
+		var asl := HSlider.new()
+		asl.min_value = 0; asl.max_value = 100; asl.step = 5; asl.value = 80
+		asl.custom_minimum_size = Vector2(0, 24)
+		asl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		asl.focus_mode = Control.FOCUS_NONE
+		ah.add_child(asl)
+		var apl := _label("80%", 12)
+		apl.custom_minimum_size.x = 40
+		apl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		ah.add_child(apl)
+		var kind: String = pair[0]
+		asl.value_changed.connect(func(v: float):
+			apl.text = "%d%%" % int(v)
+			if audio != null and not _budget_sync:
+				audio.set_volume(kind, v / 100.0)
+		)
+		_audio_sliders[kind] = asl
+	_audio_mute = CheckButton.new()
+	_audio_mute.text = "음소거"
+	_audio_mute.focus_mode = Control.FOCUS_NONE
+	_audio_mute.add_theme_font_size_override("font_size", 12)
+	_audio_mute.toggled.connect(func(on: bool):
+		if audio != null and not _budget_sync:
+			audio.set_muted(on)
+	)
+	vb.add_child(_audio_mute)
 	var ver := _label("Metroville 3D %s · 세이브 포맷 %d · 지형 v%d" % [GameVersion.display(), GameVersion.SAVE_FORMAT, TerrainField.TERRAIN_VERSION], 11, Color(0.5, 0.6, 0.7))
 	ver.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ver.custom_minimum_size.x = 320

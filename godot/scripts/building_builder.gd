@@ -119,7 +119,18 @@ func build_building(b: Dictionary) -> Node3D:
 	rng.seed = int(b["id"]) * 7919 + style * 31 + lvl
 
 	smoke_enabled = particles_enabled and b["status"] == "active"
-	if simple and b["zoned"] and SIMPLE_TYPES.has(btype) and b["status"] != "building":
+	if mobile_simple and b["status"] == "active" and MOBILE_SIMPLE_TYPES.has(btype):
+		if btype == "apt_complex":
+			_build_simple_complex(root, b)
+		elif btype == "tower" or btype == "tower_res":
+			_build_simple_tower(root, b, w, d, h)
+		elif btype == "park":
+			spawn_box(root, Vector3(0, 0.25, 0), Vector3(w * 0.96, 0.25, d * 0.96), 0.0, mat_lawn)
+			spawn_box(root, Vector3(w * 0.24, 3.0, d * 0.20), Vector3(3.6, 4.2, 3.6), 0.0, mat_oak)
+			spawn_box(root, Vector3(-w * 0.24, 2.8, -d * 0.20), Vector3(3.2, 3.8, 3.2), 0.0, mat_oak)
+		else:
+			_build_simple(root, b, w, d, h, rng)
+	elif simple and b["zoned"] and SIMPLE_TYPES.has(btype) and b["status"] != "building":
 		_build_simple(root, b, w, d, h, rng)
 	elif btype == "apt_complex":
 		_build_complex(root, b, rng)
@@ -209,7 +220,10 @@ func build_building(b: Dictionary) -> Node3D:
 # Metropolis maps (tens of thousands of buildings): ordinary zoned buildings as a facade block with a roof cap,
 # so the city builds in reasonable time; towers, landmarks and services keep their full models
 var simple := false
+var mobile_simple := false   # mobile large-city mode: also merges towers & apt complexes into 256 m chunks
+var no_labels := false       # mobile large-city mode: skip per-building Label3D signs (thousands of draw calls)
 const SIMPLE_TYPES := ["res_low", "res_mid", "res_high", "mixed", "com_low", "com_high", "office", "ind"]
+const MOBILE_SIMPLE_TYPES := ["res_low", "res_mid", "res_high", "mixed", "com_low", "com_high", "office", "ind", "tower", "tower_res", "apt_complex", "park"]
 
 func _build_simple(root: Node3D, b: Dictionary, w: float, d: float, h: float, rng: RandomNumberGenerator) -> void:
 	var fmat: Material = pick_facade_mat(b)
@@ -226,8 +240,42 @@ func _build_simple(root: Node3D, b: Dictionary, w: float, d: float, h: float, rn
 	else:
 		spawn_box(root, Vector3(0, h * 0.5, 0), Vector3(bw, h, bd), 0.0, fmat)
 		spawn_box(root, Vector3(0, h + 0.4, 0), Vector3(bw + 0.4, 0.8, bd + 0.4), 0.0, mat_concrete)
-	if us_style() and h < 60.0 and rng.randf() < 0.3:
+	if not mobile_simple and us_style() and h < 60.0 and rng.randf() < 0.3:
 		_water_tower(root, Vector3(bw * 0.2, h + 0.8, -bd * 0.2))
+
+# Ultra-lean tower & apartment complex meshes for mobile large-city mode (merged into 256 m chunks, zero Label3Ds)
+func _build_simple_tower(root: Node3D, b: Dictionary, w: float, d: float, h: float) -> void:
+	var fmat: Material = pick_facade_mat(b)
+	var pod_h := minf(22.0, h * 0.16)
+	spawn_box(root, Vector3(0, pod_h * 0.5, 0), Vector3(w * 0.96, pod_h, d * 0.96), 0.0, fmat)
+	if h >= 140.0:
+		var h1 := (h - pod_h) * 0.62
+		var h2 := (h - pod_h) - h1
+		spawn_box(root, Vector3(0, pod_h + h1 * 0.5, 0), Vector3(w * 0.84, h1, d * 0.84), 0.0, fmat)
+		spawn_box(root, Vector3(0, pod_h + h1 + h2 * 0.5, 0), Vector3(w * 0.66, h2, d * 0.66), 0.0, fmat)
+		spawn_box(root, Vector3(0, h + 0.5, 0), Vector3(w * 0.68, 1.0, d * 0.68), 0.0, mat_concrete)
+		if h >= 280.0:
+			var sp_h := h * 0.14
+			spawn_box(root, Vector3(0, h + sp_h * 0.5, 0), Vector3(1.6, sp_h, 1.6), 0.0, mat_aluminum)
+	else:
+		var sh := h - pod_h
+		spawn_box(root, Vector3(0, pod_h + sh * 0.5, 0), Vector3(w * 0.88, sh, d * 0.88), 0.0, fmat)
+		spawn_box(root, Vector3(0, h + 0.4, 0), Vector3(w * 0.90, 0.8, d * 0.90), 0.0, mat_concrete)
+
+func _build_simple_complex(root: Node3D, b: Dictionary) -> void:
+	var w: float = b["w"]
+	var d: float = b["d"]
+	var h: float = b["h"]
+	var lay := complex_layout(w, d, h, int(b["id"]) * 131 + 7)
+	spawn_box(root, Vector3(0, 0.22, 0), Vector3(w, 0.12, d), 0.0, mat_lawn)
+	var fmat: Material = pick_facade_mat(b)
+	for dong in lay:
+		var dp := Vector3(dong["x"], 0.0, dong["z"])
+		var dw: float = dong["w"]
+		var dd: float = dong["d"]
+		var dh: float = dong["h"]
+		spawn_box(root, dp + Vector3(0, dh * 0.5, 0), Vector3(dw, dh, dd), 0.0, fmat)
+		spawn_box(root, dp + Vector3(0, dh + 0.6, 0), Vector3(dw + 0.4, 1.2, dd + 0.4), 0.0, mat_concrete)
 
 # American city look (real-city maps abroad): brownstone row houses, no Korean shop signs
 static func us_style() -> bool:
@@ -308,6 +356,9 @@ func _build_brownstone(root: Node3D, w: float, d: float, h: float, style: int, r
 			_water_tower(root, Vector3(x, uh, bz - bd * 0.2))
 
 func pick_facade_mat(b: Dictionary) -> Material:
+	if mobile_simple:
+		var bt: String = b["type"]
+		return mat_glass_blue if (bt == "office" or bt == "landmark" or bt == "tower" or bt == "com_high") else mat_apt_white
 	var st: int = b["style"]
 	match b["type"]:
 		"office", "landmark", "tower":
@@ -405,6 +456,8 @@ func _gable(root: Node3D, center: Vector3, along_x: float, across: float, rise: 
 # Korean street character: Hangul shop signs (간판), church neon crosses (교회 십자가)
 # ---------------------------------------------------------------------------
 func _korean_details(root: Node3D, b: Dictionary, w: float, d: float, h: float, rng: RandomNumberGenerator) -> void:
+	if no_labels:
+		return
 	var t: String = b["type"]
 	var idh: int = (int(b["id"]) * 2654435761) % 1000
 	if b.get("hanok", false) or is_gas_station(b):
@@ -449,6 +502,8 @@ static func is_gas_station(b: Dictionary) -> bool:
 # Flat Hangul sign board (horizontal), facing +z of the building
 func _sign_board(root: Node3D, text: String, pos: Vector3, width: float, mat: Material, font: int = 64) -> void:
 	spawn_box(root, pos, Vector3(width, 1.3, 0.25), 0.0, mat)
+	if no_labels:
+		return
 	var lb := Label3D.new()
 	lb.text = text
 	lb.font_size = font
@@ -578,15 +633,16 @@ func _build_market(root: Node3D, w: float, d: float, rng: RandomNumberGenerator,
 	var name: String = mname if mname != "" else ["한빛", "중앙", "새마을", "동부", "남문", "서문"][rng.randi_range(0, 5)] + "시장"
 	for sx in [-1.0, 1.0]:
 		spawn_box(root, Vector3(sx * (w * 0.5 - 0.6), 0.3 + 4.0, 0), Vector3(0.6, 8.0, aisle + 1.2), 0.0, mat_red_accent)
-		var lb := Label3D.new()
-		lb.text = name
-		lb.font_size = 96
-		lb.pixel_size = 0.014
-		lb.outline_size = 10
-		lb.position = Vector3(sx * (w * 0.5 - 0.25), 0.3 + 6.6, 0)
-		lb.rotation.y = PI * 0.5 * sx
-		lb.visibility_range_end = 450.0
-		root.add_child(lb)
+		if not no_labels:
+			var lb := Label3D.new()
+			lb.text = name
+			lb.font_size = 96
+			lb.pixel_size = 0.014
+			lb.outline_size = 10
+			lb.position = Vector3(sx * (w * 0.5 - 0.25), 0.3 + 6.6, 0)
+			lb.rotation.y = PI * 0.5 * sx
+			lb.visibility_range_end = 450.0
+			root.add_child(lb)
 
 # KTX 역: long glazed concourse under a wave roof, platforms with canopies and a high-speed train set
 func _build_ktx(root: Node3D, w: float, d: float, h: float) -> void:
@@ -1082,14 +1138,15 @@ func _build_metro_entrance(root: Node3D, w: float, d: float) -> void:
 	var badge := add_mesh_node(root, "Badge", make_cyl(0.9, 0.9, 0.18), mat_blue_accent)
 	badge.position = Vector3(0, 5.1, d * 0.38)
 	badge.rotation.x = PI * 0.5
-	var lbl := Label3D.new()
-	lbl.text = "역"
-	lbl.font_size = 96
-	lbl.pixel_size = 0.012
-	lbl.outline_size = 0
-	lbl.position = Vector3(0, 5.1, d * 0.38 + 0.12)
-	lbl.visibility_range_end = 500.0
-	root.add_child(lbl)
+	if not no_labels:
+		var lbl := Label3D.new()
+		lbl.text = "역"
+		lbl.font_size = 96
+		lbl.pixel_size = 0.012
+		lbl.outline_size = 0
+		lbl.position = Vector3(0, 5.1, d * 0.38 + 0.12)
+		lbl.visibility_range_end = 500.0
+		root.add_child(lbl)
 
 # ---------------------------------------------------------------------------
 # Apartment complex (아파트 단지): rows of slab/tower blocks with 동 numbers, ring road, parking,
@@ -1141,15 +1198,16 @@ func _build_complex(root: Node3D, b: Dictionary, rng: RandomNumberGenerator) -> 
 		spawn_box(root, Vector3(0, 6.0, d * 0.5 - 2.0), Vector3(16.0, 6.0, 0.4), 0.0, mat_white_mark)
 		spawn_box(root, Vector3(-5.0, 1.5, d * 0.5 - 2.0), Vector3(0.4, 3.0, 0.4), 0.0, mat_aluminum)
 		spawn_box(root, Vector3(5.0, 1.5, d * 0.5 - 2.0), Vector3(0.4, 3.0, 0.4), 0.0, mat_aluminum)
-		var lbl := Label3D.new()
-		lbl.text = "%s\n분양 예정" % b.get("name", "")
-		lbl.font_size = 72
-		lbl.pixel_size = 0.03
-		lbl.modulate = Color(0.10, 0.20, 0.40)
-		lbl.outline_size = 0
-		lbl.position = Vector3(0, 6.0, d * 0.5 - 1.75)
-		lbl.visibility_range_end = 1400.0
-		root.add_child(lbl)
+		if not no_labels:
+			var lbl := Label3D.new()
+			lbl.text = "%s\n분양 예정" % b.get("name", "")
+			lbl.font_size = 72
+			lbl.pixel_size = 0.03
+			lbl.modulate = Color(0.10, 0.20, 0.40)
+			lbl.outline_size = 0
+			lbl.position = Vector3(0, 6.0, d * 0.5 - 1.75)
+			lbl.visibility_range_end = 1400.0
+			root.add_child(lbl)
 		return
 	var lay := complex_layout(w, d, h, int(b["id"]) * 131 + 7)
 	var building := status == "building"
@@ -1176,14 +1234,15 @@ func _build_complex(root: Node3D, b: Dictionary, rng: RandomNumberGenerator) -> 
 		# Gate pillars with the complex name
 		for s in [-1.0, 1.0]:
 			spawn_box(root, Vector3(s * 7.5, 2.0, d * 0.5 - 0.6), Vector3(1.6, 4.0, 1.6), 0.0, mat_granite_dark)
-		var gl := Label3D.new()
-		gl.text = String(b.get("name", ""))
-		gl.font_size = 64
-		gl.pixel_size = 0.02
-		gl.position = Vector3(0, 4.4, d * 0.5 - 0.4)
-		gl.modulate = Color(0.95, 0.92, 0.80)
-		gl.visibility_range_end = 700.0
-		root.add_child(gl)
+		if not no_labels:
+			var gl := Label3D.new()
+			gl.text = String(b.get("name", ""))
+			gl.font_size = 64
+			gl.pixel_size = 0.02
+			gl.position = Vector3(0, 4.4, d * 0.5 - 0.4)
+			gl.modulate = Color(0.95, 0.92, 0.80)
+			gl.visibility_range_end = 700.0
+			root.add_child(gl)
 		# 단지 내 상가 (two-storey retail) beside the gate
 		var cw := minf(30.0, w * 0.26)
 		spawn_box(root, Vector3(w * 0.5 - cw * 0.5 - 8.0, 3.6, d * 0.5 - 9.0), Vector3(cw, 7.2, 9.0), 0.0, mat_shop_wall)
@@ -1223,16 +1282,17 @@ func _build_complex(root: Node3D, b: Dictionary, rng: RandomNumberGenerator) -> 
 		spawn_box(root, dp + Vector3(0, dh - 2.0, dd * 0.5 + 0.06), Vector3(dw * 0.98, 1.2, 0.12), 0.0, accent)
 		# End-wall accent stripe and 동 number (101동 …)
 		spawn_box(root, dp + Vector3(dw * 0.5 + 0.06, dh * 0.55, dd * 0.18), Vector3(0.12, dh * 0.8, 1.6), 0.0, accent)
-		var nl := Label3D.new()
-		nl.text = "%d" % dong["num"]
-		nl.font_size = 128
-		nl.pixel_size = 0.05
-		nl.modulate = Color(0.16, 0.20, 0.28)
-		nl.outline_size = 0
-		nl.position = dp + Vector3(dw * 0.5 + 0.14, dh - 5.0, -dd * 0.12)
-		nl.rotation.y = PI * 0.5
-		nl.visibility_range_end = 1600.0
-		root.add_child(nl)
+		if not no_labels:
+			var nl := Label3D.new()
+			nl.text = "%d" % dong["num"]
+			nl.font_size = 128
+			nl.pixel_size = 0.05
+			nl.modulate = Color(0.16, 0.20, 0.28)
+			nl.outline_size = 0
+			nl.position = dp + Vector3(dw * 0.5 + 0.14, dh - 5.0, -dd * 0.12)
+			nl.rotation.y = PI * 0.5
+			nl.visibility_range_end = 1600.0
+			root.add_child(nl)
 		# Trees between the blocks
 		for k in range(3):
 			_yard_tree(root, dp + Vector3(-dw * 0.4 + dw * 0.4 * float(k), 0.3, dd * 0.5 + 5.5), rng.randf_range(0.8, 1.1), rng)

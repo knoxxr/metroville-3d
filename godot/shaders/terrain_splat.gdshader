@@ -38,6 +38,7 @@ uniform sampler2D ground_detail : filter_linear_mipmap_anisotropic, repeat_enabl
 global uniform vec2 cloud_offset;
 global uniform vec4 season;   // x blossom, y autumn, z snow cover, w winter dormancy
 global uniform float cloud_shadow;
+global uniform float low_gfx;
 
 varying vec3 v_world_pos;
 varying vec3 v_world_norm;
@@ -101,27 +102,31 @@ void fragment() {
 	float up = clamp(v_world_norm.y, 0.0, 1.0);
 	float cam_d = length(CAMERA_POSITION_WORLD - v_world_pos);
 
-	float macro = fbm(xz * 0.0055);
-	float mid = fbm(xz * 0.028);
-	float micro = vnoise(xz * 0.31);
-	float micro2 = vnoise(xz * 1.7);
+	float macro = low_gfx > 0.5 ? vnoise(xz * 0.0055) : fbm(xz * 0.0055);
+	float mid = low_gfx > 0.5 ? vnoise(xz * 0.028) : fbm(xz * 0.028);
+	float micro = low_gfx > 0.5 ? 0.5 : vnoise(xz * 0.31);
 
 	// Lush meadow with sun-dried patches and soft clover clumps
 	vec3 grass = mix(meadow_col_b, meadow_col_a, smoothstep(0.25, 0.75, macro));
-	float dry = smoothstep(0.58, 0.78, fbm(xz * 0.011 + 31.0)) * 0.75;
-	grass = mix(grass, dry_col, dry);
-	float near_f = smoothstep(380.0, 40.0, cam_d);
-	float clover = smoothstep(0.55, 0.8, vnoise(xz * 0.09 + 13.0)) * 0.12;
-	float blades = (vnoise(xz * vec2(2.1, 1.7)) - 0.5) * 0.14 * smoothstep(160.0, 30.0, cam_d);
-	grass *= 0.84 + 0.26 * mid + 0.12 * (micro - 0.5) - clover + (0.08 * (micro2 - 0.5) + blades) * near_f;
+	if (low_gfx < 0.5) {
+		float micro2 = vnoise(xz * 1.7);
+		float dry = smoothstep(0.58, 0.78, fbm(xz * 0.011 + 31.0)) * 0.75;
+		grass = mix(grass, dry_col, dry);
+		float near_f = smoothstep(380.0, 40.0, cam_d);
+		float clover = smoothstep(0.55, 0.8, vnoise(xz * 0.09 + 13.0)) * 0.12;
+		float blades = (vnoise(xz * vec2(2.1, 1.7)) - 0.5) * 0.14 * smoothstep(160.0, 30.0, cam_d);
+		grass *= 0.84 + 0.26 * mid + 0.12 * (micro - 0.5) - clover + (0.08 * (micro2 - 0.5) + blades) * near_f;
+	} else {
+		grass *= 0.88 + 0.22 * mid;
+	}
 	// Seasons: golden autumn meadows, straw-coloured dormant winter grass, fresh spring green
 	grass = mix(grass, grass * vec3(1.45, 1.05, 0.55) + vec3(0.05, 0.02, 0.0), season.y * 0.55);
 	grass = mix(grass, vec3(0.50, 0.45, 0.33) * (0.85 + 0.3 * mid), season.w * 0.7);
 
 	// Countryside farmland patchwork far from downtown
 	float dc = length(xz - city_center);
-	float farm_mask = smoothstep(2000.0, 2600.0, dc) * smoothstep(90.0, 60.0, h) * smoothstep(0.965, 0.99, up) * (1.0 - real_map);
-	farm_mask *= smoothstep(0.38, 0.52, fbm(xz * 0.0021 + 7.0));
+	float farm_mask = (1.0 - low_gfx) * smoothstep(2000.0, 2600.0, dc) * smoothstep(90.0, 60.0, h) * smoothstep(0.965, 0.99, up) * (1.0 - real_map);
+	if (farm_mask > 0.001) farm_mask *= smoothstep(0.38, 0.52, fbm(xz * 0.0021 + 7.0));
 	if (farm_mask > 0.001) {
 		float ang = (hash21(floor(xz / 900.0)) - 0.5) * 0.9;
 		mat2 rot = mat2(vec2(cos(ang), sin(ang)), vec2(-sin(ang), cos(ang)));
@@ -185,31 +190,34 @@ void fragment() {
 	float wet_mask = 1.0 - smoothstep(water_level - 0.4, water_level + 1.0, h);
 	col *= mix(1.0, 0.62, wet_mask);
 
-	// Detail normals: grass tufts on flat ground, triplanar rock strata on cliffs
-	float near_n = smoothstep(700.0, 40.0, cam_d);
-	vec3 gn = texture(grass_normal, xz * 0.21).rgb * 2.0 - 1.0;
-	vec3 gn2 = texture(grass_normal, xz * 0.047 + 0.37).rgb * 2.0 - 1.0;
-	vec2 gslope = (gn.xy * 0.55 + gn2.xy * 0.45) * mix(0.25, 0.9, near_n);
-	vec3 an = abs(v_world_norm);
-	vec3 bw = an / (an.x + an.y + an.z);
-	vec3 rx = texture(rock_normal, v_world_pos.zy * 0.06).rgb * 2.0 - 1.0;
-	vec3 ry = texture(rock_normal, xz * 0.06).rgb * 2.0 - 1.0;
-	vec3 rz = texture(rock_normal, v_world_pos.xy * 0.06).rgb * 2.0 - 1.0;
-	vec3 rock_n = normalize(v_world_norm
-		+ vec3(0.0, rx.y, rx.x) * bw.x * 1.4 + vec3(ry.x, 0.0, ry.y) * bw.y * 1.4 + vec3(rz.x, rz.y, 0.0) * bw.z * 1.4);
-	vec3 grass_n = normalize(v_world_norm + vec3(gslope.x, 0.0, gslope.y));
-	vec3 wn = normalize(mix(grass_n, rock_n, rock_mask));
-	// Albedo micro-variation from the engine detail texture (breaks up tiling noise)
-	float gd = texture(ground_detail, xz * 0.013).r;
-	float gd2 = texture(ground_detail, xz * 0.11).r;
-	col *= 0.86 + 0.22 * gd + 0.12 * (gd2 - 0.5) * near_n;
-	// Cavity darkening in the grass normal valleys
-	col *= 1.0 - (1.0 - gn.z) * 0.35 * near_n * (1.0 - rock_mask);
+	vec3 wn = v_world_norm;
+	if (low_gfx < 0.5) {
+		// Detail normals: grass tufts on flat ground, triplanar rock strata on cliffs
+		float near_n = smoothstep(700.0, 40.0, cam_d);
+		vec3 gn = texture(grass_normal, xz * 0.21).rgb * 2.0 - 1.0;
+		vec3 gn2 = texture(grass_normal, xz * 0.047 + 0.37).rgb * 2.0 - 1.0;
+		vec2 gslope = (gn.xy * 0.55 + gn2.xy * 0.45) * mix(0.25, 0.9, near_n);
+		vec3 an = abs(v_world_norm);
+		vec3 bw = an / (an.x + an.y + an.z);
+		vec3 rx = texture(rock_normal, v_world_pos.zy * 0.06).rgb * 2.0 - 1.0;
+		vec3 ry = texture(rock_normal, xz * 0.06).rgb * 2.0 - 1.0;
+		vec3 rz = texture(rock_normal, v_world_pos.xy * 0.06).rgb * 2.0 - 1.0;
+		vec3 rock_n = normalize(v_world_norm
+			+ vec3(0.0, rx.y, rx.x) * bw.x * 1.4 + vec3(ry.x, 0.0, ry.y) * bw.y * 1.4 + vec3(rz.x, rz.y, 0.0) * bw.z * 1.4);
+		vec3 grass_n = normalize(v_world_norm + vec3(gslope.x, 0.0, gslope.y));
+		wn = normalize(mix(grass_n, rock_n, rock_mask));
+		// Albedo micro-variation from the engine detail texture (breaks up tiling noise)
+		float gd = texture(ground_detail, xz * 0.013).r;
+		float gd2 = texture(ground_detail, xz * 0.11).r;
+		col *= 0.86 + 0.22 * gd + 0.12 * (gd2 - 0.5) * near_n;
+		// Cavity darkening in the grass normal valleys
+		col *= 1.0 - (1.0 - gn.z) * 0.35 * near_n * (1.0 - rock_mask);
 
-	// Drifting cumulus shadows
-	vec2 cp = xz * 0.0016 + cloud_offset;
-	float cm = smoothstep(0.52, 0.78, vnoise(cp) * 0.6 + vnoise(cp * 2.3) * 0.3 + vnoise(cp * 5.1) * 0.1);
-	col *= 1.0 - cm * cloud_shadow;
+		// Drifting cumulus shadows
+		vec2 cp = xz * 0.0016 + cloud_offset;
+		float cm = smoothstep(0.52, 0.78, vnoise(cp) * 0.6 + vnoise(cp * 2.3) * 0.3 + vnoise(cp * 5.1) * 0.1);
+		col *= 1.0 - cm * cloud_shadow;
+	}
 
 	// Info view: desaturate & lighten the world, then paint the heat map
 	if (overlay_strength > 0.001) {

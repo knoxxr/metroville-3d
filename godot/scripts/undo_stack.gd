@@ -9,6 +9,9 @@ extends RefCounted
 
 const MAX_STEPS := 20
 
+# Emitted when an action that changed the city is recorded (label, created road pieces, created buildings)
+signal committed(label: String, new_segs: int, new_blds: int)
+
 var sim: CitySimulation
 var steps: Array = []          # oldest first
 var _cur: Dictionary = {}      # open transaction (empty = none)
@@ -110,6 +113,7 @@ func commit() -> void:
 	steps.append(t)
 	while steps.size() > MAX_STEPS:
 		steps.pop_front()
+	committed.emit(str(t["label"]), (t["new_segs"] as Array).size(), (t["new_blds"] as Array).size())
 
 func _changed(t: Dictionary) -> bool:
 	if not (t["new_segs"] as Array).is_empty() or not (t["new_blds"] as Array).is_empty() or int(t["cost"]) != 0:
@@ -215,7 +219,7 @@ func undo() -> String:
 	for rec in (t["cells"] as Dictionary).values():
 		var c := sim.zones.cell_at(rec[0])
 		if not c.is_empty() and int(c["zone"]) != int(rec[1]):
-			c["zone"] = int(rec[1])
+			sim.zones.set_cell_zone(c, int(rec[1]))
 	sim.zones.version += 1
 	# 7. utility lines
 	if t["util"] != null and sim.util.lines_version != int(t["util_v"]):
