@@ -7,6 +7,8 @@ var B: BuildingBuilder
 var roads_root: Node3D
 var buildings_root: Node3D
 var forest_root: Node3D
+var landscape_root: Node3D
+var _cherry_mm_mat: StandardMaterial3D
 var icons_root: Node3D
 var transit_root: Node3D          # bus stop shelters (always visible)
 var transit_overlay: Node3D       # line ribbons, station markers & trains (transit view / map mode)
@@ -110,6 +112,10 @@ const OAK_PALETTE := [
 	Color(0.22, 0.42, 0.15), Color(0.27, 0.47, 0.17), Color(0.18, 0.38, 0.14), Color(0.33, 0.48, 0.17),
 	Color(0.44, 0.46, 0.17), Color(0.25, 0.40, 0.12)
 ]
+const CHERRY_PALETTE := [
+	Color(0.98, 0.74, 0.83), Color(0.99, 0.82, 0.88), Color(0.95, 0.64, 0.76), Color(1.0, 0.88, 0.92),
+	Color(0.94, 0.70, 0.80)
+]
 
 func _ready() -> void:
 	B = BuildingBuilder.new()
@@ -119,6 +125,11 @@ func _ready() -> void:
 	_shadow_mat = StandardMaterial3D.new()
 	_shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	forest_root = Node3D.new(); forest_root.name = "ForestRoot"; add_child(forest_root)
+	landscape_root = Node3D.new(); landscape_root.name = "LandscapeRoot"; add_child(landscape_root)
+	_cherry_mm_mat = StandardMaterial3D.new()
+	_cherry_mm_mat.vertex_color_use_as_albedo = true
+	_cherry_mm_mat.roughness = 0.78
+	_cherry_mm_mat.metallic = 0.0
 	icons_root = Node3D.new(); icons_root.name = "ProblemIcons"; add_child(icons_root)
 	transit_root = Node3D.new(); transit_root.name = "TransitStops"; add_child(transit_root)
 	transit_overlay = Node3D.new(); transit_overlay.name = "TransitOverlay"; transit_overlay.visible = false; add_child(transit_overlay)
@@ -390,6 +401,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 	var t1 := Time.get_ticks_msec()
 	respawn_pedestrians(sim.roads)
 	_build_valley_forest(sim)
+	rebuild_landscape(sim)
 	_build_power_lines(sim)
 	_build_railways()
 	_road_flags_key = ""
@@ -533,6 +545,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	if gen != _world_gen: return
 	respawn_pedestrians(sim.roads)
 	_build_valley_forest(sim)
+	rebuild_landscape(sim)
 	_build_power_lines(sim)
 	_build_railways()
 	_road_flags_key = ""
@@ -2462,6 +2475,150 @@ func _clear_trees_circle(pos: Vector3, r: float) -> void:
 		for gi_i in dead:
 			if gi_i.x == layer["group"]:
 				mm.set_instance_transform(gi_i.y, zero)
+
+func clear_wild_trees(pos: Vector3, radius: float) -> void:
+	_clear_trees_circle(pos, radius)
+
+# Player-placed landscaping: batched MultiMesh trees (pine / broadleaf / cherry) + batched waterfront quays
+func rebuild_landscape(sim: CitySimulation) -> void:
+	if landscape_root == null:
+		return
+	_clear_children(landscape_root)
+	# 1) Planted trees (batched MultiMesh per species)
+	if not sim.planted_trees.is_empty():
+		var troot := Node3D.new()
+		troot.name = "PlantedTreesRoot"
+		landscape_root.add_child(troot)
+		var all_trunks: Array = []
+		var pines: Array = []
+		var broads: Array = []
+		var cherries: Array = []
+		for tr in sim.planted_trees:
+			var p: Vector3 = tr["pos"]
+			var sc: float = float(tr.get("scale", 1.0))
+			var yaw: float = float(tr.get("yaw", 0.0))
+			var kind: int = int(tr.get("kind", 0))
+			var b := Basis(Vector3.UP, yaw).scaled(Vector3.ONE * sc)
+			all_trunks.append(Transform3D(b, p + Vector3(0.0, 2.2 * sc, 0.0)))
+			if kind == 0:
+				pines.append([p, sc, yaw])
+			elif kind == 2:
+				cherries.append([p, sc, yaw])
+			else:
+				broads.append([p, sc, yaw])
+		# Shared trunks MultiMesh
+		var tr_mesh := CylinderMesh.new()
+		tr_mesh.top_radius = 0.24; tr_mesh.bottom_radius = 0.42; tr_mesh.height = 4.6; tr_mesh.radial_segments = 6
+		_add_landscape_mm(troot, "PlantedTrunks", tr_mesh, B.mat_trunk, all_trunks, [], false)
+		# Kind 0: Pines (two-tier cones with PINE_PALETTE)
+		if not pines.is_empty():
+			var xfs1: Array = []
+			var xfs2: Array = []
+			var cols: Array = []
+			for i in range(pines.size()):
+				var p: Vector3 = pines[i][0]; var sc: float = pines[i][1]; var yaw: float = pines[i][2]
+				var b := Basis(Vector3.UP, yaw).scaled(Vector3.ONE * sc)
+				xfs1.append(Transform3D(b, p + Vector3(0.0, 5.4 * sc, 0.0)))
+				xfs2.append(Transform3D(b, p + Vector3(0.0, 8.6 * sc, 0.0)))
+				cols.append(PINE_PALETTE[i % PINE_PALETTE.size()])
+			var c1 := CylinderMesh.new(); c1.top_radius = 0.15; c1.bottom_radius = 3.2; c1.height = 6.2; c1.radial_segments = 7
+			var c2 := CylinderMesh.new(); c2.top_radius = 0.08; c2.bottom_radius = 2.2; c2.height = 4.8; c2.radial_segments = 7
+			_add_landscape_mm(troot, "PlantedPinesLow", c1, B.mat_pine, xfs1, cols, true)
+			_add_landscape_mm(troot, "PlantedPinesTop", c2, B.mat_pine, xfs2, cols, true)
+		# Kind 1: Broadleaf (lush rounded crowns with OAK_PALETTE)
+		if not broads.is_empty():
+			var xfs: Array = []
+			var cols: Array = []
+			for i in range(broads.size()):
+				var p: Vector3 = broads[i][0]; var sc: float = broads[i][1]; var yaw: float = broads[i][2]
+				var b := Basis(Vector3.UP, yaw).scaled(Vector3(1.08, 0.86, 1.04) * sc)
+				xfs.append(Transform3D(b, p + Vector3(0.0, 5.6 * sc, 0.0)))
+				cols.append(OAK_PALETTE[i % OAK_PALETTE.size()])
+			var sph := SphereMesh.new(); sph.radius = 3.3; sph.height = 5.6; sph.radial_segments = 9; sph.rings = 5
+			_add_landscape_mm(troot, "PlantedBroads", sph, B.mat_oak, xfs, cols, true)
+		# Kind 2: Cherry blossom (soft pink crowns with CHERRY_PALETTE)
+		if not cherries.is_empty():
+			var xfs: Array = []
+			var cols: Array = []
+			for i in range(cherries.size()):
+				var p: Vector3 = cherries[i][0]; var sc: float = cherries[i][1]; var yaw: float = cherries[i][2]
+				var b := Basis(Vector3.UP, yaw).scaled(Vector3(1.16, 0.78, 1.12) * sc)
+				xfs.append(Transform3D(b, p + Vector3(0.0, 5.3 * sc, 0.0)))
+				cols.append(CHERRY_PALETTE[i % CHERRY_PALETTE.size()])
+			var sph := SphereMesh.new(); sph.radius = 3.4; sph.height = 5.2; sph.radial_segments = 10; sph.rings = 5
+			_add_landscape_mm(troot, "PlantedCherries", sph, _cherry_mm_mat, xfs, cols, true)
+
+	# 2) Waterfront Quays (concrete retaining wall + stone promenade deck + railing + waterfront lamps)
+	if not sim.quays.is_empty():
+		var qroot := Node3D.new()
+		qroot.name = "QuaysRoot"
+		landscape_root.add_child(qroot)
+		var bot_y := TerrainField.WATER_LEVEL - 4.5
+		for q in sim.quays:
+			var qa: Vector3 = q["a"]
+			var qb: Vector3 = q["b"]
+			var dh: float = float(q.get("deck_h", TerrainField.WATER_LEVEL + 3.4))
+			var ws: float = float(q.get("water_side", 1.0))
+			var dvec := Vector3(qb.x - qa.x, 0.0, qb.z - qa.z)
+			var L := dvec.length()
+			if L < 1.0:
+				continue
+			var dir := dvec / L
+			var rgt := Vector3(-dir.z, 0.0, dir.x)
+			var wdir := rgt * ws
+			var mid := Vector3((qa.x + qb.x) * 0.5, 0.0, (qa.z + qb.z) * 0.5)
+			var yaw := atan2(dir.x, dir.z)
+			var wall_h := maxf(2.4, dh - bot_y)
+			# Main concrete seawall block (shifted slightly landward so outer face is crisp along water edge)
+			var wall_c := mid - wdir * 1.6 + Vector3(0.0, bot_y + wall_h * 0.5, 0.0)
+			B.spawn_box(qroot, wall_c, Vector3(5.6, wall_h, L + 0.8), yaw, B.mat_concrete)
+			# Dark waterline coping strip along water face
+			var cope_c := mid + wdir * 1.22 + Vector3(0.0, TerrainField.WATER_LEVEL + 0.45, 0.0)
+			B.spawn_box(qroot, cope_c, Vector3(0.35, 1.3, L + 0.8), yaw, B.mat_stone_base)
+			# Light stone promenade deck on top
+			var deck_c := mid - wdir * 1.55 + Vector3(0.0, dh + 0.14, 0.0)
+			B.spawn_box(qroot, deck_c, Vector3(5.9, 0.34, L + 0.9), yaw, B.mat_sidewalk)
+			# Waterfront safety parapet/curb & steel top handrail
+			var curb_c := mid + wdir * 1.15 + Vector3(0.0, dh + 0.48, 0.0)
+			B.spawn_box(qroot, curb_c, Vector3(0.42, 0.38, L + 0.8), yaw, B.mat_stone_base)
+			var rail_c := mid + wdir * 1.18 + Vector3(0.0, dh + 1.28, 0.0)
+			B.spawn_box(qroot, rail_c, Vector3(0.14, 0.12, L + 0.6), yaw, B.mat_granite_dark)
+			# Vertical railing balusters every 4.5 m
+			var n_posts := maxi(2, int(floor(L / 4.5)))
+			for i in range(n_posts + 1):
+				var t := float(i) / float(n_posts)
+				var pp := qa.lerp(qb, t) + wdir * 1.18
+				B.spawn_box(qroot, Vector3(pp.x, dh + 0.88, pp.z), Vector3(0.14, 0.82, 0.14), yaw, B.mat_granite_dark)
+			# Warm promenade lamps every 24 m
+			var n_lamps := maxi(1, int(floor(L / 24.0)))
+			for i in range(n_lamps):
+				var t := (float(i) + 0.5) / float(n_lamps)
+				var lp := qa.lerp(qb, t) - wdir * 0.4
+				B.spawn_box(qroot, Vector3(lp.x, dh + 2.35, lp.z), Vector3(0.16, 4.3, 0.16), yaw, B.mat_granite_dark)
+				B.spawn_box(qroot, Vector3(lp.x, dh + 4.65, lp.z), Vector3(0.55, 0.45, 0.55), yaw, B.mat_lamp_glow)
+		B.batch(qroot)
+
+func _add_landscape_mm(parent: Node3D, node_name: String, mesh: Mesh, mat: Material, xfs: Array, cols: Array, use_col: bool) -> void:
+	if xfs.is_empty():
+		return
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = use_col
+	mm.mesh = mesh
+	mm.instance_count = xfs.size()
+	for i in range(xfs.size()):
+		mm.set_instance_transform(i, xfs[i])
+		if use_col and i < cols.size():
+			mm.set_instance_color(i, cols[i])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = node_name
+	mmi.multimesh = mm
+	mmi.material_override = mat
+	mmi.visibility_range_end = minf(3600.0, forest_vis_range)
+	mmi.visibility_range_end_margin = 200.0
+	if forest_scale <= 0.25 or not shadow_proxies:
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mmi)
 
 # Road geometry lives in 256 m area containers. A full build fills them all; a partial build (only = set of
 # area keys) rebuilds just those areas, so editing one street in a big city costs a fraction of a full rebuild.

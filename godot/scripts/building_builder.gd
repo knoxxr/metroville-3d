@@ -81,6 +81,10 @@ var particles_enabled: bool = true
 
 var mat_pine: ShaderMaterial
 var mat_oak: ShaderMaterial
+var mat_cherry: StandardMaterial3D
+var mat_track_red: StandardMaterial3D
+var mat_coal_pile: StandardMaterial3D
+var mat_pine_std: StandardMaterial3D
 
 const HOUSE_TINTS := [
 	Color(1.0, 0.97, 0.88), Color(1.0, 1.0, 1.0), Color(1.0, 0.92, 0.74), Color(0.86, 0.92, 1.0),
@@ -141,8 +145,13 @@ func build_building(b: Dictionary) -> Node3D:
 		_build_lot(root, btype, w, d, rng)
 		match btype:
 			"park": _build_park_detail(root, w, d)
+			"plaza": _build_plaza(root, w, d)
+			"sports_park": _build_sports_park(root, w, d)
+			"botanical": _build_botanical(root, w, d)
 			"wind": _build_wind_turbine_detail(root)
 			"solar": _build_solar_farm_detail(root, w, d)
+			"coal_plant": _build_coal_plant(root, w, d)
+			"gas_plant": _build_gas_plant(root, w, d)
 			"water": _build_water_station_detail(root, w, d)
 			"reservoir": _build_reservoir(root, w, d)
 			"cargo_terminal":
@@ -393,12 +402,12 @@ func _build_lot(root: Node3D, btype: String, w: float, d: float, rng: RandomNumb
 	spawn_box(root, Vector3(0, -1.35, 0), Vector3(w + 0.9, 3.2, d + 0.9), 0.0, mat_concrete)
 	var surf: Material = mat_paving
 	match btype:
-		"res_low", "park", "school", "university": surf = mat_lawn
-		"ind", "solar", "water", "incinerator", "drain_pump": surf = mat_asphalt_lot
+		"res_low", "park", "sports_park", "botanical", "school", "university": surf = mat_lawn
+		"ind", "solar", "coal_plant", "gas_plant", "water", "incinerator", "drain_pump": surf = mat_asphalt_lot
 		"landfill": surf = mat_dirt
 		"sewage", "welfare": surf = mat_lawn
 		"wind": surf = mat_lawn
-		"res_high", "office", "com_high", "landmark", "hospital", "police", "fire", "com_low", "mixed", "metro_station": surf = mat_paving
+		"plaza", "res_high", "office", "com_high", "landmark", "hospital", "police", "fire", "com_low", "mixed", "metro_station": surf = mat_paving
 		"res_mid": surf = mat_asphalt_lot
 	spawn_box(root, Vector3(0, 0.26, 0), Vector3(w + 0.7, 0.12, d + 0.7), 0.0, surf)
 
@@ -1789,6 +1798,10 @@ func _init_materials() -> void:
 	mat_pine = _foliage(Color(0.82, 0.86, 0.82), true, 0.30, 0.08)
 	mat_pine.set_shader_parameter("evergreen", true)
 	mat_oak = _foliage(Color(0.92, 0.94, 0.88), true, 0.65, 0.10)
+	mat_cherry = std_mat(Color(0.97, 0.72, 0.81), 0.78, 0.0)
+	mat_track_red = std_mat(Color(0.72, 0.29, 0.21), 0.88, 0.0)
+	mat_coal_pile = std_mat(Color(0.11, 0.12, 0.14), 0.96, 0.05)
+	mat_pine_std = std_mat(Color(0.13, 0.30, 0.15), 0.84, 0.0)
 
 	mat_signal_green = _emissive(Color(0.14, 0.94, 0.42), 2.4)
 	mat_signal_amber = _emissive(Color(0.95, 0.68, 0.10), 1.1)
@@ -2170,6 +2183,183 @@ func _build_solar_farm_detail(root: Node3D, w: float, d: float) -> void:
 			frame.rotation.x = 0.32
 			var panel := spawn_box(root, Vector3(rx, 2.48, rz), Vector3(6.1, 0.14, 4.6), 0.0, mat_solar)
 			panel.rotation.x = 0.32
+
+func _build_coal_plant(root: Node3D, w: float, d: float) -> void:
+	# Main brick & steel boiler hall + lower turbine hall
+	spawn_box(root, Vector3(-w * 0.14, 6.2, -d * 0.06), Vector3(w * 0.44, 11.8, d * 0.56), 0.0, mat_industrial)
+	spawn_box(root, Vector3(-w * 0.14, 12.2, -d * 0.06), Vector3(w * 0.46, 0.6, d * 0.58), 0.0, mat_roof_dark)
+	spawn_box(root, Vector3(-w * 0.14, 4.0, d * 0.30), Vector3(w * 0.42, 7.2, d * 0.24), 0.0, mat_brick_red)
+	spawn_box(root, Vector3(-w * 0.14, 7.8, d * 0.30), Vector3(w * 0.44, 0.5, d * 0.26), 0.0, mat_concrete)
+	# Twin tall striped smokestacks
+	for sz in [-d * 0.22, d * 0.08]:
+		var st := add_mesh_node(root, "CoalStack", make_cyl(1.15, 2.0, 24.5), mat_concrete)
+		st.position = Vector3(-w * 0.38, 12.5, sz)
+		var b1 := add_mesh_node(root, "StackBand1", make_cyl(1.30, 1.38, 2.2), mat_red_accent)
+		b1.position = Vector3(-w * 0.38, 21.0, sz)
+		var b2 := add_mesh_node(root, "StackBand2", make_cyl(1.42, 1.50, 2.0), mat_white_mark)
+		b2.position = Vector3(-w * 0.38, 18.8, sz)
+		if smoke_enabled:
+			_add_smoke(root, Vector3(-w * 0.38, 25.0, sz), 1.25, true)
+	# Coal storage yard + dark charcoal heap + conveyor bridge into boiler hall
+	spawn_box(root, Vector3(w * 0.26, 0.9, 0.0), Vector3(w * 0.32, 1.2, d * 0.62), 0.0, mat_concrete)
+	var heap1 := add_mesh_node(root, "CoalHeap1", make_cone(4.6, 4.2), mat_coal_pile)
+	heap1.position = Vector3(w * 0.26, 2.6, -d * 0.12)
+	var heap2 := add_mesh_node(root, "CoalHeap2", make_cone(3.8, 3.4), mat_coal_pile)
+	heap2.position = Vector3(w * 0.28, 2.2, d * 0.14)
+	var conv := spawn_box(root, Vector3(w * 0.08, 6.4, -d * 0.06), Vector3(w * 0.28, 1.3, 1.8), 0.0, mat_bridge_steel)
+	conv.rotation.z = -0.34
+	# Transformer bay along front apron
+	for tx in [w * 0.14, w * 0.28]:
+		spawn_box(root, Vector3(tx, 1.8, d * 0.38), Vector3(2.4, 2.8, 2.2), 0.0, mat_aluminum)
+
+func _build_gas_plant(root: Node3D, w: float, d: float) -> void:
+	# Sleek silver/blue combined-cycle turbine hall
+	spawn_box(root, Vector3(-w * 0.16, 5.2, 0.0), Vector3(w * 0.44, 9.8, d * 0.56), 0.0, mat_aluminum)
+	spawn_box(root, Vector3(-w * 0.16, 10.2, 0.0), Vector3(w * 0.46, 0.5, d * 0.58), 0.0, mat_roof_dark)
+	spawn_box(root, Vector3(-w * 0.16, 6.6, d * 0.285), Vector3(w * 0.38, 2.4, 0.35), 0.0, mat_blue_accent)
+	# Dual HRSG heat-recovery boiler stacks
+	for sz in [-d * 0.18, d * 0.16]:
+		spawn_box(root, Vector3(-w * 0.38, 6.5, sz), Vector3(4.2, 12.2, 5.0), 0.0, mat_bridge_steel)
+		var fl := add_mesh_node(root, "GasStack", make_cyl(0.95, 1.35, 22.0), mat_aluminum)
+		fl.position = Vector3(-w * 0.40, 11.4, sz)
+		var ring := add_mesh_node(root, "GasRing", make_cyl(1.05, 1.12, 1.6), mat_blue_accent)
+		ring.position = Vector3(-w * 0.40, 19.6, sz)
+		if smoke_enabled:
+			_add_smoke(root, Vector3(-w * 0.40, 22.8, sz), 0.45, false)
+	# Two white spherical LNG storage tanks on concrete pedestals
+	var sp_mesh := SphereMesh.new(); sp_mesh.radius = 4.6; sp_mesh.height = 9.2; sp_mesh.radial_segments = 14; sp_mesh.rings = 8
+	for sz in [-d * 0.20, d * 0.20]:
+		var ped := add_mesh_node(root, "LngPed", make_cyl(3.8, 4.1, 2.0), mat_concrete)
+		ped.position = Vector3(w * 0.25, 1.2, sz)
+		var tank := add_mesh_node(root, "LngSphere", sp_mesh, mat_white_mark)
+		tank.position = Vector3(w * 0.25, 6.2, sz)
+		var eq := add_mesh_node(root, "LngBand", make_cyl(4.68, 4.68, 0.55), mat_blue_accent)
+		eq.position = Vector3(w * 0.25, 6.2, sz)
+	# Overhead pipeline manifold connecting LNG spheres to turbine hall
+	spawn_box(root, Vector3(w * 0.06, 4.2, 0.0), Vector3(w * 0.26, 0.7, 0.7), 0.0, mat_aluminum)
+	spawn_box(root, Vector3(w * 0.25, 4.2, 0.0), Vector3(0.7, 0.7, d * 0.42), 0.0, mat_aluminum)
+
+func _build_plaza(root: Node3D, w: float, d: float) -> void:
+	# Elevated granite plaza deck with dark stone inset ring
+	spawn_box(root, Vector3(0, 0.42, 0), Vector3(w - 0.6, 0.26, d - 0.6), 0.0, mat_sidewalk)
+	spawn_box(root, Vector3(0, 0.56, 0), Vector3(w * 0.78, 0.08, d * 0.78), 0.0, mat_paving)
+	# Wide circular tiered fountain centerpiece
+	var outer := add_mesh_node(root, "PlazaRim", make_cyl(4.9, 5.2, 0.9), mat_stone_base)
+	outer.position = Vector3(0, 0.92, 0)
+	var basin := add_mesh_node(root, "PlazaWater", make_cyl(4.4, 4.4, 0.24), mat_water_blue)
+	basin.position = Vector3(0, 1.28, 0)
+	var tier1 := add_mesh_node(root, "PlazaTier1", make_cyl(2.2, 1.1, 0.6), mat_concrete)
+	tier1.position = Vector3(0, 2.0, 0)
+	var col := add_mesh_node(root, "PlazaCol", make_cyl(0.55, 0.85, 2.8), mat_stone_base)
+	col.position = Vector3(0, 2.4, 0)
+	var jet := add_mesh_node(root, "PlazaJet", make_cyl(0.28, 0.55, 1.6), mat_water_blue)
+	jet.position = Vector3(0, 4.2, 0)
+	# 4 corner planter beds with cherry blossom trees, wooden benches & warm lamps
+	var sp := SphereMesh.new(); sp.radius = 2.3; sp.height = 3.6; sp.radial_segments = 9; sp.rings = 5
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			var px: float = float(sx) * w * 0.34
+			var pz: float = float(sz) * d * 0.34
+			spawn_box(root, Vector3(px, 0.72, pz), Vector3(4.2, 0.48, 4.2), 0.0, mat_stone_base)
+			spawn_box(root, Vector3(px, 0.98, pz), Vector3(3.6, 0.14, 3.6), 0.0, mat_park_turf)
+			var tr := add_mesh_node(root, "PlTrk", make_cyl(0.20, 0.30, 2.8), mat_trunk)
+			tr.position = Vector3(px, 2.2, pz)
+			var cn := add_mesh_node(root, "PlCan", sp, mat_cherry)
+			cn.position = Vector3(px, 4.4, pz)
+			spawn_box(root, Vector3(float(sx) * 6.4, 0.92, float(sz) * 2.2), Vector3(0.7, 0.48, 2.1), 0.0, mat_wood_bench)
+			var lp := add_mesh_node(root, "PlLamp", make_cyl(0.08, 0.11, 4.2), mat_granite_dark)
+			lp.position = Vector3(float(sx) * 6.6, 2.6, float(sz) * 6.6)
+			var lb := SphereMesh.new(); lb.radius = 0.34; lb.height = 0.68
+			var lbn := add_mesh_node(root, "PlBulb", lb, mat_lamp_glow)
+			lbn.position = Vector3(float(sx) * 6.6, 4.85, float(sz) * 6.6)
+
+func _build_sports_park(root: Node3D, w: float, d: float) -> void:
+	# Outer grass margin + terracotta athletic running track pad
+	spawn_box(root, Vector3(0, 0.36, 0), Vector3(w, 0.24, d), 0.0, mat_lawn)
+	var tw := w * 0.88
+	var td := d * 0.78
+	spawn_box(root, Vector3(0, 0.50, -d * 0.04), Vector3(tw, 0.10, td), 0.0, mat_track_red)
+	# Crisp white track lane perimeter stripe
+	spawn_box(root, Vector3(0, 0.57, -d * 0.04 + td * 0.45), Vector3(tw * 0.92, 0.04, 0.24), 0.0, mat_white_mark)
+	spawn_box(root, Vector3(0, 0.57, -d * 0.04 - td * 0.45), Vector3(tw * 0.92, 0.04, 0.24), 0.0, mat_white_mark)
+	# Inner lush soccer/football turf pitch
+	var pw := tw * 0.74
+	var pd := td * 0.70
+	spawn_box(root, Vector3(0, 0.56, -d * 0.04), Vector3(pw, 0.08, pd), 0.0, mat_park_turf)
+	# White pitch touchlines, halfway line & center ring
+	spawn_box(root, Vector3(0, 0.62, -d * 0.04 + pd * 0.47), Vector3(pw * 0.94, 0.04, 0.22), 0.0, mat_white_mark)
+	spawn_box(root, Vector3(0, 0.62, -d * 0.04 - pd * 0.47), Vector3(pw * 0.94, 0.04, 0.22), 0.0, mat_white_mark)
+	spawn_box(root, Vector3(-pw * 0.47, 0.62, -d * 0.04), Vector3(0.22, 0.04, pd * 0.94), 0.0, mat_white_mark)
+	spawn_box(root, Vector3(pw * 0.47, 0.62, -d * 0.04), Vector3(0.22, 0.04, pd * 0.94), 0.0, mat_white_mark)
+	spawn_box(root, Vector3(0, 0.62, -d * 0.04), Vector3(0.22, 0.04, pd * 0.94), 0.0, mat_white_mark)
+	var cc := add_mesh_node(root, "CenterCircle", make_cyl(2.6, 2.6, 0.05), mat_white_mark)
+	cc.position = Vector3(0, 0.61, -d * 0.04)
+	var ci := add_mesh_node(root, "CenterInner", make_cyl(2.35, 2.35, 0.07), mat_park_turf)
+	ci.position = Vector3(0, 0.615, -d * 0.04)
+	# Twin soccer goals
+	for sx in [-1.0, 1.0]:
+		var gx: float = float(sx) * pw * 0.46
+		spawn_box(root, Vector3(gx, 1.7, -d * 0.04 - 2.1), Vector3(0.18, 2.2, 0.18), 0.0, mat_white_mark)
+		spawn_box(root, Vector3(gx, 1.7, -d * 0.04 + 2.1), Vector3(0.18, 2.2, 0.18), 0.0, mat_white_mark)
+		spawn_box(root, Vector3(gx, 2.8, -d * 0.04), Vector3(0.18, 0.18, 4.4), 0.0, mat_white_mark)
+	# Stepped spectator bleachers along front edge
+	for step in range(3):
+		spawn_box(root, Vector3(0, 0.75 + float(step) * 0.55, d * 0.39 + float(step) * 0.72), Vector3(w * 0.56, 0.52, 0.70), 0.0, mat_concrete)
+	spawn_box(root, Vector3(0, 2.35, d * 0.44), Vector3(w * 0.56, 0.18, 1.2), 0.0, mat_blue_accent)
+	# 4 corner stadium floodlight masts
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			var fx: float = float(sx) * (w * 0.45)
+			var fz: float = float(sz) * (d * 0.42)
+			var pole := add_mesh_node(root, "FloodPole", make_cyl(0.14, 0.22, 10.5), mat_aluminum)
+			pole.position = Vector3(fx, 5.5, fz)
+			spawn_box(root, Vector3(fx, 10.8, fz), Vector3(1.8, 0.9, 0.55), 0.0, mat_lamp_glow)
+
+func _build_botanical(root: Node3D, w: float, d: float) -> void:
+	# Lush park terrain + cross stone footpaths
+	spawn_box(root, Vector3(0, 0.36, 0), Vector3(w, 0.24, d), 0.0, mat_park_turf)
+	spawn_box(root, Vector3(0, 0.50, d * 0.16), Vector3(w * 0.92, 0.08, 2.6), 0.0, mat_sidewalk)
+	spawn_box(root, Vector3(-w * 0.08, 0.50, 0), Vector3(2.6, 0.08, d * 0.92), 0.0, mat_sidewalk)
+	# Iconic central Conservatory Glass Greenhouse (stone base + glass pavilion + central dome)
+	spawn_box(root, Vector3(-w * 0.08, 1.2, -d * 0.12), Vector3(16.0, 1.6, 11.2), 0.0, mat_stone_base)
+	spawn_box(root, Vector3(-w * 0.08, 4.6, -d * 0.12), Vector3(15.2, 5.4, 10.4), 0.0, mat_greenhouse)
+	for rx in [-7.2, -3.6, 0.0, 3.6, 7.2]:
+		spawn_box(root, Vector3(-w * 0.08 + rx, 4.6, -d * 0.12), Vector3(0.32, 5.7, 10.7), 0.0, mat_aluminum)
+	var dome := SphereMesh.new(); dome.radius = 5.4; dome.height = 9.0; dome.radial_segments = 14; dome.rings = 8
+	var dn := add_mesh_node(root, "BotDome", dome, mat_greenhouse)
+	dn.position = Vector3(-w * 0.08, 7.8, -d * 0.12)
+	var cap := add_mesh_node(root, "BotCap", make_cyl(1.4, 1.8, 1.2), mat_aluminum)
+	cap.position = Vector3(-w * 0.08, 12.2, -d * 0.12)
+	# Serene ecological pond with stone rim & wooden footbridge
+	var pond_rim := add_mesh_node(root, "PondRim", make_cyl(5.6, 5.9, 0.45), mat_stone_base)
+	pond_rim.position = Vector3(w * 0.28, 0.62, -d * 0.04)
+	var pond := add_mesh_node(root, "PondWater", make_cyl(5.1, 5.1, 0.25), mat_water_blue)
+	pond.position = Vector3(w * 0.28, 0.78, -d * 0.04)
+	spawn_box(root, Vector3(w * 0.28, 1.12, -d * 0.04), Vector3(2.0, 0.28, 10.6), 0.0, mat_wood_bench)
+	# Diverse botanical grove: pine cones, broadleaf crowns & cherry blossoms
+	var sp := SphereMesh.new(); sp.radius = 2.4; sp.height = 4.0; sp.radial_segments = 9; sp.rings = 5
+	var spots := [
+		[Vector3(-w * 0.38, 0, -d * 0.34), 0], [Vector3(-w * 0.36, 0, d * 0.04), 2],
+		[Vector3(-w * 0.34, 0, d * 0.34), 1], [Vector3(w * 0.04, 0, d * 0.34), 2],
+		[Vector3(w * 0.28, 0, d * 0.34), 1], [Vector3(w * 0.36, 0, -d * 0.34), 0],
+		[Vector3(w * 0.10, 0, -d * 0.36), 0], [Vector3(-w * 0.16, 0, d * 0.34), 1]
+	]
+	for item in spots:
+		var p: Vector3 = item[0]
+		var kind: int = int(item[1])
+		var tr := add_mesh_node(root, "BotTrk", make_cyl(0.22, 0.34, 3.2), mat_trunk)
+		tr.position = Vector3(p.x, 1.9, p.z)
+		if kind == 0:
+			var c1 := add_mesh_node(root, "BotPine1", make_cone(2.5, 5.2), mat_pine_std)
+			c1.position = Vector3(p.x, 4.8, p.z)
+			var c2 := add_mesh_node(root, "BotPine2", make_cone(1.8, 3.8), mat_pine_std)
+			c2.position = Vector3(p.x, 7.2, p.z)
+		elif kind == 2:
+			var ch := add_mesh_node(root, "BotCherry", sp, mat_cherry)
+			ch.position = Vector3(p.x, 4.6, p.z)
+		else:
+			var oa := add_mesh_node(root, "BotBroad", sp, mat_street_tree_fol)
+			oa.position = Vector3(p.x, 4.7, p.z)
 
 func _spawn_corner_pilasters(root: Node3D, w: float, d: float, base_y: float, h: float, mat: Material, off := Vector3.ZERO) -> void:
 	for sx in [-0.5, 0.5]:

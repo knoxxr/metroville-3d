@@ -7,7 +7,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 66
+const EXPECTED_CHECKS := 70
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -37,6 +37,7 @@ func _init() -> void:
 	mobile_large_city()
 	stage3_diagnostics_and_transit()
 	road_craft_and_ux()
+	stage4_landscape_and_variety()
 	ai_tools()
 	uiwang_map()
 	newyork_map()
@@ -632,3 +633,105 @@ func seoul_map() -> void:
 	check("seoul.transit_districts", sim.metro_lines.size() >= 8 and sim.districts.list.size() >= 10,
 		"lines=%d districts=%d" % [sim.metro_lines.size(), sim.districts.list.size()])
 	TerrainField.set_map("default")
+
+# Stage 4: terraforming + road/building protection, tree brush, waterfront quays, new power & park variety
+func stage4_landscape_and_variety() -> void:
+	TerrainField.set_map("default")
+	var sim := demo()
+	sim.state["unlock_all"] = true
+	sim.state["treasury"] = 1000000
+
+	# 1) Terraforming raise/lower/flatten/smooth + road protection + sparse edit roundtrip
+	var open_p := CityAITools.to_world(620, 140)
+	var h0 := TerrainField.sample_height(open_p.x, open_p.z)
+	var ch_up := sim.terraform(open_p, 48.0, "raise", 0.0, 4.0)
+	var h1 := TerrainField.sample_height(open_p.x, open_p.z)
+	sim.terraform(open_p, 48.0, "flatten", h0 + 1.5, 4.0)
+	var h2 := TerrainField.sample_height(open_p.x, open_p.z)
+	sim.terraform(open_p, 48.0, "smooth", 0.0, 2.0)
+	# Verify road protection: sculpt right on top of an existing road segment midpoint
+	var prot_ok := true
+	if not sim.roads.segments.is_empty():
+		var sg: Dictionary = sim.roads.segments[sim.roads.segments.keys()[0]]
+		var rmid := sim.roads.sample_pos(sg, 0.5)
+		var rh0 := TerrainField.sample_height(rmid.x, rmid.z)
+		sim.terraform(rmid, 24.0, "raise", 0.0, 6.0)
+		var rh1 := TerrainField.sample_height(rmid.x, rmid.z)
+		prot_ok = absf(rh1 - rh0) < 0.05
+	var edits := TerrainField.export_edits()
+	TerrainField.reset_edits()
+	var h_reset := TerrainField.sample_height(open_p.x, open_p.z)
+	TerrainField.apply_edits(edits)
+	var h_reapplied := TerrainField.sample_height(open_p.x, open_p.z)
+	check("stage4.terraform_and_protect",
+		ch_up > 0 and h1 > h0 + 1.0 and absf(h2 - (h0 + 1.5)) < 1.5 and prot_ok and edits.size() > 0 and absf(h_reset - h0) < 0.05 and h_reapplied > h0 + 0.2,
+		"h0=%.1f h1=%.1f h2=%.1f edits=%d prot=%s" % [h0, h1, h2, edits.size(), str(prot_ok)])
+
+	# 2) Tree planting/erasing + Waterfront Quay + Save/Load roundtrip + legacy save compatibility
+	var t_pos := CityAITools.to_world(560, 220)
+	var planted := sim.plant_trees(t_pos, 42.0, 2)
+	var qa := CityAITools.to_world(500, -180)
+	var qb := CityAITools.to_world(500, -80)
+	var qres := sim.build_quay(qa, qb)
+	var saved := sim.to_dict()
+	var sim2 := CitySimulation.new()
+	sim2.load_dict(saved)
+	var rt_ok: bool = sim2.planted_trees.size() == sim.planted_trees.size() and sim2.quays.size() == 1 and TerrainField.export_edits().size() > 0
+	var erased := sim2.erase_trees(t_pos, 50.0)
+	var bq_ok := sim2.bulldoze_quay_near((qa + qb) * 0.5, 20.0)
+	# Legacy save (missing trees/quays/terrain_edits keys) still loads cleanly
+	saved.erase("trees"); saved.erase("quays"); saved.erase("terrain_edits")
+	var sim3 := CitySimulation.new()
+	sim3.load_dict(saved)
+	var legacy_ok := sim3.planted_trees.is_empty() and sim3.quays.is_empty()
+	check("stage4.trees_and_quays",
+		planted > 0 and not qres.is_empty() and rt_ok and erased == planted and bq_ok and sim2.quays.is_empty() and legacy_ok,
+		"planted=%d quays=%d erased=%d bq=%s legacy=%s" % [planted, sim.quays.size(), erased, str(bq_ok), str(legacy_ok)])
+
+	# 3) New Power Plants (coal_plant, gas_plant) & Parks (plaza, sports_park, botanical)
+	TerrainField.reset_edits()
+	var sim4 := demo()
+	sim4.state["unlock_all"] = true
+	sim4.state["treasury"] = 2000000
+	var ra := CityAITools.to_world(480, 200)
+	var rb := CityAITools.to_world(800, 200)
+	sim4.build_road(ra, rb, RoadNetwork.RoadType.FOUR_LANE)
+	var ok_coal := sim4.place_service("coal_plant", CityAITools.to_world(530, 232), PI)
+	var b_coal: Dictionary = sim4.buildings[-1] if ok_coal else {}
+	var ok_gas := sim4.place_service("gas_plant", CityAITools.to_world(640, 234), PI)
+	var b_gas: Dictionary = sim4.buildings[-1] if ok_gas else {}
+	var ok_plaza := sim4.place_service("plaza", CityAITools.to_world(520, 172), 0.0)
+	var b_plaza: Dictionary = sim4.buildings[-1] if ok_plaza else {}
+	var ok_sport := sim4.place_service("sports_park", CityAITools.to_world(600, 170), 0.0)
+	var b_sport: Dictionary = sim4.buildings[-1] if ok_sport else {}
+	var ok_bot := sim4.place_service("botanical", CityAITools.to_world(700, 166), 0.0)
+	var b_bot: Dictionary = sim4.buildings[-1] if ok_bot else {}
+	sim4._recompute_maps()
+	var poll_near_coal := sim4.sample_map("poll", b_coal.get("pos", Vector3.ZERO))
+	var park_near_bot := sim4.sample_map("park", b_bot.get("pos", Vector3.ZERO))
+	var all_placed: bool = ok_coal and ok_gas and ok_plaza and ok_sport and ok_bot
+	check("stage4.power_and_parks",
+		all_placed and poll_near_coal > 0.25 and park_near_bot > 0.4,
+		"placed=%s coal_poll=%.2f bot_park=%.2f" % [str(all_placed), poll_near_coal, park_near_bot])
+
+	# 4) BuildingBuilder procedural mesh instantiation for all 5 new building types (normal + mobile_simple)
+	var bb := BuildingBuilder.new()
+	bb.particles_enabled = false
+	var mesh_ok := true
+	for b in [b_coal, b_gas, b_plaza, b_sport, b_bot]:
+		if b.is_empty():
+			mesh_ok = false
+			continue
+		bb.mobile_simple = false
+		var n1 := bb.build_building(b)
+		if n1 == null or n1.get_child_count() == 0:
+			mesh_ok = false
+		n1.free()
+		bb.mobile_simple = true
+		var n2 := bb.build_building(b)
+		if n2 == null or n2.get_child_count() == 0:
+			mesh_ok = false
+		n2.free()
+	check("stage4.building_meshes", mesh_ok, "5 types x (normal + mobile_simple)")
+	TerrainField.reset_edits()
+

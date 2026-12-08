@@ -7,6 +7,7 @@ signal tool_selected(tool_mode: String, sub_id: String)
 signal road_curve_changed(curved: bool)
 signal road_elev_changed(elev: int)
 signal zone_brush_changed(brush: String)
+signal land_brush_changed(size: String)
 signal infoview_changed(mode: String)
 signal bulldoze_building_requested(bid: int)
 signal event_clicked(pos: Vector3, bid: int)
@@ -71,7 +72,7 @@ const TEXT_DIM := Color(0.66, 0.74, 0.84)
 const CATEGORIES := [
 	["roads", "도로", "road"], ["zoning", "용도지역", "zone"], ["transit", "대중교통", "bus"], ["urban", "도시개발", "city"], ["power", "전력", "power"], ["water", "수도", "water"],
 	["env", "환경", "recycle"], ["health", "의료·복지", "health"], ["safety", "안전", "shield"], ["edu", "교육", "edu"],
-	["park", "공원", "park"], ["landmark", "랜드마크", "landmark"]
+	["park", "공원·조경", "park"], ["landmark", "랜드마크", "landmark"]
 ]
 const INFOVIEWS := [
 	["none", "기본", "eye"], ["power", "전력", "power"], ["water", "수도", "water"], ["traffic", "교통", "traffic"],
@@ -123,6 +124,8 @@ var _insp_reloc: Button
 var _insp_routes_on: bool = false
 var _insp_following: bool = false
 var _roads_tab: int = 0
+var _park_tab: int = 0
+var _land_brush: String = "med"
 var _ms_popup: PanelContainer
 var _ms_pop_title: Label
 var _ms_pop_sub: Label
@@ -1001,9 +1004,11 @@ func _select_category(cat: String) -> void:
 			_pick_item("bus")
 			tool_selected.emit("bus", "")
 		"power":
-			_tray_title.text = "전력 — 배전선은 도로를 따라 깔립니다. 도로가 끊긴 곳·외딴 발전소는 송전선으로 이으세요"
+			_tray_title.text = "전력 — 배전선은 도로를 따라 깔립니다. 화력·LNG는 대용량 발전 · 외딴 발전소는 송전선으로 이으세요"
 			_add_build_card("wind", "power")
+			_add_build_card("coal_plant", "power")
 			_add_build_card("solar", "power")
+			_add_build_card("gas_plant", "power")
 			_add_build_card("substation", "power")
 			_add_line_card("power")
 		"water":
@@ -1052,9 +1057,59 @@ func _select_category(cat: String) -> void:
 			_add_build_card("library", "edu")
 			_add_build_card("university", "edu")
 		"park":
-			_tray_title.text = "공원·생활 — 공원과 전통시장은 주변 지가와 행복도를 높입니다"
-			_add_build_card("park", "park")
-			_add_build_card("market", "city")
+			var tp0 := _tab_btn("공원·광장", _park_tab == 0)
+			tp0.pressed.connect(func(): _park_tab = 0; _select_category("park"))
+			_tray_opts.add_child(tp0)
+			var tp1 := _tab_btn("지형·호안", _park_tab == 1)
+			tp1.pressed.connect(func(): _park_tab = 1; _select_category("park"))
+			_tray_opts.add_child(tp1)
+			var tp2 := _tab_btn("나무 심기", _park_tab == 2)
+			tp2.pressed.connect(func(): _park_tab = 2; _select_category("park"))
+			_tray_opts.add_child(tp2)
+			if _park_tab == 0:
+				_tray_title.text = "공원·광장 — 공원·분수 광장·체육공원·수목원으로 주변 지가와 행복도를 높이세요"
+				_add_build_card("park", "park")
+				_add_build_card("plaza", "park")
+				_add_build_card("sports_park", "park")
+				_add_build_card("botanical", "park")
+				_add_build_card("market", "city")
+			elif _park_tab == 1:
+				_tray_title.text = "지형·호안 — 좌클릭 드래그로 지형 편집 (도로·건물 자동 보호) · 평탄화 우클릭: 기준 고도 선택 · 호안은 강변을 따라 2점 지정"
+				var tr_up := _item_card("tf_raise", "elevated", "지형 올리기", "₩20~", "좌클릭을 누르거나 드래그해 지형을 높입니다\n도로와 건물 주변은 자동으로 보호됩니다", Color(0.55, 0.88, 0.48))
+				tr_up.pressed.connect(func(): _pick_item("tf_raise"); tool_selected.emit("terraform", "raise"))
+				_tray_items.add_child(tr_up)
+				var tr_dn := _item_card("tf_lower", "tunnel", "지형 낮추기", "₩20~", "좌클릭을 누르거나 드래그해 지형을 낮추거나 호수·수로를 팝니다", Color(0.45, 0.78, 0.98))
+				tr_dn.pressed.connect(func(): _pick_item("tf_lower"); tool_selected.emit("terraform", "lower"))
+				_tray_items.add_child(tr_dn)
+				var tr_fl := _item_card("tf_flatten", "ground", "지형 평탄화", "₩20~", "시작 지점(또는 우클릭으로 고른 지점) 높이에 맞춰 평평하게 고릅니다", Color(0.95, 0.82, 0.45))
+				tr_fl.pressed.connect(func(): _pick_item("tf_flatten"); tool_selected.emit("terraform", "flatten"))
+				_tray_items.add_child(tr_fl)
+				var tr_sm := _item_card("tf_smooth", "curve", "경사 완만화", "₩15~", "가파른 절벽이나 울퉁불퉁한 경사를 부드럽게 다듬습니다", Color(0.76, 0.86, 0.96))
+				tr_sm.pressed.connect(func(): _pick_item("tf_smooth"); tool_selected.emit("terraform", "smooth"))
+				_tray_items.add_child(tr_sm)
+				var qy := _item_card("quay", "water", "강변 호안", "₩%d/10m" % CitySimulation.QUAY_COST_10M, "강변·해안을 따라 시작점→끝점을 클릭해 석축 호안과 수변 산책로를 건설합니다\n육지 평탄화 + 수심 확보 자동 적용 · 우클릭/Esc 취소 · 철거 도구로 철거", Color(0.35, 0.82, 1.0))
+				qy.pressed.connect(func(): _pick_item("quay"); tool_selected.emit("quay", ""))
+				_tray_items.add_child(qy)
+				_add_land_brush_opts()
+				_pick_item("tf_raise")
+				tool_selected.emit("terraform", "raise")
+			else:
+				_tray_title.text = "나무 심기 — 좌클릭·드래그로 도시 공원과 가로변에 나무를 심거나 지웁니다"
+				var t0 := _item_card("tree_pine", "park", "소나무", "₩%d/그루" % CitySimulation.TREE_COST, "사계절 푸른 소나무 숲을 심습니다 (브러시 크기로 범위 조절)", Color(0.28, 0.68, 0.36))
+				t0.pressed.connect(func(): _pick_item("tree_pine"); tool_selected.emit("trees", "0"))
+				_tray_items.add_child(t0)
+				var t1 := _item_card("tree_broad", "park", "활엽수", "₩%d/그루" % CitySimulation.TREE_COST, "풍성한 녹음의 활엽수를 심습니다", Color(0.50, 0.82, 0.32))
+				t1.pressed.connect(func(): _pick_item("tree_broad"); tool_selected.emit("trees", "1"))
+				_tray_items.add_child(t1)
+				var t2 := _item_card("tree_cherry", "park", "벚나무", "₩%d/그루" % CitySimulation.TREE_COST, "화사한 분홍빛 벚나무 가로수·산책로를 꾸밉니다", Color(0.98, 0.72, 0.82))
+				t2.pressed.connect(func(): _pick_item("tree_cherry"); tool_selected.emit("trees", "2"))
+				_tray_items.add_child(t2)
+				var te := _item_card("tree_erase", "dezone", "나무 지우기", "무료", "심은 나무와 자연림을 브러시 범위 안에서 깔끔하게 제거합니다", Color(0.95, 0.45, 0.45))
+				te.pressed.connect(func(): _pick_item("tree_erase"); tool_selected.emit("trees", "erase"))
+				_tray_items.add_child(te)
+				_add_land_brush_opts()
+				_pick_item("tree_cherry")
+				tool_selected.emit("trees", "2")
 		"landmark":
 			_tray_title.text = "랜드마크 — 넓은 범위의 여가·지가 보너스 · 광역시부터 KTX역·야구장, 특례시부터 컨벤션센터 (관광 수입, 업무·상업 수요)"
 			_add_build_card("landmark", "landmark")
@@ -1143,9 +1198,17 @@ func _pick_item(key: String) -> void:
 		var b: Button = _item_buttons[k]
 		_style_btn(b, Color(0.08, 0.38, 0.58) if k == key else Color(0.12, 0.17, 0.25), 10)
 
+func _add_land_brush_opts() -> void:
+	var bs := _opt_button("land_small", "brush", "작은 브러시 (24m)", _land_brush == "small")
+	bs.pressed.connect(func(): _land_brush = "small"; _refresh_opts(); land_brush_changed.emit("small"))
+	var bm := _opt_button("land_med", "fill", "보통 브러시 (48m)", _land_brush == "med")
+	bm.pressed.connect(func(): _land_brush = "med"; _refresh_opts(); land_brush_changed.emit("med"))
+	var bl := _opt_button("land_large", "brush_big", "큰 브러시 (90m)", _land_brush == "large")
+	bl.pressed.connect(func(): _land_brush = "large"; _refresh_opts(); land_brush_changed.emit("large"))
+
 func _refresh_opts() -> void:
 	for k in _opt_buttons.keys():
-		var on: bool = (k == "curve" and _curved) or (k == "straight" and not _curved) or k == _brush or k == "elev_%d" % _elev
+		var on: bool = (k == "curve" and _curved) or (k == "straight" and not _curved) or k == _brush or k == "elev_%d" % _elev or k == "land_" + _land_brush
 		_style_btn(_opt_buttons[k], ACCENT if on else BTN_BG)
 
 func set_elev(e: int) -> void:
@@ -2265,13 +2328,13 @@ func _refresh_inspector(b: Dictionary) -> void:
 		"com_high": icon = "com_high"
 		"office": icon = "office"
 		"ind": icon = "ind"
-		"wind", "solar": icon = "power"
+		"wind", "solar", "coal_plant", "gas_plant", "substation": icon = "power"
 		"water": icon = "water"
 		"fire": icon = "fire"
 		"police": icon = "police"
 		"hospital": icon = "health"
 		"school", "university": icon = "edu"
-		"park": icon = "park"
+		"park", "plaza", "sports_park", "botanical": icon = "park"
 		"landmark": icon = "landmark"
 	_insp_icon.set_icon(icon, Color(0.5, 0.85, 1.0))
 	var mx: int = sp.get("max_lvl", 1)
@@ -2615,6 +2678,9 @@ func _add_transit_row(l: Dictionary, is_metro: bool) -> void:
 
 func set_roads_tab(tab: int) -> void:
 	_roads_tab = clampi(tab, 0, 1)
+
+func set_park_tab(tab: int) -> void:
+	_park_tab = clampi(tab, 0, 2)
 
 # ---------------------------------------------------------------------------
 # Milestone Celebration & Unlock Summary Popup (마일스톤 달성 축하 창)

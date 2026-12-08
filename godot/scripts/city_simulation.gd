@@ -12,6 +12,7 @@ signal notify(text: String, kind: String)
 signal milestone_reached(idx: int)
 signal scenario_finished(won: bool, text: String)
 signal districts_changed
+signal landscape_changed
 
 const DAY_SECONDS: float = 40.0
 const TICK: float = 1.0
@@ -60,7 +61,9 @@ const BUILDING_SPECS := {
 	# Transit
 	"metro_station": {"name": "지하철역", "cost": 14000, "upkeep": 420, "w": 16.0, "d": 11.0, "base_h": 5.5, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -6.0, "wat": -1.0, "ms": 4, "transit": "metro"},
 	"wind":      {"name": "풍력 발전기", "cost": 3200, "upkeep": 80, "w": 9.0, "d": 9.0, "base_h": 40.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": 90.0, "wat": 0.0, "ms": 0},
+	"coal_plant": {"name": "화력 발전소", "cost": 11000, "upkeep": 240, "w": 32.0, "d": 26.0, "base_h": 26.0, "step_h": 0.0, "res": 0, "jobs": 28, "pow": 320.0, "wat": -4.0, "nimby": 340.0, "poll": 0.55, "ms": 0},
 	"solar":     {"name": "태양광 발전소", "cost": 16000, "upkeep": 360, "w": 26.0, "d": 22.0, "base_h": 7.0, "step_h": 0.0, "res": 0, "jobs": 14, "pow": 420.0, "wat": 0.0, "ms": 2},
+	"gas_plant": {"name": "LNG 복합발전소", "cost": 34000, "upkeep": 680, "w": 38.0, "d": 30.0, "base_h": 24.0, "step_h": 0.0, "res": 0, "jobs": 42, "pow": 950.0, "wat": -6.0, "nimby": 160.0, "poll": 0.16, "ms": 3},
 	"ktx":       {"name": "KTX 고속철도역", "cost": 120000, "upkeep": 1400, "w": 70.0, "d": 34.0, "base_h": 18.0, "step_h": 0.0, "res": 0, "jobs": 180, "pow": -20.0, "wat": -6.0, "svc": "park", "radius": 900.0, "ms": 7, "tourism": 30, "boost": {"o": 0.15, "c": 0.08}},
 	"convention": {"name": "컨벤션센터 (MICE)", "cost": 90000, "upkeep": 1100, "w": 60.0, "d": 44.0, "base_h": 22.0, "step_h": 0.0, "res": 0, "jobs": 240, "pow": -24.0, "wat": -8.0, "svc": "park", "radius": 600.0, "ms": 8, "tourism": 26, "boost": {"o": 0.12, "c": 0.12}},
 	"ballpark":  {"name": "프로야구장", "cost": 80000, "upkeep": 900, "w": 90.0, "d": 90.0, "base_h": 26.0, "step_h": 0.0, "res": 0, "jobs": 120, "pow": -16.0, "wat": -10.0, "svc": "park", "radius": 1300.0, "ms": 7, "tourism": 34, "boost": {"c": 0.10}},
@@ -79,6 +82,9 @@ const BUILDING_SPECS := {
 	"school":    {"name": "초등학교", "cost": 9500, "upkeep": 240, "w": 21.0, "d": 17.0, "base_h": 11.0, "step_h": 0.0, "res": 0, "jobs": 28, "pow": -5.0, "wat": -5.0, "svc": "edu", "radius": 260.0, "ms": 2},
 	"university":{"name": "대학교", "cost": 32000, "upkeep": 700, "w": 32.0, "d": 26.0, "base_h": 20.0, "step_h": 0.0, "res": 0, "jobs": 90, "pow": -16.0, "wat": -12.0, "svc": "edu", "radius": 560.0, "ms": 4},
 	"park":      {"name": "근린공원", "cost": 3600, "upkeep": 60, "w": 21.0, "d": 21.0, "base_h": 4.0, "step_h": 0.0, "res": 0, "jobs": 3, "pow": -0.5, "wat": -1.0, "svc": "park", "radius": 160.0, "ms": 0},
+	"plaza":     {"name": "분수 광장", "cost": 4800, "upkeep": 80, "w": 24.0, "d": 24.0, "base_h": 4.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": -1.0, "wat": -2.0, "svc": "park", "radius": 210.0, "tourism": 4, "ms": 0},
+	"sports_park": {"name": "생활체육공원", "cost": 8500, "upkeep": 140, "w": 38.0, "d": 28.0, "base_h": 6.0, "step_h": 0.0, "res": 0, "jobs": 8, "pow": -2.0, "wat": -2.0, "svc": "park", "radius": 300.0, "tourism": 6, "ms": 1},
+	"botanical": {"name": "수목원 · 생태공원", "cost": 18000, "upkeep": 260, "w": 42.0, "d": 36.0, "base_h": 14.0, "step_h": 0.0, "res": 0, "jobs": 18, "pow": -3.0, "wat": -4.0, "svc": "park", "radius": 460.0, "tourism": 14, "ms": 3},
 	"landmark":  {"name": "스카이타워 (랜드마크)", "cost": 60000, "upkeep": 800, "w": 26.0, "d": 26.0, "base_h": 112.0, "step_h": 0.0, "res": 0, "jobs": 140, "pow": -18.0, "wat": -10.0, "svc": "park", "radius": 420.0, "ms": 5}
 }
 
@@ -233,6 +239,9 @@ var _cand_version: int = -1
 var _tick_count: int = 0
 var _slice: int = 0
 var news: Array[Dictionary] = []
+var planted_trees: Array = []        # {pos: Vector3, kind: int, scale: float, yaw: float}
+var quays: Array = []                # {id: int, a: Vector3, b: Vector3, deck_h: float, water_side: float}
+var _next_quay_id: int = 1
 
 var state := {}
 
@@ -358,6 +367,9 @@ func _clear_all() -> void:
 	_b_index.clear()
 	_b_grid.clear()
 	TerrainField.reset_edits()
+	planted_trees.clear()
+	quays.clear()
+	_next_quay_id = 1
 	vehicles.clear()
 	_traffic_segs.clear()
 	_nids_cache.clear()
@@ -1703,6 +1715,8 @@ func _recompute_maps() -> void:
 			_splat("nimby", bp, spec["nimby"], 1.0, false)
 		if b["type"] == "incinerator" and b["status"] == "active":
 			_splat("poll", bp, 170.0, 0.22, true)
+		if spec.has("poll") and b["status"] == "active":
+			_splat("poll", bp, float(spec.get("nimby", 240.0)), float(spec["poll"]), true)
 		if b.get("hagwon", false):
 			_splat("hakwon", bp, 300.0, 0.55, true)
 	_splat_transit()
@@ -1781,8 +1795,18 @@ func to_dict() -> Dictionary:
 	var tl: Array = []
 	for t in owned_tiles.keys():
 		tl.append([t.x, t.y])
+	var trl: Array = []
+	for tr in planted_trees:
+		var p: Vector3 = tr["pos"]
+		trl.append([snappedf(p.x, 0.1), snappedf(p.y, 0.1), snappedf(p.z, 0.1), int(tr["kind"]), snappedf(float(tr["scale"]), 0.01), snappedf(float(tr["yaw"]), 0.01)])
+	var ql: Array = []
+	for q in quays:
+		var qa: Vector3 = q["a"]
+		var qb: Vector3 = q["b"]
+		ql.append([int(q["id"]), snappedf(qa.x, 0.1), snappedf(qa.y, 0.1), snappedf(qa.z, 0.1),
+			snappedf(qb.x, 0.1), snappedf(qb.y, 0.1), snappedf(qb.z, 0.1), snappedf(float(q["deck_h"]), 0.1), float(q["water_side"])])
 	var st := state.duplicate(true)
-	return {
+	var out := {
 		"state": _enc(st),
 		"roads": roads.to_dict(),
 		"zones": zl,
@@ -1800,6 +1824,14 @@ func to_dict() -> Dictionary:
 		"rng_state": rng.state,
 		"day_acc": _day_acc
 	}
+	if not trl.is_empty():
+		out["trees"] = trl
+	if not ql.is_empty():
+		out["quays"] = ql
+	var ted := TerrainField.export_edits()
+	if not ted.is_empty():
+		out["terrain_edits"] = ted
+	return out
 
 func _enc_lines(lines: Array, metro: bool) -> Array:
 	var out: Array = []
@@ -1904,6 +1936,17 @@ func load_dict(d: Dictionary) -> void:
 		util.from_dict(d["utility"])
 	else:
 		util.auto_link(self)   # saves before v1.8: tie remote plants to the road grid
+	if d.has("terrain_edits"):
+		TerrainField.apply_edits(d["terrain_edits"])
+	for e in d.get("trees", []):
+		if e is Array and e.size() >= 6:
+			planted_trees.append({"pos": Vector3(float(e[0]), float(e[1]), float(e[2])), "kind": int(e[3]), "scale": float(e[4]), "yaw": float(e[5])})
+	for e in d.get("quays", []):
+		if e is Array and e.size() >= 9:
+			var qid := int(e[0])
+			_next_quay_id = maxi(_next_quay_id, qid + 1)
+			quays.append({"id": qid, "a": Vector3(float(e[1]), float(e[2]), float(e[3])), "b": Vector3(float(e[4]), float(e[5]), float(e[6])),
+				"deck_h": float(e[7]), "water_side": float(e[8])})
 	_recompute_maps()
 	_spawn_initial_vehicles(mini(target_vehicle_count(), 120))
 	_instant_tick()
@@ -4635,4 +4678,182 @@ func milestone_unlocks(idx: int) -> Dictionary:
 		"prev_tiles": prev_tiles, "now_tiles": now_tiles,
 		"roads": r_names, "zones": z_names, "buildings": b_names, "policies": p_names, "extras": extras
 	}
+
+# ---------------------------------------------------------------------------
+# Stage 4: Terraforming brushes, tree brush & waterfront quays (지형 편집 · 조경)
+# ---------------------------------------------------------------------------
+const TREE_COST := 20
+const QUAY_COST_10M := 120
+const MAX_PLANTED_TREES := 6000
+
+# Protects existing roads and buildings while terraforming
+func _terrain_protected(wx: float, wz: float) -> bool:
+	var p := Vector3(wx, 0.0, wz)
+	if not is_owned(p):
+		return true
+	var on := roads.nearest_on_segments(p, 22.0)
+	if not on.is_empty():
+		var sg: Dictionary = roads.segments[on["seg_id"]]
+		if float(on["dist"]) < RoadNetwork.half_total_width(sg["type"]) + 9.0:
+			return true
+	for b in buildings_near(p, 48.0):
+		var bp: Vector3 = b["pos"]
+		var r := Vector2(float(b["w"]), float(b["d"])).length() * 0.5 + 10.0
+		if Vector2(bp.x - wx, bp.z - wz).length() < r:
+			return true
+	return false
+
+func terraform(pos: Vector3, radius: float, mode: String, target_h: float = 0.0, strength: float = -1.0) -> int:
+	if not is_owned(pos):
+		return 0
+	var s := strength
+	if s <= 0.0:
+		s = 3.2 if (mode == "raise" or mode == "lower") else (0.55 if mode == "flatten" else 0.50)
+	var changed := TerrainField.sculpt(pos, radius, mode, s, target_h, Callable(self, "_terrain_protected"))
+	if changed > 0:
+		var cost := mini(int(state["treasury"]), changed * 4)
+		state["treasury"] = maxi(0, int(state["treasury"]) - cost)
+		# Keep planted trees seated on edited terrain
+		var r2 := (radius + 20.0) * (radius + 20.0)
+		var trees_moved := false
+		for tr in planted_trees:
+			var tp: Vector3 = tr["pos"]
+			var dx := tp.x - pos.x; var dz := tp.z - pos.z
+			if dx * dx + dz * dz <= r2:
+				tr["pos"] = Vector3(tp.x, TerrainField.sample_height(tp.x, tp.z), tp.z)
+				trees_moved = true
+		if trees_moved:
+			landscape_changed.emit()
+	return changed
+
+# kind: 0 = 소나무 (pine), 1 = 활엽수 (broadleaf), 2 = 벚나무 (cherry blossom)
+func plant_trees(center: Vector3, radius: float, kind: int = 0) -> int:
+	if not is_owned(center):
+		notify.emit("소유하지 않은 토지입니다", "error")
+		return 0
+	if planted_trees.size() >= MAX_PLANTED_TREES:
+		notify.emit("나무 최대 배치 수(%d그루)에 도달했습니다" % MAX_PLANTED_TREES, "error")
+		return 0
+	var target := clampi(int(round(radius * radius / 180.0)), 1, 14)
+	var added := 0
+	var min_sep := 7.5
+	for _attempt in range(target * 4):
+		if added >= target or planted_trees.size() >= MAX_PLANTED_TREES or int(state["treasury"]) < TREE_COST:
+			break
+		var ang := rng.randf() * TAU
+		var rr := sqrt(rng.randf()) * radius
+		var px := center.x + cos(ang) * rr
+		var pz := center.z + sin(ang) * rr
+		var p := Vector3(px, 0.0, pz)
+		if not is_owned(p) or TerrainField.is_water(px, pz):
+			continue
+		var gy := TerrainField.sample_height(px, pz)
+		if gy < TerrainField.WATER_LEVEL + 0.5:
+			continue
+		var on := roads.nearest_on_segments(p, 18.0)
+		if not on.is_empty():
+			var sg: Dictionary = roads.segments[on["seg_id"]]
+			if float(on["dist"]) < RoadNetwork.half_total_width(sg["type"]) + 2.5 and int(sg.get("elev", 0)) >= 0:
+				continue
+		var blocked := false
+		for b in buildings_near(p, 52.0):
+			var bp: Vector3 = b["pos"]
+			var br := Vector2(float(b["w"]), float(b["d"])).length() * 0.5 + 2.5
+			if Vector2(bp.x - px, bp.z - pz).length() < br:
+				blocked = true
+				break
+		if blocked:
+			continue
+		for tr in planted_trees:
+			var tp: Vector3 = tr["pos"]
+			if Vector2(tp.x - px, tp.z - pz).length() < min_sep:
+				blocked = true
+				break
+		if blocked:
+			continue
+		state["treasury"] -= TREE_COST
+		planted_trees.append({"pos": Vector3(px, gy, pz), "kind": clampi(kind, 0, 2), "scale": rng.randf_range(0.85, 1.30), "yaw": rng.randf() * TAU})
+		added += 1
+	if added > 0:
+		landscape_changed.emit()
+	return added
+
+func erase_trees(center: Vector3, radius: float) -> int:
+	var r2 := radius * radius
+	var kept: Array = []
+	var removed := 0
+	for tr in planted_trees:
+		var tp: Vector3 = tr["pos"]
+		var dx := tp.x - center.x; var dz := tp.z - center.z
+		if dx * dx + dz * dz <= r2:
+			removed += 1
+		else:
+			kept.append(tr)
+	if removed > 0:
+		planted_trees = kept
+		landscape_changed.emit()
+	return removed
+
+func evaluate_quay(a: Vector3, b: Vector3) -> Dictionary:
+	var ab := Vector2(b.x - a.x, b.z - a.z)
+	var L := ab.length()
+	var cost := maxi(200, int(round(L / 10.0 * float(QUAY_COST_10M))))
+	if L < 16.0:
+		return {"valid": false, "reason": "길이가 너무 짧습니다 (최소 16m)", "cost": cost, "length": L, "deck_h": TerrainField.WATER_LEVEL + 3.2, "water_side": 1.0}
+	if L > 360.0:
+		return {"valid": false, "reason": "한 번에 최대 360m까지 건설할 수 있습니다", "cost": cost, "length": L, "deck_h": TerrainField.WATER_LEVEL + 3.2, "water_side": 1.0}
+	if not is_owned(a) or not is_owned(b):
+		return {"valid": false, "reason": "소유하지 않은 토지입니다", "cost": cost, "length": L, "deck_h": TerrainField.WATER_LEVEL + 3.2, "water_side": 1.0}
+	if int(state["treasury"]) < cost:
+		return {"valid": false, "reason": "자금 부족", "cost": cost, "length": L, "deck_h": TerrainField.WATER_LEVEL + 3.2, "water_side": 1.0}
+	# Detect which side faces lower ground / water
+	var dir := ab / L
+	var rgt := Vector2(-dir.y, dir.x)
+	var h_r := 0.0
+	var h_l := 0.0
+	for k in range(5):
+		var t := float(k) / 4.0
+		var mx := lerpf(a.x, b.x, t)
+		var mz := lerpf(a.z, b.z, t)
+		h_r += TerrainField.sample_height(mx + rgt.x * 16.0, mz + rgt.y * 16.0)
+		h_l += TerrainField.sample_height(mx - rgt.x * 16.0, mz - rgt.y * 16.0)
+	var water_side := 1.0 if h_r <= h_l else -1.0
+	var land_h := maxf(h_r, h_l) / 5.0
+	var deck_h := clampf(maxf(TerrainField.WATER_LEVEL + 3.4, land_h), TerrainField.WATER_LEVEL + 3.0, TerrainField.WATER_LEVEL + 14.0)
+	return {"valid": true, "reason": "", "cost": cost, "length": L, "deck_h": deck_h, "water_side": water_side}
+
+func build_quay(a: Vector3, b: Vector3) -> Dictionary:
+	var ev := evaluate_quay(a, b)
+	if not ev["valid"]:
+		notify.emit(str(ev["reason"]), "error")
+		return {}
+	var dh: float = float(ev["deck_h"])
+	var ws: float = float(ev["water_side"])
+	var qa := Vector3(a.x, dh, a.z)
+	var qb := Vector3(b.x, dh, b.z)
+	TerrainField.grade_quay(qa, qb, dh, ws)
+	var q := {"id": _next_quay_id, "a": qa, "b": qb, "deck_h": dh, "water_side": ws}
+	_next_quay_id += 1
+	quays.append(q)
+	state["treasury"] -= int(ev["cost"])
+	landscape_changed.emit()
+	notify.emit("강변 호안 %dm 건설 완료 (-₩%s)" % [int(ev["length"]), _fmt(int(ev["cost"]))], "info")
+	return q
+
+func bulldoze_quay_near(pos: Vector3, r: float = 16.0) -> bool:
+	var p2 := Vector2(pos.x, pos.z)
+	for i in range(quays.size()):
+		var q: Dictionary = quays[i]
+		var a2 := Vector2((q["a"] as Vector3).x, (q["a"] as Vector3).z)
+		var b2 := Vector2((q["b"] as Vector3).x, (q["b"] as Vector3).z)
+		var ab := b2 - a2
+		var l2 := maxf(ab.length_squared(), 0.01)
+		var t := clampf((p2 - a2).dot(ab) / l2, 0.0, 1.0)
+		var d := p2.distance_to(a2 + ab * t)
+		if d <= r:
+			quays.remove_at(i)
+			landscape_changed.emit()
+			return true
+	return false
+
 

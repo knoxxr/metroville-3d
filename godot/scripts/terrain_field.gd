@@ -268,6 +268,120 @@ static func reset_edits() -> void:
 		tex_dirty = true
 	_grid_orig = PackedFloat32Array()
 
+# Interactive terraforming brush: mode in {"raise", "lower", "flatten", "smooth"}
+# keep(x, z) -> true protects grid vertices beneath existing roads/buildings
+static func sculpt(center: Vector3, radius: float, mode: String, strength: float, target_h: float = 0.0, keep: Callable = Callable()) -> int:
+	ensure_grid()
+	if _grid_orig.is_empty():
+		_grid_orig = _grid.duplicate()
+	var r := maxf(radius, GRID_STEP)
+	var gx0 := clampi(int(floor((center.x - r) / GRID_STEP)), 1, GRID_N - 2)
+	var gx1 := clampi(int(ceil((center.x + r) / GRID_STEP)), 1, GRID_N - 2)
+	var gz0 := clampi(int(floor((center.z - r) / GRID_STEP)), 1, GRID_N - 2)
+	var gz1 := clampi(int(ceil((center.z + r) / GRID_STEP)), 1, GRID_N - 2)
+	var snap: Dictionary = {}
+	if mode == "smooth":
+		for gz in range(gz0 - 1, gz1 + 2):
+			for gx in range(gx0 - 1, gx1 + 2):
+				var idx := gz * GRID_N + gx
+				snap[idx] = _grid[idx]
+	var changed := 0
+	var th := clampf(target_h, WATER_LEVEL - 10.0, 260.0)
+	for gz in range(gz0, gz1 + 1):
+		var wz := float(gz) * GRID_STEP
+		for gx in range(gx0, gx1 + 1):
+			var wx := float(gx) * GRID_STEP
+			var d := Vector2(wx - center.x, wz - center.z).length()
+			if d >= r:
+				continue
+			if keep.is_valid() and keep.call(wx, wz):
+				continue
+			var w := 1.0 - _sstep(d / r)
+			if w <= 0.001:
+				continue
+			var i := gz * GRID_N + gx
+			var h := _grid[i]
+			var nh := h
+			match mode:
+				"raise":
+					nh = clampf(h + strength * w, WATER_LEVEL - 12.0, 280.0)
+				"lower":
+					nh = clampf(h - strength * w, WATER_LEVEL - 12.0, 280.0)
+				"flatten":
+					nh = lerpf(h, th, clampf(w * strength, 0.0, 1.0))
+				"smooth":
+					var sum := float(snap[i]) * 2.0 + float(snap[i - 1]) + float(snap[i + 1]) + float(snap[i - GRID_N]) + float(snap[i + GRID_N]) \
+						+ 0.5 * (float(snap[i - GRID_N - 1]) + float(snap[i - GRID_N + 1]) + float(snap[i + GRID_N - 1]) + float(snap[i + GRID_N + 1]))
+					nh = lerpf(h, sum / 8.0, clampf(w * strength, 0.0, 1.0))
+			if absf(nh - h) > 0.01:
+				_grid[i] = nh
+				changed += 1
+	if changed > 0:
+		tex_dirty = true
+	return changed
+
+# Grades land behind a waterfront quay to deck_h and dredges the water edge cleanly
+static func grade_quay(a: Vector3, b: Vector3, deck_h: float, water_side: float) -> void:
+	ensure_grid()
+	if _grid_orig.is_empty():
+		_grid_orig = _grid.duplicate()
+	var ab := Vector2(b.x - a.x, b.z - a.z)
+	var L := ab.length()
+	if L < 4.0:
+		return
+	var dir := ab / L
+	var rgt := Vector2(-dir.y, dir.x)   # +1 = right of a->b
+	var min_x := minf(a.x, b.x) - 28.0
+	var max_x := maxf(a.x, b.x) + 28.0
+	var min_z := minf(a.z, b.z) - 28.0
+	var max_z := maxf(a.z, b.z) + 28.0
+	var gx0 := clampi(int(floor(min_x / GRID_STEP)), 1, GRID_N - 2)
+	var gx1 := clampi(int(ceil(max_x / GRID_STEP)), 1, GRID_N - 2)
+	var gz0 := clampi(int(floor(min_z / GRID_STEP)), 1, GRID_N - 2)
+	var gz1 := clampi(int(ceil(max_z / GRID_STEP)), 1, GRID_N - 2)
+	for gz in range(gz0, gz1 + 1):
+		var wz := float(gz) * GRID_STEP
+		for gx in range(gx0, gx1 + 1):
+			var wx := float(gx) * GRID_STEP
+			var rel := Vector2(wx - a.x, wz - a.z)
+			var along := rel.dot(dir)
+			if along < -12.0 or along > L + 12.0:
+				continue
+			var lat := rel.dot(rgt) * water_side   # >0 = water side, <0 = land side
+			var i := gz * GRID_N + gx
+			var along_w := 1.0 - _sstep(maxf(0.0, maxf(-along, along - L)) / 12.0)
+			if lat < 0.0 and lat > -26.0:
+				var lw := (1.0 - _sstep(absf(lat) / 26.0)) * along_w
+				_grid[i] = lerpf(_grid[i], maxf(_grid[i], deck_h - 0.15), lw)
+			elif lat >= 0.0 and lat < 18.0:
+				var ww := (1.0 - _sstep(lat / 18.0)) * along_w
+				_grid[i] = lerpf(_grid[i], minf(_grid[i], WATER_LEVEL - 2.2), ww)
+	tex_dirty = true
+
+# Sparse export/import of player terraforming heightmap edits relative to _grid_orig
+static func export_edits() -> Array:
+	if _grid_orig.is_empty() or _grid_orig.size() != _grid.size():
+		return []
+	var out: Array = []
+	for i in range(_grid.size()):
+		if absf(_grid[i] - _grid_orig[i]) > 0.08:
+			out.append([i, snappedf(_grid[i], 0.05)])
+	return out
+
+static func apply_edits(edits: Array) -> void:
+	if edits.is_empty():
+		return
+	ensure_grid()
+	if _grid_orig.is_empty():
+		_grid_orig = _grid.duplicate()
+	var n := _grid.size()
+	for e in edits:
+		if e is Array and e.size() >= 2:
+			var idx := int(e[0])
+			if idx >= 0 and idx < n:
+				_grid[idx] = float(e[1])
+	tex_dirty = true
+
 # Uploads the edited grid to the terrain shader's height texture (call once per frame at most)
 static func refresh_texture() -> void:
 	tex_dirty = false

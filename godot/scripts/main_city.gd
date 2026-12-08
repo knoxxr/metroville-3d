@@ -72,6 +72,14 @@ var _route_id: int = -1
 var _route_refresh_t: float = 0.0
 var _relocate_bid: int = -1
 
+# Stage 4: terraforming, tree planting & waterfront quays
+var _tf_active: bool = false
+var _tf_target_h: float = 0.0
+var _tf_has_target: bool = false
+var _tf_timer: float = 0.0
+var _quay_a: Vector3 = Vector3.INF
+var _land_brush_r: float = 48.0
+
 # Optional screenshot capture: -- --screenshot=/path.png --preset=day|closeup|sunset|satellite|night|newcity|zoning|infoview
 var _shot_path: String = ""
 var _shot_frames_left: int = -1
@@ -157,6 +165,7 @@ func _ready() -> void:
 	hud.road_curve_changed.connect(func(c): _curved = c; _cancel_draw())
 	hud.road_elev_changed.connect(func(e): _elev = e)
 	hud.zone_brush_changed.connect(func(b): _brush = b)
+	hud.land_brush_changed.connect(func(sz): _land_brush_r = {"small": 24.0, "med": 48.0, "large": 90.0}.get(sz, 48.0))
 	hud.bulldoze_building_requested.connect(func(bid):
 		var bb := sim.get_building(bid)
 		if not bb.is_empty():
@@ -245,6 +254,7 @@ func _ready() -> void:
 	sim.zones_changed.connect(func(): _zones_dirty = true)   # refreshed once per frame in _process
 	sim.districts_changed.connect(func(): renderer.refresh_districts(sim))
 	sim.utility_changed.connect(func(): if not _busy: renderer.refresh_utility(sim))
+	sim.landscape_changed.connect(func(): if not _busy: renderer.rebuild_landscape(sim))
 	sim.building_added.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_updated.connect(func(b): if not _busy: renderer.queue_building(b))
 	sim.building_removed.connect(func(bid): if not _busy: renderer.remove_building(bid))
@@ -608,6 +618,7 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 		_clear_route_view()
 	if _tool != "relocate":
 		_relocate_bid = -1
+	_tf_has_target = false
 	if tool_mode == "road" or tool_mode == "upgrade":
 		_road_type = {
 			"two_lane": RoadNetwork.RoadType.TWO_LANE,
@@ -619,7 +630,7 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 			"pedestrian": RoadNetwork.RoadType.PEDESTRIAN
 		}.get(sub_id, RoadNetwork.RoadType.TWO_LANE)
 	cam.allow_left_pan = (_tool == "inspect")
-	cam.allow_right_orbit = not (_tool == "zone" or _tool == "road" or _tool == "prefab" or _tool == "relocate" or _is_line_tool())
+	cam.allow_right_orbit = not (_tool == "zone" or _tool == "road" or _tool == "prefab" or _tool == "relocate" or _tool == "quay" or (_tool == "terraform" and _sub == "flatten") or _is_line_tool())
 	renderer.update_road_preview([])
 	renderer.update_road_guides([])
 	renderer.set_transit_overlay(_is_line_tool() or _tool == "transit_delete" or renderer.get_info_mode() == "transit" or _map_mode)
@@ -734,6 +745,8 @@ func _update_line_hover() -> void:
 
 func _cancel_draw() -> void:
 	_uline_a = Vector3.INF
+	_quay_a = Vector3.INF
+	_tf_active = false
 	_draw_has_start = false
 	_draw_has_mid = false
 	_painting = 0
@@ -751,6 +764,11 @@ func _process(delta: float) -> void:
 		TerrainField.refresh_texture()
 	if _busy:
 		return
+	if _tf_active and _tool == "terraform" and _hover_valid:
+		_tf_timer += delta
+		if _tf_timer >= 0.06:
+			_tf_timer = 0.0
+			sim.terraform(_hover_world, _land_brush_r, _sub, _tf_target_h, 1.35)
 	if _peds_shot:
 		for p in renderer._peds:
 			if p.has("wpos") and float(p["speed"]) > 0.0:
@@ -1054,6 +1072,44 @@ func _update_hover() -> void:
 			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
 				_last_paint_pos = _hover_world
 				sim.paint_district(_hover_world, DISTRICT_R, 0 if _sub == "erase" else _district_paint_id)
+		"terraform":
+			var tf_col := Color(0.55, 0.90, 0.45, 0.9)
+			var tf_name := "지형 올리기"
+			match _sub:
+				"lower": tf_col = Color(0.40, 0.78, 1.0, 0.9); tf_name = "지형 낮추기"
+				"flatten": tf_col = Color(0.96, 0.84, 0.42, 0.9); tf_name = "지형 평탄화"
+				"smooth": tf_col = Color(0.78, 0.88, 0.98, 0.9); tf_name = "경사 완만화"
+			renderer.show_brush(_hover_world, _land_brush_r, tf_col)
+			var cur_h := TerrainField.sample_height(_hover_world.x, _hover_world.z)
+			var tf_tip := "%s · 반경 %dm · 현재 고도 %.1fm" % [tf_name, int(_land_brush_r), cur_h]
+			if _sub == "flatten":
+				tf_tip += ("\n목표 고도 %.1fm · 좌클릭 드래그: 평탄화 · 우클릭: 기준 고도 선택" % _tf_target_h) if _tf_has_target else "\n좌클릭 드래그: 시작점 높이로 평탄화 · 우클릭: 기준 고도 선택"
+			else:
+				tf_tip += "\n좌클릭 누르기/드래그: 지형 편집 (도로·건물 자동 보호)"
+			hud.show_tooltip(tf_tip, _mouse_pos)
+		"trees":
+			var t_col := Color(0.95, 0.45, 0.45, 0.9) if _sub == "erase" else (Color(0.98, 0.72, 0.82, 0.9) if _sub == "2" else (Color(0.48, 0.84, 0.34, 0.9) if _sub == "1" else Color(0.24, 0.68, 0.36, 0.9)))
+			renderer.show_brush(_hover_world, _land_brush_r, t_col)
+			var t_names := ["소나무", "활엽수", "벚나무"]
+			var t_label: String = "나무 지우기 (심은 나무 + 자연림)" if _sub == "erase" else (str(t_names[clampi(int(_sub), 0, 2)]) + " 심기 · ₩%d/그루" % CitySimulation.TREE_COST)
+			hud.show_tooltip("%s · 반경 %dm\n클릭·드래그: 적용" % [t_label, int(_land_brush_r)], _mouse_pos)
+			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > maxf(8.0, _land_brush_r * 0.35):
+				_last_paint_pos = _hover_world
+				_apply_tree_brush(_hover_world)
+		"quay":
+			if _quay_a == Vector3.INF:
+				renderer.show_snap_marker(_hover_world, true)
+				renderer.update_road_preview([])
+				hud.show_tooltip("강변 호안 — 시작점을 클릭하세요 (강변·해안선을 따라 배치)\n비용 ₩%d/10m · 육지 평탄화 + 수심 확보 자동 적용" % CitySimulation.QUAY_COST_10M, _mouse_pos)
+			else:
+				renderer.show_snap_marker(_quay_a, true)
+				var ev := sim.evaluate_quay(_quay_a, _hover_world)
+				var qa_p := Vector3(_quay_a.x, float(ev["deck_h"]), _quay_a.z)
+				var qb_p := Vector3(_hover_world.x, float(ev["deck_h"]), _hover_world.z)
+				renderer.update_road_preview([qa_p, qb_p], 3.2, ev["valid"])
+				var qtip := "강변 호안 %dm · ₩%s" % [int(ev["length"]), SkylinesHUD._fmt_num(int(ev["cost"]))]
+				qtip += ("\n✖ " + str(ev["reason"])) if not ev["valid"] else "\n클릭: 건설 (이어서 계속 건설) · 우클릭/Esc: 취소"
+				hud.show_tooltip(qtip, _mouse_pos)
 		"redevelop":
 			var cands := sim.redevelop_candidates(_hover_world, REDEVELOP_R)
 			renderer.show_brush(_hover_world, REDEVELOP_R, Color(0.95, 0.55, 0.2, 0.9))
@@ -1349,8 +1405,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		if hud.is_pointer_over_ui(mb.position):
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
-			if (_tool == "road" or _tool == "uline") and mb.pressed:
+			if (_tool == "road" or _tool == "uline" or _tool == "quay") and mb.pressed:
 				_cancel_draw()
+			elif _tool == "terraform" and _sub == "flatten" and mb.pressed:
+				var hit := _raycast_ground(mb.position)
+				if hit["hit"]:
+					_tf_target_h = TerrainField.sample_height(hit["pos"].x, hit["pos"].z)
+					_tf_has_target = true
+					hud.toast("평탄화 기준 고도: %.1fm" % _tf_target_h)
 			elif (_tool == "prefab" or _tool == "relocate") and mb.pressed:
 				hud.reset_tools()
 			elif _is_line_tool() and mb.pressed:
@@ -1369,6 +1431,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		if not mb.pressed:
 			_painting = 0
+			_tf_active = false
 			_bulldozing = false
 			undo.commit()
 			_after_undoable()
@@ -1469,6 +1532,26 @@ func _unhandled_input(event: InputEvent) -> void:
 						_district_paint_id = sim.create_district(hit["pos"], DISTRICT_R)
 					if _district_paint_id > 0:
 						hud.show_district(_district_paint_id)
+			"terraform":
+				_tf_active = true
+				_tf_timer = 0.0
+				if _sub == "flatten" and not _tf_has_target:
+					_tf_target_h = TerrainField.sample_height(hit["pos"].x, hit["pos"].z)
+				sim.terraform(hit["pos"], _land_brush_r, _sub, _tf_target_h, 1.35)
+				audio.play("click", 0.06)
+			"trees":
+				_painting = 1
+				_last_paint_pos = hit["pos"]
+				_apply_tree_brush(hit["pos"])
+			"quay":
+				if _quay_a == Vector3.INF:
+					_quay_a = hit["pos"]
+				else:
+					var qres := sim.build_quay(_quay_a, hit["pos"])
+					if not qres.is_empty():
+						_quay_a = hit["pos"]
+						audio.play("build")
+						renderer.update_road_preview([])
 			"newtown":
 				if sim.build_new_town(hit["pos"], _build_yaw):
 					renderer.update_road_preview([])
@@ -1489,7 +1572,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					var onb := sim.roads.nearest_on_segments(hp, 12.0)
 					if not onb.is_empty():
 						br = br.merge((sim.roads.segments[onb["seg_id"]]["aabb"] as Rect2).grow(30.0))
-					undo.act(br, func(): sim.bulldoze_at(hp))
+					var b_hit := [false]
+					undo.act(br, func(): b_hit[0] = sim.bulldoze_at(hp))
+					if not b_hit[0] and sim.bulldoze_quay_near(hp):
+						audio.play("bulldoze")
 				renderer.clear_hover(sim)
 			"oneway":
 				var on1 := sim.roads.nearest_on_segments(hit["pos"], 14.0)
@@ -1513,6 +1599,16 @@ func _unhandled_input(event: InputEvent) -> void:
 					undo.single("도로 확장", (sim.roads.segments[usid]["aabb"] as Rect2).grow(40.0), func(): return sim.upgrade_road(usid, urt))
 					renderer.clear_hover(sim)
 		_after_undoable()
+
+func _apply_tree_brush(pos: Vector3) -> void:
+	if _sub == "erase":
+		sim.erase_trees(pos, _land_brush_r)
+		renderer.clear_wild_trees(pos, _land_brush_r)
+		audio.play("bulldoze", 0.08)
+	else:
+		var added := sim.plant_trees(pos, _land_brush_r, int(_sub))
+		if added > 0:
+			audio.play("zone", 0.08)
 
 func _road_click() -> void:
 	var pos := _hover_world
@@ -2480,6 +2576,64 @@ func _parse_cli_screenshot_args() -> void:
 				_shot_hover = _draw_start + Vector3(5.0, 0.0, -96.0)   # ~3° off 90° -> snaps to exact 직각 90° in open upper-right view!
 				cam.target = _draw_start + Vector3(-20, 4, -40)
 				cam.yaw_deg = 22.0; cam.pitch_deg = 50.0; cam.distance = 240.0
+				_speed_mult = 0.0
+			"--preset=landscape":
+				sim.state["unlock_all"] = true
+				sim.state["treasury"] = 2000000
+				# Find river east bank inside owned tiles near WORLD_CENTER
+				var z0 := TerrainField.WORLD_CENTER - 140.0
+				var z1 := TerrainField.WORLD_CENTER + 140.0
+				var bank_x := func(zz: float) -> float:
+					var rx := TerrainField.river_center_x(zz)
+					for step in range(4, 160):
+						var xx := rx + float(step) * 3.0
+						if TerrainField.sample_height(xx, zz) >= TerrainField.WATER_LEVEL + 0.6:
+							return xx
+					return rx + 80.0
+				var x0: float = bank_x.call(z0)
+				var x1: float = bank_x.call(z1)
+				var mid_z := (z0 + z1) * 0.5
+				var xm: float = bank_x.call(mid_z)
+				sim.build_quay(Vector3(x0, 0.0, z0), Vector3(xm, 0.0, mid_z))
+				sim.build_quay(Vector3(xm, 0.0, mid_z), Vector3(x1, 0.0, z1))
+				# Sculpt a gentle scenic hill behind the promenade + plant cherry blossoms & pines
+				var hill_c := Vector3(xm + 78.0, 0.0, mid_z - 28.0)
+				for _k in range(6):
+					sim.terraform(hill_c, 62.0, "raise", 0.0, 2.2)
+				sim.terraform(hill_c, 68.0, "smooth", 0.0, 1.0)
+				TerrainField.refresh_texture()
+				for oz in [-95.0, -55.0, -15.0, 25.0, 65.0, 100.0]:
+					var bx: float = bank_x.call(mid_z + oz)
+					sim.plant_trees(Vector3(bx + 20.0, 0.0, mid_z + oz), 26.0, 2)
+				sim.plant_trees(hill_c + Vector3(12.0, 0.0, -10.0), 48.0, 0)
+				sim.plant_trees(hill_c + Vector3(8.0, 0.0, 48.0), 42.0, 1)
+				renderer.rebuild_landscape(sim)
+				hud.set_park_tab(1)
+				hud._select_category("park")
+				cam.target = Vector3(xm + 12.0, TerrainField.WATER_LEVEL + 4.0, mid_z)
+				cam.yaw_deg = 248.0; cam.pitch_deg = 34.0; cam.distance = 220.0
+				_speed_mult = 0.0
+			"--preset=parks_power":
+				sim.state["unlock_all"] = true
+				sim.state["treasury"] = 2000000
+				var ra := CityAITools.to_world(480, 200)
+				var rb := CityAITools.to_world(800, 200)
+				sim.build_road(ra, rb, RoadNetwork.RoadType.FOUR_LANE)
+				renderer.rebuild_roads(sim)
+				# Line up all 5 new buildings cleanly along both sides of the avenue
+				sim.place_service("plaza", CityAITools.to_world(520, 172), 0.0)
+				sim.place_service("sports_park", CityAITools.to_world(600, 170), 0.0)
+				sim.place_service("botanical", CityAITools.to_world(700, 166), 0.0)
+				sim.place_service("coal_plant", CityAITools.to_world(530, 232), PI)
+				sim.place_service("gas_plant", CityAITools.to_world(640, 234), PI)
+				renderer.flush_build_queue(true)
+				hud.set_park_tab(0)
+				hud._select_category("park")
+				_tool = "inspect"
+				renderer.hide_ghost()
+				hud.hide_tooltip()
+				cam.target = CityAITools.to_world(612, 166) + Vector3(0, 8, 0)
+				cam.yaw_deg = 16.0; cam.pitch_deg = 40.0; cam.distance = 295.0
 				_speed_mult = 0.0
 			"--preset=signal":
 				var cc2 := Vector3(TerrainField.WORLD_CENTER, 0, TerrainField.WORLD_CENTER)
