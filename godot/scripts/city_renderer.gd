@@ -34,6 +34,7 @@ var forest_vis_range: float = 5200.0
 var road_stream_near: float = ROAD_STREAM_NEAR
 var max_icons: int = 400
 var _traffic_mesh: MeshInstance3D
+var _route_mesh: MeshInstance3D
 const BOAT_COUNT: int = 7
 var _veh_mm: Dictionary = {}
 var _veh_mat: ShaderMaterial
@@ -381,6 +382,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 	_rotors.clear()
 	_road_mesh_entries.clear()
 	_traffic_mesh = null
+	clear_routes()
 	_hover_target = null
 	var t0 := Time.get_ticks_msec()
 	_build_all_roads(sim.roads)
@@ -489,6 +491,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_rotors.clear()
 	_road_mesh_entries.clear()
 	_traffic_mesh = null
+	clear_routes()
 	_hover_target = null
 	progress.call(0.0, "도로망 생성 중…")
 	await get_tree().process_frame
@@ -792,6 +795,7 @@ func rebuild_roads(sim: CitySimulation) -> void:
 	_clear_children(roads_root)
 	_road_mesh_entries.clear()
 	_traffic_mesh = null
+	clear_routes()
 	_build_all_roads(sim.roads)
 	respawn_pedestrians(sim.roads)
 	for seg in sim.roads.segments.values():
@@ -3809,3 +3813,119 @@ static func _clear_children(node: Node) -> void:
 	for c in node.get_children():
 		node.remove_child(c)
 		c.queue_free()
+
+# ---------------------------------------------------------------------------
+# Traffic routes 3D overlay & vehicle picking (Stage 3)
+# ---------------------------------------------------------------------------
+func clear_routes() -> void:
+	if _route_mesh != null and is_instance_valid(_route_mesh):
+		_route_mesh.queue_free()
+	_route_mesh = null
+
+# Draws active trip routes (Array of {"kind", "segs", "color"}) as a single batched glowing ribbon mesh
+func show_routes(sim: CitySimulation, trips: Array, highlight_seg: int = -1) -> void:
+	clear_routes()
+	if trips.is_empty() and highlight_seg <= 0:
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var added := 0
+	# Deduplicate identical (seg_id, kind) so overlapping routes stay clean & fast (1 draw call)
+	var drawn := {}
+	var kind_y := {"commute": 2.2, "cargo": 2.5, "bus": 2.8, "service": 3.1, "selected": 2.9}
+	var kind_w := {"commute": 1.35, "cargo": 1.45, "bus": 1.55, "service": 1.45, "selected": 1.8}
+	var kind_lat := {"commute": -2.4, "cargo": 2.4, "bus": 0.0, "service": 0.8, "selected": 0.0}
+	if highlight_seg > 0 and sim.roads.segments.has(highlight_seg):
+		var hsg: Dictionary = sim.roads.segments[highlight_seg]
+		var hhw: float = RoadNetwork.ROAD_SPECS[hsg["type"]]["asphalt_w"] * 0.56
+		added += _add_route_ribbon(st, hsg, hhw, 1.25, 0.0, Color(1.0, 0.96, 0.38, 0.82))
+	for tr in trips:
+		var kind: String = str(tr.get("kind", "commute"))
+		var col: Color = tr.get("color", CitySimulation.ROUTE_COLORS.get(kind, Color(0.22, 0.74, 0.98)))
+		var y_off: float = float(kind_y.get(kind, 2.2))
+		var hw: float = float(kind_w.get(kind, 1.35))
+		var lat: float = float(kind_lat.get(kind, 0.0))
+		for sid in tr.get("segs", []):
+			var dk := "%d:%s" % [int(sid), kind]
+			if drawn.has(dk) or not sim.roads.segments.has(sid):
+				continue
+			drawn[dk] = true
+			var seg: Dictionary = sim.roads.segments[sid]
+			var aw: float = float(RoadNetwork.ROAD_SPECS[seg["type"]]["asphalt_w"])
+			var clat := clampf(lat, -aw * 0.35, aw * 0.35)
+			added += _add_route_ribbon(st, seg, hw, y_off, clat, Color(col.r, col.g, col.b, 0.90))
+	if added == 0:
+		return
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.vertex_color_use_as_albedo = true
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.render_priority = 4
+	_route_mesh = MeshInstance3D.new()
+	_route_mesh.name = "RouteOverlay"
+	_route_mesh.mesh = st.commit()
+	_route_mesh.material_override = mat
+	_route_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_route_mesh)
+
+func _add_route_ribbon(st: SurfaceTool, seg: Dictionary, hw: float, y_off: float, lat_off: float, col: Color) -> int:
+	var poly: Array = seg["poly"]
+	if poly.size() < 2:
+		return 0
+	var count := 0
+	st.set_color(col)
+	var step_i := maxi(1, poly.size() / 12)
+	var prev: Vector3 = poly[0]
+	var n := poly.size()
+	var i := step_i
+	while true:
+		var idx := mini(i, n - 1)
+		var cur: Vector3 = poly[idx]
+		var d := Vector3(cur.x - prev.x, 0.0, cur.z - prev.z)
+		var l := d.length()
+		if l > 0.3:
+			var rn := Vector3(-d.z / l, 0.0, d.x / l)
+			var r := rn * hw
+			var lo := rn * lat_off
+			var p0 := Vector3(prev.x, prev.y + y_off, prev.z) + lo - r
+			var p1 := Vector3(prev.x, prev.y + y_off, prev.z) + lo + r
+			var p2 := Vector3(cur.x, cur.y + y_off, cur.z) + lo - r
+			var p3 := Vector3(cur.x, cur.y + y_off, cur.z) + lo + r
+			st.add_vertex(p0); st.add_vertex(p2); st.add_vertex(p1)
+			st.add_vertex(p1); st.add_vertex(p2); st.add_vertex(p3)
+			count += 1
+		prev = cur
+		if idx >= n - 1:
+			break
+		i += step_i
+	return count
+
+func vehicle_visual_pos(sim: CitySimulation, vid: int) -> Vector3:
+	if _veh_vis.has(vid):
+		return (_veh_vis[vid] as Array)[0]
+	var v := sim.find_vehicle(vid)
+	return v["pos"] if not v.is_empty() else Vector3.INF
+
+# Ray-vs-sphere picking against live vehicles (uses smoothed rendered positions)
+func pick_vehicle(sim: CitySimulation, ray_origin: Vector3, ray_dir: Vector3, max_dist: float = 1600.0) -> Dictionary:
+	var best: Dictionary = {}
+	var best_t := max_dist
+	var lists: Array = [sim.buses, sim.fleet.units, sim.vehicles]
+	for arr in lists:
+		for v in arr:
+			var vid: int = int(v["id"])
+			var p: Vector3 = (_veh_vis[vid] as Array)[0] if _veh_vis.has(vid) else (v["pos"] as Vector3)
+			p.y += 1.4
+			var oc := p - ray_origin
+			var proj := oc.dot(ray_dir)
+			if proj < 2.0 or proj > best_t:
+				continue
+			# Slightly larger pick sphere at mid distance so moving cars are easy to click
+			var base_r := 6.5 if (v.has("bus_line") or v.get("is_truck", false) or v.has("svc")) else 4.8
+			var r := base_r + proj * 0.008
+			var d2 := oc.length_squared() - proj * proj
+			if d2 <= r * r:
+				best_t = proj
+				best = v
+	return best

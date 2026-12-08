@@ -28,6 +28,13 @@ signal cancel_requested
 signal rotate_requested
 signal undo_requested
 signal ui_clicked
+signal inspector_closed
+signal building_routes_toggled(bid: int, show: bool)
+signal vehicle_follow_toggled(vid: int, on: bool)
+signal road_oneway_requested(sid: int)
+signal road_bulldoze_requested(sid: int)
+signal transit_line_focus_requested(pos: Vector3)
+signal transit_changed_ui
 var audio: GameAudio
 var _audio_sliders := {}
 var _audio_mute: CheckButton
@@ -104,6 +111,15 @@ var _stats_lbl: Label
 var _stats_graph: Control
 var _stats_sim: CitySimulation
 var _policy_panel: PanelContainer
+var _transit_panel: PanelContainer
+var _transit_summary: Label
+var _transit_list: VBoxContainer
+var _transit_ver_shown: int = -1
+var _insp_mode: String = ""     # "", "building", "vehicle", "road"
+var _insp_extra: Button
+var _insp_del: Button
+var _insp_routes_on: bool = false
+var _insp_following: bool = false
 var _policy_rows: Dictionary = {}
 var _policy_cost: Label
 var _sc_panel: PanelContainer
@@ -219,12 +235,56 @@ func hide_tooltip() -> void:
 
 func show_inspector(b: Dictionary) -> void:
 	if b.is_empty():
-		_inspected_id = -1
-		_insp.visible = false
+		close_inspector()
 		return
-	_inspected_id = b["id"]
+	var same := (_insp_mode == "building" and _inspected_id == int(b["id"]))
+	_insp_mode = "building"
+	_inspected_id = int(b["id"])
+	_insp_following = false
+	if not same:
+		_insp_routes_on = false
 	_insp.visible = true
 	_refresh_inspector(b)
+
+func show_vehicle_inspector(v: Dictionary, following: bool = false) -> void:
+	if v.is_empty():
+		close_inspector()
+		return
+	_insp_mode = "vehicle"
+	_inspected_id = int(v["id"])
+	_insp_following = following
+	_insp_routes_on = false
+	_insp.visible = true
+	_refresh_vehicle_inspector(v)
+
+func show_road_inspector(seg: Dictionary, routes_info: Dictionary) -> void:
+	if seg.is_empty():
+		close_inspector()
+		return
+	_insp_mode = "road"
+	_inspected_id = int(seg["id"])
+	_insp_following = false
+	_insp_routes_on = true
+	_insp.visible = true
+	_refresh_road_inspector(seg, routes_info)
+
+func set_vehicle_following(on: bool) -> void:
+	_insp_following = on
+	if _insp_mode == "vehicle" and _insp.visible and _sim != null:
+		var v := _sim.find_vehicle(_inspected_id)
+		if not v.is_empty():
+			_refresh_vehicle_inspector(v)
+
+func close_inspector() -> void:
+	var was := _insp != null and _insp.visible
+	_insp_mode = ""
+	_inspected_id = -1
+	_insp_routes_on = false
+	_insp_following = false
+	if _insp != null:
+		_insp.visible = false
+	if was:
+		inspector_closed.emit()
 
 func select_tool_external(cat: String) -> void:
 	_select_category(cat)
@@ -289,12 +349,26 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 		_refresh_milestones()
 	if _active_cat != "":
 		_refresh_item_locks()
-	if _inspected_id > 0:
-		var b := sim.get_building(_inspected_id)
-		if b.is_empty():
-			show_inspector({})
-		else:
-			_refresh_inspector(b)
+	if _transit_panel != null and _transit_panel.visible:
+		_refresh_transit_panel(false)
+	if _inspected_id > 0 and _insp.visible:
+		if _insp_mode == "building":
+			var b := sim.get_building(_inspected_id)
+			if b.is_empty():
+				close_inspector()
+			else:
+				_refresh_inspector(b)
+		elif _insp_mode == "vehicle":
+			var v := sim.find_vehicle(_inspected_id)
+			if v.is_empty():
+				close_inspector()
+			else:
+				_refresh_vehicle_inspector(v)
+		elif _insp_mode == "road":
+			if not sim.roads.segments.has(_inspected_id):
+				close_inspector()
+			else:
+				_refresh_road_inspector(sim.roads.segments[_inspected_id], sim.routes_for_segment(_inspected_id))
 
 # ---------------------------------------------------------------------------
 # UI construction helpers
@@ -488,6 +562,7 @@ func _build_ui() -> void:
 	_build_milestone_panel()
 	_build_stats_panel()
 	_build_policy_panel()
+	_build_transit_panel()
 	_build_district_panel()
 	_build_scenario_panels()
 	_build_tutorial_panel()
@@ -531,6 +606,9 @@ func _build_top_left() -> void:
 	var b_po := _icon_btn("policy", Vector2(44, 44), "정책 (P)")
 	b_po.pressed.connect(func(): _toggle_panel(_policy_panel))
 	hb.add_child(_reg(b_po))
+	var b_tr := _icon_btn("bus", Vector2(44, 44), "대중교통 노선 관리 (F4)")
+	b_tr.pressed.connect(func(): _toggle_panel(_transit_panel))
+	hb.add_child(_reg(b_tr))
 	_btn_map = _icon_btn("map", Vector2(44, 44), "지도 · 토지 매입 (M)")
 	_btn_map.pressed.connect(func(): map_mode_toggled.emit())
 	hb.add_child(_reg(_btn_map))
@@ -892,6 +970,9 @@ func _select_category(cat: String) -> void:
 			var dl := _item_card("transit_delete", "dezone", "노선 삭제", "", "역이나 정류장을 클릭하면 그 노선을 삭제합니다 (역 건물은 철거 도구로)")
 			dl.pressed.connect(func(): _pick_item("transit_delete"); tool_selected.emit("transit_delete", ""))
 			_tray_items.add_child(dl)
+			var tm := _item_card("transit_mgr", "bus", "노선 관리", "목록 · 배차", "개통된 지하철·버스 노선의 이용객·수지 확인, 이름·색상 변경, 버스 배차 수 조절 (F4)", Color(0.55, 0.90, 0.72))
+			tm.pressed.connect(func(): _toggle_panel(_transit_panel))
+			_tray_items.add_child(tm)
 			_pick_item("bus")
 			tool_selected.emit("bus", "")
 		"power":
@@ -1662,7 +1743,7 @@ func _build_menu_panel() -> void:
 	ver.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ver.custom_minimum_size.x = 320
 	vb.add_child(ver)
-	var help := _label("팁: 지도(M)에서 1km 토지를 매입해 도시를 넓힐 수 있습니다. 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도\n· B 철거 · I 정보뷰 · R 건물 회전\n· Esc: 도구 취소\n\n터치 (휴대폰·태블릿)\n· 한 손가락 드래그: 이동 · 탭: 선택·배치\n· 두 손가락 벌리기/모으기: 확대·축소\n· 두 손가락 함께 끌기: 회전·기울기\n· 오른쪽 ✕ 버튼 / 뒤로 가기: 도구·창 닫기", 12, TEXT_DIM)
+	var help := _label("팁: 지도(M)에서 1km 토지를 매입해 도시를 넓힐 수 있습니다. 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도 · Ctrl+Z 실행 취소\n· B 철거 · I 정보뷰 · R 회전 · F1~F4 예산·등급·통계·노선\n· 차량·도로 클릭: 경로 보기·차량 추적 · Esc: 취소\n\n터치 (휴대폰·태블릿)\n· 한 손가락 드래그: 이동 · 탭: 선택·배치\n· 두 손가락 벌리기/모으기: 확대·축소\n· 두 손가락 함께 끌기: 회전·기울기\n· 오른쪽 ✕ 버튼 / 뒤로 가기: 도구·창 닫기", 12, TEXT_DIM)
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	help.custom_minimum_size.x = 320
 	vb.add_child(help)
@@ -1691,11 +1772,13 @@ func toast(text: String) -> void:
 
 func _toggle_panel(p: Control) -> void:
 	var show := not p.visible
-	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel]:
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel]:
 		other.visible = false
 	p.visible = show
 	if p == _policy_panel and show:
 		_refresh_policies()
+	if p == _transit_panel and show:
+		_refresh_transit_panel(true)
 	if p == _stats_panel and show and _sim != null:
 		_refresh_stats(_sim)
 	if p == _econ_panel and show:
@@ -1719,6 +1802,9 @@ func toggle_stats_panel() -> void:
 
 func toggle_policy_panel() -> void:
 	_toggle_panel(_policy_panel)
+
+func toggle_transit_panel() -> void:
+	_toggle_panel(_transit_panel)
 
 func is_econ_open() -> bool:
 	return _econ_panel.visible
@@ -2001,7 +2087,7 @@ func hide_tutorial() -> void:
 
 func close_panels() -> bool:
 	var any := false
-	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _result_panel]:
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _result_panel]:
 		if other.visible:
 			any = true
 		other.visible = false
@@ -2042,9 +2128,30 @@ func _build_inspector() -> void:
 	_insp_stats.custom_minimum_size.x = 290
 	vb.add_child(_insp_stats)
 	var act := HBoxContainer.new()
+	act.add_theme_constant_override("separation", 6)
 	vb.add_child(act)
+	_insp_extra = Button.new()
+	_insp_extra.custom_minimum_size = Vector2(106, 32)
+	_insp_extra.focus_mode = Control.FOCUS_NONE
+	_style_btn(_insp_extra, BTN_BG)
+	_insp_extra.pressed.connect(func():
+		if _insp_mode == "building" and _inspected_id > 0:
+			_insp_routes_on = not _insp_routes_on
+			building_routes_toggled.emit(_inspected_id, _insp_routes_on)
+			_style_btn(_insp_extra, ACCENT if _insp_routes_on else BTN_BG)
+			_insp_extra.text = "경로 숨기기" if _insp_routes_on else "통행 경로"
+		elif _insp_mode == "vehicle" and _inspected_id > 0:
+			_insp_following = not _insp_following
+			vehicle_follow_toggled.emit(_inspected_id, _insp_following)
+			_style_btn(_insp_extra, ACCENT if _insp_following else BTN_BG)
+			_insp_extra.text = "추적 해제" if _insp_following else "카메라 추적"
+		elif _insp_mode == "road" and _inspected_id > 0:
+			road_oneway_requested.emit(_inspected_id)
+	)
+	act.add_child(_insp_extra)
 	_insp_hist = Button.new()
-	_insp_hist.custom_minimum_size = Vector2(150, 32)
+	_insp_hist.custom_minimum_size = Vector2(118, 32)
+	_insp_hist.focus_mode = Control.FOCUS_NONE
 	_style_btn(_insp_hist, BTN_BG)
 	_insp_hist.pressed.connect(func():
 		var b := _sim.get_building(_inspected_id)
@@ -2053,16 +2160,20 @@ func _build_inspector() -> void:
 			_refresh_inspector(b)
 	)
 	act.add_child(_insp_hist)
-	var del := Button.new()
-	del.text = "철거"
-	del.custom_minimum_size = Vector2(80, 32)
-	_style_btn(del, Color(0.70, 0.18, 0.20))
-	del.pressed.connect(func():
+	_insp_del = Button.new()
+	_insp_del.text = "철거"
+	_insp_del.custom_minimum_size = Vector2(68, 32)
+	_insp_del.focus_mode = Control.FOCUS_NONE
+	_style_btn(_insp_del, Color(0.70, 0.18, 0.20))
+	_insp_del.pressed.connect(func():
 		if _inspected_id > 0:
-			bulldoze_building_requested.emit(_inspected_id)
-			show_inspector({})
+			if _insp_mode == "building":
+				bulldoze_building_requested.emit(_inspected_id)
+			elif _insp_mode == "road":
+				road_bulldoze_requested.emit(_inspected_id)
+			close_inspector()
 	)
-	act.add_child(del)
+	act.add_child(_insp_del)
 
 func _refresh_inspector(b: Dictionary) -> void:
 	var sp: Dictionary = CitySimulation.BUILDING_SPECS[b["type"]]
@@ -2163,8 +2274,13 @@ func _refresh_inspector(b: Dictionary) -> void:
 	if probs.has("pollution"):
 		lines.append("⚠ 산업 오염 피해")
 	_insp_stats.text = "\n".join(lines)
+	_insp_extra.visible = true
+	_insp_extra.text = "경로 숨기기" if _insp_routes_on else "통행 경로"
+	_style_btn(_insp_extra, ACCENT if _insp_routes_on else BTN_BG)
+	_insp_hist.visible = b["zoned"]
 	_insp_hist.text = "역사 건물: %s" % ("ON" if b["historical"] else "OFF")
 	_insp_hist.tooltip_text = "역사 건물로 지정하면 등급이 고정되고 버려지지 않습니다"
+	_insp_del.visible = true
 
 # ---------------------------------------------------------------------------
 # Toasts
@@ -2200,3 +2316,217 @@ static func _fmt_num(n: int) -> String:
 		out = s[i] + out
 		cnt += 1
 	return ("-" + out) if neg else out
+
+func _refresh_vehicle_inspector(v: Dictionary) -> void:
+	if _sim == null:
+		return
+	var info := _sim.vehicle_summary(v)
+	_insp_title.text = "%s  #%d" % [info["title"], info["id"]]
+	var ic := "bus" if info["kind"] == "bus" else ("fire" if str(v.get("svc", "")) == "fire" else ("health" if str(v.get("svc", "")) == "ambulance" else ("police" if str(v.get("svc", "")) == "police" else "traffic")))
+	_insp_icon.set_icon(ic, info["color"])
+	_insp_lvl.text = str(info["purpose"])
+	_insp_bar.visible = false
+	var lines: Array[String] = []
+	if str(info["origin"]) != "":
+		lines.append("출발: %s" % info["origin"])
+	if str(info["dest"]) != "":
+		lines.append("도착: %s" % info["dest"])
+	lines.append("현재 속도: 약 %d km/h · 경로 길이 %s" % [int(info["speed_kmh"]), ("%.1f km" % (float(info["route_m"]) / 1000.0)) if int(info["route_m"]) >= 1000 else ("%dm" % int(info["route_m"]))])
+	if _insp_following:
+		lines.append("카메라 추적 중 (이동/WASD·Esc로 해제)")
+	_insp_stats.text = "\n".join(lines)
+	_insp_extra.visible = true
+	_insp_extra.text = "추적 해제" if _insp_following else "카메라 추적"
+	_style_btn(_insp_extra, ACCENT if _insp_following else BTN_BG)
+	_insp_hist.visible = false
+	_insp_del.visible = false
+
+func _refresh_road_inspector(seg: Dictionary, routes_info: Dictionary) -> void:
+	var sp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
+	_insp_title.text = "%s  #%d" % [sp["name"], int(seg["id"])]
+	_insp_icon.set_icon("traffic", Color(0.5, 0.85, 1.0))
+	var elev := int(seg.get("elev", 0))
+	var elev_s := "교량" if seg.get("is_bridge", false) else str(RoadNetwork.ELEV_NAMES.get(elev, "지상"))
+	var ow := int(seg.get("oneway", 0))
+	var ow_s := "양방향" if ow == 0 else ("일방통행 (정방향)" if ow > 0 else "일방통행 (역방향)")
+	var cong_pct := clampi(int(round(float(seg["congestion"]) * 100.0)), 0, 100)
+	_insp_lvl.text = "%s · %s · 혼잡도 %d%%" % [elev_s, ow_s, cong_pct]
+	_insp_bar.visible = true
+	_insp_bar.value = cong_pct
+	var c: Dictionary = routes_info.get("counts", {})
+	var lines: Array[String] = [
+		"길이 %dm · %d차선 · 제한속도 %d km/h" % [int(seg["length"]), int(sp["lanes"]), int(round(float(sp["speed"]) * 3.6))],
+		"통과 중인 통행 경로: 총 %d건" % int(routes_info.get("total", 0)),
+		"  승용차 %d · 화물 %d · 버스 %d · 공공 %d" % [int(c.get("commute", 0)), int(c.get("cargo", 0)), int(c.get("bus", 0)), int(c.get("service", 0))],
+		"노선 색: 파랑(승용) · 주황(화물) · 초록(버스) · 빨강(공공)"
+	]
+	_insp_stats.text = "\n".join(lines)
+	var can_ow: bool = int(seg["type"]) != RoadNetwork.RoadType.SIX_LANE_HIGHWAY and not bool(seg.get("regional", false))
+	_insp_extra.visible = can_ow
+	_insp_extra.text = "일방통행 전환"
+	_style_btn(_insp_extra, BTN_BG)
+	_insp_hist.visible = false
+	_insp_del.visible = not bool(seg.get("regional", false))
+
+# ---------------------------------------------------------------------------
+# Transit Line Manager (대중교통 노선 관리, Stage 3)
+# ---------------------------------------------------------------------------
+func _build_transit_panel() -> void:
+	_transit_panel = _panel()
+	_transit_panel.set_anchors_preset(Control.PRESET_CENTER)
+	_transit_panel.offset_left = -350; _transit_panel.offset_right = 350; _transit_panel.offset_top = -270; _transit_panel.offset_bottom = 260
+	_transit_panel.visible = false
+	_root.add_child(_reg(_transit_panel))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	_transit_panel.add_child(vb)
+	var head := HBoxContainer.new()
+	vb.add_child(head)
+	var t := _label("대중교통 노선 관리", 16, Color(0.55, 0.90, 0.78))
+	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(t)
+	var x := _icon_btn("bulldoze", Vector2(28, 28), "닫기", Color(0.5, 0.16, 0.18))
+	x.pressed.connect(func(): _transit_panel.visible = false)
+	head.add_child(x)
+	_transit_summary = _label("", 12, TEXT_DIM)
+	_transit_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_transit_summary.custom_minimum_size.x = 640
+	vb.add_child(_transit_summary)
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(650, 410)
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vb.add_child(sc)
+	_transit_list = VBoxContainer.new()
+	_transit_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_transit_list.add_theme_constant_override("separation", 6)
+	sc.add_child(_transit_list)
+
+func _refresh_transit_panel(force: bool) -> void:
+	if _sim == null or _transit_panel == null:
+		return
+	var s := _sim.state
+	var inc := int(s.get("income_transit", 0))
+	var up := int(s.get("upkeep_transit", 0))
+	var net := inc - up
+	_transit_summary.text = "지하철 %d개 · 버스 %d개  |  일일 이용객 %s명 (분담률 %d%%)  |  운임 +₩%s · 운영비 -₩%s (순수지 %s₩%s)" % [
+		_sim.metro_lines.size(), _sim.bus_lines.size(), _fmt_num(int(s.get("transit_riders", 0))),
+		int(round(float(s.get("transit_share", 0.0)) * 100.0)), _fmt_num(inc), _fmt_num(up),
+		"+" if net >= 0 else "-", _fmt_num(absi(net))]
+	var focused := get_viewport().gui_get_focus_owner()
+	if not force and _transit_ver_shown == _sim.transit_version:
+		return
+	if not force and focused is LineEdit and _transit_panel.is_ancestor_of(focused):
+		return
+	_transit_ver_shown = _sim.transit_version
+	for ch in _transit_list.get_children():
+		ch.queue_free()
+	if _sim.metro_lines.is_empty() and _sim.bus_lines.is_empty():
+		_transit_list.add_child(_label("아직 개통된 대중교통 노선이 없습니다.\n하단 「대중교통」 도구에서 버스나 지하철 노선을 개설해 보세요.", 13, TEXT_DIM))
+		return
+	if not _sim.metro_lines.is_empty():
+		_transit_list.add_child(_label("지하철 노선 (%d)" % _sim.metro_lines.size(), 13, Color(0.45, 0.92, 0.62)))
+		for l in _sim.metro_lines:
+			_add_transit_row(l, true)
+	if not _sim.bus_lines.is_empty():
+		_transit_list.add_child(_label("시내버스 노선 (%d)" % _sim.bus_lines.size(), 13, Color(0.45, 0.76, 1.0)))
+		for l in _sim.bus_lines:
+			if not l.get("open", false):
+				_add_transit_row(l, false)
+
+static func _next_palette_color(cur: Color) -> Color:
+	var pal := CitySimulation.LINE_PALETTE
+	var best := 0
+	var bd := INF
+	for i in range(pal.size()):
+		var c: Color = pal[i]
+		var d := Vector3(c.r - cur.r, c.g - cur.g, c.b - cur.b).length_squared()
+		if d < bd:
+			bd = d
+			best = i
+	return pal[(best + 1) % pal.size()]
+
+func _add_transit_row(l: Dictionary, is_metro: bool) -> void:
+	var card := _panel(Color(0.10, 0.14, 0.21, 0.92), 8, 7)
+	_transit_list.add_child(card)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	card.add_child(row)
+	var lid: int = int(l["id"])
+	var cbtn := Button.new()
+	cbtn.custom_minimum_size = Vector2(26, 26)
+	cbtn.focus_mode = Control.FOCUS_NONE
+	cbtn.tooltip_text = "클릭: 노선 색상 변경"
+	_style_btn(cbtn, l["color"], 13)
+	cbtn.pressed.connect(func():
+		var nc := _next_palette_color(l["color"])
+		if is_metro:
+			_sim.metro_set_color(lid, nc)
+		else:
+			_sim.bus_set_color(lid, nc)
+		transit_changed_ui.emit()
+		_refresh_transit_panel(true)
+	)
+	row.add_child(cbtn)
+	var ed := LineEdit.new()
+	ed.text = str(l["name"])
+	ed.custom_minimum_size = Vector2(138, 28)
+	ed.max_length = 20
+	ed.tooltip_text = "노선 이름 변경 (Enter)"
+	var commit_name := func(t: String):
+		if is_metro:
+			_sim.metro_rename_line(lid, t)
+		else:
+			_sim.bus_rename_line(lid, t)
+		transit_changed_ui.emit()
+	ed.text_submitted.connect(func(t): commit_name.call(t); ed.release_focus())
+	ed.focus_exited.connect(func(): commit_name.call(ed.text))
+	row.add_child(ed)
+	var ln_km := (_sim.metro_line_length(l) if is_metro else float(l.get("length", 0.0))) / 1000.0
+	var n_stops := (l["stations"] as Array).size() if is_metro else (l["stops"] as Array).size()
+	var up := _sim.line_daily_upkeep(l, is_metro)
+	var stat_s := "%s %d곳 · %.1fkm · 일 %s명 · -₩%s" % [
+		"역" if is_metro else "정류장", n_stops, ln_km, _fmt_num(int(l.get("riders", 0))), _fmt_num(up)]
+	if not is_metro and not l.get("ok", false):
+		stat_s = "⚠ 노선 단절 · 정류장 %d곳" % n_stops
+	var sl := _label(stat_s, 12, Color(1.0, 0.55, 0.45) if (not is_metro and not l.get("ok", false)) else TEXT_DIM)
+	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sl.clip_text = true
+	row.add_child(sl)
+	if not is_metro:
+		var nb := _sim.line_bus_count(l)
+		var bm := Button.new(); bm.text = "-"; bm.custom_minimum_size = Vector2(26, 26); bm.focus_mode = Control.FOCUS_NONE; _style_btn(bm, BTN_BG, 5)
+		bm.tooltip_text = "배차 대수 줄이기"
+		bm.pressed.connect(func():
+			_sim.bus_set_count(lid, maxi(1, _sim.line_bus_count(l) - 1))
+			transit_changed_ui.emit()
+			_refresh_transit_panel(true))
+		row.add_child(bm)
+		var bl := _label("%d대" % nb, 12, Color(0.75, 0.92, 1.0))
+		bl.custom_minimum_size.x = 34
+		bl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		row.add_child(bl)
+		var bp := Button.new(); bp.text = "+"; bp.custom_minimum_size = Vector2(26, 26); bp.focus_mode = Control.FOCUS_NONE; _style_btn(bp, BTN_BG, 5)
+		bp.tooltip_text = "배차 대수 늘리기 (최대 16대)"
+		bp.pressed.connect(func():
+			_sim.bus_set_count(lid, mini(16, _sim.line_bus_count(l) + 1))
+			transit_changed_ui.emit()
+			_refresh_transit_panel(true))
+		row.add_child(bp)
+	var go := Button.new(); go.text = "이동"; go.custom_minimum_size = Vector2(46, 26); go.focus_mode = Control.FOCUS_NONE; _style_btn(go, Color(0.14, 0.36, 0.56), 5)
+	go.pressed.connect(func():
+		var pos := _sim.line_focus_pos(l, is_metro)
+		_transit_panel.visible = false
+		transit_line_focus_requested.emit(pos)
+	)
+	row.add_child(go)
+	var del := Button.new(); del.text = "삭제"; del.custom_minimum_size = Vector2(46, 26); del.focus_mode = Control.FOCUS_NONE; _style_btn(del, Color(0.62, 0.16, 0.18), 5)
+	del.pressed.connect(func():
+		if is_metro:
+			_sim.metro_delete_line(lid)
+		else:
+			_sim.bus_delete_line(lid)
+		transit_changed_ui.emit()
+		_refresh_transit_panel(true)
+	)
+	row.add_child(del)

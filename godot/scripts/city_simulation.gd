@@ -1740,13 +1740,18 @@ func to_dict() -> Dictionary:
 func _enc_lines(lines: Array, metro: bool) -> Array:
 	var out: Array = []
 	for l in lines:
+		var col: Color = l["color"]
+		var ca := [snappedf(col.r, 0.001), snappedf(col.g, 0.001), snappedf(col.b, 0.001)]
 		if metro:
-			out.append({"id": l["id"], "num": l["num"], "name": l["name"], "stations": (l["stations"] as Array).duplicate()})
+			out.append({"id": l["id"], "num": l["num"], "name": l["name"], "color": ca, "stations": (l["stations"] as Array).duplicate()})
 		elif not l["open"]:
 			var sp: Array = []
 			for p in l["stops"]:
 				sp.append([p.x, p.y, p.z])
-			out.append({"id": l["id"], "num": l["num"], "cls": l["cls"], "name": l["name"], "stops": sp})
+			var rec := {"id": l["id"], "num": l["num"], "cls": l["cls"], "name": l["name"], "color": ca, "stops": sp}
+			if int(l.get("buses_override", 0)) > 0:
+				rec["buses_override"] = int(l["buses_override"])
+			out.append(rec)
 	return out
 
 func load_dict(d: Dictionary) -> void:
@@ -1798,14 +1803,23 @@ func load_dict(d: Dictionary) -> void:
 		for bid in e.get("stations", []):
 			if _b_index.has(int(bid)):
 				st_ids.append(int(bid))
-		metro_lines.append({"id": int(e["id"]), "num": num, "name": e.get("name", "%d호선" % num), "color": METRO_COLORS[(num - 1) % METRO_COLORS.size()], "stations": st_ids, "riders": 0})
+		var mc: Color = METRO_COLORS[(num - 1) % METRO_COLORS.size()]
+		if e.has("color") and (e["color"] as Array).size() >= 3:
+			mc = Color(float(e["color"][0]), float(e["color"][1]), float(e["color"][2]))
+		metro_lines.append({"id": int(e["id"]), "num": num, "name": e.get("name", "%d호선" % num), "color": mc, "stations": st_ids, "riders": 0})
 	for e in d.get("bus_lines", []):
 		var cls := int(e.get("cls", 0))
 		var stops: Array[Vector3] = []
 		for p in e.get("stops", []):
 			stops.append(Vector3(p[0], p[1], p[2]))
-		bus_lines.append({"id": int(e["id"]), "num": int(e.get("num", 100)), "cls": cls, "name": e.get("name", "버스"), "color": BUS_COLORS[cls % BUS_COLORS.size()],
-			"stops": stops, "nodes": [], "segs": [], "length": 0.0, "ok": false, "open": false, "riders": 0})
+		var bc: Color = BUS_COLORS[cls % BUS_COLORS.size()]
+		if e.has("color") and (e["color"] as Array).size() >= 3:
+			bc = Color(float(e["color"][0]), float(e["color"][1]), float(e["color"][2]))
+		var bl := {"id": int(e["id"]), "num": int(e.get("num", 100)), "cls": cls, "name": e.get("name", "버스"), "color": bc,
+			"stops": stops, "nodes": [], "segs": [], "length": 0.0, "ok": false, "open": false, "riders": 0}
+		if int(e.get("buses_override", 0)) > 0:
+			bl["buses_override"] = clampi(int(e["buses_override"]), 1, 16)
+		bus_lines.append(bl)
 	for l in bus_lines:
 		_route_bus_line(l)
 	_respawn_buses()
@@ -2045,11 +2059,91 @@ func find_bus_line_near(pos: Vector3, r: float = 40.0) -> Dictionary:
 				return l
 	return {}
 
+const LINE_PALETTE := [
+	Color(0.10, 0.42, 0.85), Color(0.16, 0.72, 0.36), Color(0.95, 0.48, 0.12), Color(0.20, 0.70, 0.90),
+	Color(0.58, 0.32, 0.82), Color(0.85, 0.22, 0.24), Color(0.75, 0.56, 0.16), Color(0.92, 0.35, 0.62),
+	Color(0.24, 0.58, 0.52), Color(0.45, 0.78, 0.22), Color(0.72, 0.36, 0.22), Color(0.32, 0.42, 0.62)
+]
+
 func _bus_count(l: Dictionary) -> int:
 	if not l["ok"]:
 		return 0
+	var ov := int(l.get("buses_override", 0))
+	if ov > 0:
+		return clampi(ov, 1, 16)
 	var base := clampi(int(float(l["length"]) / 900.0) + 1, 2, 10)
 	return clampi(int(round(float(base) * budget_eff("transit"))), 1, 14)
+
+func line_bus_count(l: Dictionary) -> int:
+	return _bus_count(l)
+
+func metro_rename_line(lid: int, new_name: String) -> bool:
+	var l := find_line(metro_lines, lid)
+	var nm := new_name.strip_edges()
+	if l.is_empty() or nm == "":
+		return false
+	l["name"] = nm.substr(0, 24)
+	_transit_changed()
+	return true
+
+func metro_set_color(lid: int, col: Color) -> bool:
+	var l := find_line(metro_lines, lid)
+	if l.is_empty():
+		return false
+	l["color"] = col
+	_transit_changed()
+	return true
+
+func bus_rename_line(lid: int, new_name: String) -> bool:
+	var l := find_line(bus_lines, lid)
+	var nm := new_name.strip_edges()
+	if l.is_empty() or nm == "":
+		return false
+	l["name"] = nm.substr(0, 24)
+	_transit_changed()
+	return true
+
+func bus_set_color(lid: int, col: Color) -> bool:
+	var l := find_line(bus_lines, lid)
+	if l.is_empty():
+		return false
+	l["color"] = col
+	_respawn_buses()
+	_transit_changed()
+	return true
+
+func bus_set_count(lid: int, count: int) -> int:
+	var l := find_line(bus_lines, lid)
+	if l.is_empty():
+		return 0
+	if count <= 0:
+		l.erase("buses_override")
+	else:
+		l["buses_override"] = clampi(count, 1, 16)
+	_respawn_buses()
+	_transit_changed()
+	_instant_tick()
+	return _bus_count(l)
+
+func line_daily_upkeep(l: Dictionary, is_metro: bool) -> int:
+	if is_metro:
+		return int(round(metro_line_length(l) / 10.0 * METRO_TRACK_UPKEEP_10M * budget("transit")))
+	if not l["ok"]:
+		return 0
+	return int(round(float(_bus_count(l) * BUS_UPKEEP) * budget("transit")))
+
+func line_focus_pos(l: Dictionary, is_metro: bool) -> Vector3:
+	if is_metro:
+		var sts: Array = l["stations"]
+		if not sts.is_empty():
+			var b := get_building(int(sts[sts.size() / 2]))
+			if not b.is_empty():
+				return b["pos"]
+	else:
+		var stops: Array = l["stops"]
+		if not stops.is_empty():
+			return stops[stops.size() / 2]
+	return Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER)
 
 # Loop route through all stops and back to the first, rebuilt whenever the road network changes
 func _route_bus_line(l: Dictionary) -> void:
@@ -2142,7 +2236,8 @@ func _transit_base_upkeep() -> float:
 		up += metro_line_length(l) / 10.0 * METRO_TRACK_UPKEEP_10M
 	for l in bus_lines:
 		if l["ok"]:
-			up += float(clampi(int(float(l["length"]) / 900.0) + 1, 2, 10) * BUS_UPKEEP)
+			var n_bus: int = int(l["buses_override"]) if int(l.get("buses_override", 0)) > 0 else clampi(int(float(l["length"]) / 900.0) + 1, 2, 10)
+			up += float(n_bus * BUS_UPKEEP)
 	return up
 
 func transit_upkeep() -> int:
@@ -3947,14 +4042,18 @@ func _plan_trip() -> Array:
 			b = t
 	var from_n := ServiceFleet.node_of(self, a) if not a.is_empty() else -1
 	var to_n := ServiceFleet.node_of(self, b) if not b.is_empty() else -1
+	var from_bid: int = int(a.get("id", -1))
+	var to_bid: int = int(b.get("id", -1))
 	if outside:
 		var g: int = gates[rng.randi_range(0, gates.size() - 1)]
 		if purpose == "home" or rng.randf() < 0.5:
 			from_n = g
+			from_bid = -2   # regional highway gate
 		else:
 			to_n = g
+			to_bid = -2
 		purpose = "regional"
-	return [from_n, to_n, purpose]
+	return [from_n, to_n, purpose, from_bid, to_bid]
 
 func _spawn_vehicle() -> bool:
 	var nids := _cached_nids()
@@ -3989,6 +4088,8 @@ func _spawn_vehicle() -> bool:
 	}
 	if trip[2] != "":
 		v["trip"] = trip[2]
+		v["from_bid"] = int(trip[3])
+		v["to_bid"] = int(trip[4])
 	var pose := roads.sample_lane_pose(roads.segments[v["seg_id"]], v["t"], v["forward"], v["lane"])
 	v["pos"] = pose["pos"]
 	v["dir"] = pose["dir"]
@@ -4165,3 +4266,138 @@ func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) ->
 	var pose := roads.lane_pose_fast(seg, v["t"], v["forward"], ln)
 	v["pos"] = pose["pos"]
 	v["dir"] = pose["dir"]
+
+# ---------------------------------------------------------------------------
+# Traffic routes & vehicle inspector (Stage 3)
+# ---------------------------------------------------------------------------
+const ROUTE_COLORS := {
+	"commute": Color(0.22, 0.74, 0.98),   # sky blue: commuters / shoppers / regional cars
+	"cargo": Color(0.98, 0.62, 0.14),     # amber: freight & trucks
+	"bus": Color(0.14, 0.84, 0.54),       # emerald: city buses
+	"service": Color(0.96, 0.30, 0.42),   # coral: emergency & municipal service
+	"selected": Color(1.0, 0.90, 0.25)    # bright gold: single inspected vehicle
+}
+
+func find_vehicle(vid: int) -> Dictionary:
+	if vid <= 0:
+		return {}
+	for v in vehicles:
+		if int(v["id"]) == vid:
+			return v
+	for v in buses:
+		if int(v["id"]) == vid:
+			return v
+	for u in fleet.units:
+		if int(u["id"]) == vid:
+			return u
+	return {}
+
+func _place_label(bid: int) -> String:
+	if bid == -2:
+		return "고속도로 (시외)"
+	if bid <= 0:
+		return "시내 도로"
+	var b := get_building(bid)
+	if b.is_empty():
+		return "철거된 건물"
+	var sp: Dictionary = BUILDING_SPECS[b["type"]]
+	var nm := String(b.get("name", ""))
+	return "%s (%s)" % [nm, sp["name"]] if nm != "" else "%s #%d" % [sp["name"], bid]
+
+func vehicle_summary(v: Dictionary) -> Dictionary:
+	var kind := "commute"
+	var title := "트럭" if v.get("is_truck", false) else "승용차"
+	var purpose := "시내 주행"
+	var origin := ""
+	var dest := ""
+	if v.has("bus_line"):
+		kind = "bus"
+		var l := find_line(bus_lines, int(v["bus_line"]))
+		title = "시내버스"
+		purpose = "%s 순환 운행" % (l["name"] if not l.is_empty() else "버스 노선")
+		origin = "정류장 %d곳 순환" % ((l["stops"] as Array).size() if not l.is_empty() else 0)
+		dest = "일일 이용객 %s명" % _fmt(int(l.get("riders", 0))) if not l.is_empty() else ""
+	elif v.has("svc"):
+		var svc: String = str(v["svc"])
+		kind = "cargo" if svc == "cargo" else "service"
+		title = {"fire": "소방차", "ambulance": "구급차", "police": "순찰차", "garbage": "청소차", "cargo": "화물트럭"}.get(svc, "공공차량")
+		var ph: String = str(v.get("phase", "out"))
+		if ph == "work":
+			purpose = {"fire": "화재 진압 중", "ambulance": "응급 처치 중", "garbage": "쓰레기 수거 중"}.get(svc, "현장 작업 중")
+		elif ph == "back":
+			purpose = "차고지 복귀 중"
+		else:
+			purpose = {"fire": "화재 긴급 출동", "ambulance": "응급 출동", "police": "치안 순찰", "garbage": "쓰레기 수거 이동", "cargo": "화물 배송"}.get(svc, "운행 중")
+		origin = _place_label(int(v.get("home", -1)))
+		dest = _place_label(int(v.get("target", -1))) if int(v.get("target", -1)) > 0 else "시내 구역"
+	else:
+		if v.get("is_truck", false):
+			kind = "cargo"
+		var tp: String = str(v.get("trip", ""))
+		purpose = {"work": "출근 통행", "home": "퇴근 귀가", "shop": "쇼핑 · 외출", "regional": "광역 시외 통행"}.get(tp, "시내 주행")
+		origin = _place_label(int(v.get("from_bid", -1)))
+		dest = _place_label(int(v.get("to_bid", -1)))
+	var seg_id := int(v.get("seg_id", -1))
+	var spd_kmh := 0
+	if roads.segments.has(seg_id):
+		var sg: Dictionary = roads.segments[seg_id]
+		var sp_ms: float = float(RoadNetwork.ROAD_SPECS[sg["type"]]["speed"]) * maxf(0.30, 1.0 - float(sg["congestion"]) * 0.45)
+		if v.has("bus_line"):
+			sp_ms *= 0.7
+		spd_kmh = int(round(sp_ms * 3.6))
+	var segs: Array = v.get("segs", [])
+	var dist_m := 0.0
+	for sid in segs:
+		if roads.segments.has(sid):
+			dist_m += float(roads.segments[sid]["length"])
+	return {"id": int(v["id"]), "kind": kind, "title": title, "purpose": purpose, "origin": origin, "dest": dest,
+		"speed_kmh": spd_kmh, "route_m": int(dist_m), "segs": segs, "color": ROUTE_COLORS.get(kind, ROUTE_COLORS["commute"])}
+
+# Live trips passing through road segment `sid` (for Traffic Routes view + road inspector)
+func routes_for_segment(sid: int, max_routes: int = 36) -> Dictionary:
+	var counts := {"commute": 0, "cargo": 0, "bus": 0, "service": 0}
+	var trips: Array = []
+	for v in buses:
+		if (v["segs"] as Array).has(sid):
+			counts["bus"] += 1
+			if trips.size() < max_routes:
+				trips.append({"kind": "bus", "segs": v["segs"], "color": v.get("bus_color", ROUTE_COLORS["bus"])})
+	for u in fleet.units:
+		if (u["segs"] as Array).has(sid):
+			var k := "cargo" if str(u.get("svc", "")) == "cargo" else "service"
+			counts[k] += 1
+			if trips.size() < max_routes:
+				trips.append({"kind": k, "segs": u["segs"], "color": ROUTE_COLORS[k]})
+	for v in vehicles:
+		if (v["segs"] as Array).has(sid):
+			var k := "cargo" if v.get("is_truck", false) else "commute"
+			counts[k] += 1
+			if trips.size() < max_routes:
+				trips.append({"kind": k, "segs": v["segs"], "color": ROUTE_COLORS[k]})
+	return {"trips": trips, "counts": counts, "total": counts["commute"] + counts["cargo"] + counts["bus"] + counts["service"]}
+
+# Live trips starting/ending at building `bid` (falls back to trips passing its frontage road if none currently active)
+func routes_for_building(bid: int, max_routes: int = 32) -> Dictionary:
+	var counts := {"commute": 0, "cargo": 0, "bus": 0, "service": 0}
+	var trips: Array = []
+	for u in fleet.units:
+		if int(u.get("home", -1)) == bid or int(u.get("target", -1)) == bid:
+			var k := "cargo" if str(u.get("svc", "")) == "cargo" else "service"
+			counts[k] += 1
+			if trips.size() < max_routes:
+				trips.append({"kind": k, "segs": u["segs"], "color": ROUTE_COLORS[k]})
+	for v in vehicles:
+		if int(v.get("from_bid", -1)) == bid or int(v.get("to_bid", -1)) == bid:
+			var k := "cargo" if v.get("is_truck", false) else "commute"
+			counts[k] += 1
+			if trips.size() < max_routes:
+				trips.append({"kind": k, "segs": v["segs"], "color": ROUTE_COLORS[k]})
+	var direct := not trips.is_empty()
+	var b := get_building(bid)
+	if not direct and not b.is_empty():
+		var on := roads.nearest_on_segments(b["pos"], 48.0)
+		if not on.is_empty():
+			var rr := routes_for_segment(int(on["seg_id"]), max_routes)
+			rr["direct"] = false
+			return rr
+	return {"trips": trips, "counts": counts, "total": counts["commute"] + counts["cargo"] + counts["bus"] + counts["service"], "direct": direct}

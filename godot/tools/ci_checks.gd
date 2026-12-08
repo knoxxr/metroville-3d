@@ -7,7 +7,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 57
+const EXPECTED_CHECKS := 61
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -35,6 +35,7 @@ func _init() -> void:
 	stage1_controls()
 	audio_synth()
 	mobile_large_city()
+	stage3_diagnostics_and_transit()
 	ai_tools()
 	uiwang_map()
 	newyork_map()
@@ -415,6 +416,64 @@ func mobile_large_city() -> void:
 	run_days(sim, 0.5)
 	check("mobile.sim_caps", sim.vehicles.size() <= 45 and sim.fleet.units.size() <= 20, "veh=%d fleet=%d" % [sim.vehicles.size(), sim.fleet.units.size()])
 	check("mobile.zoned_row0_index", sim.zones.zoned_row0.size() < sim.zones.cells.size(), "row0=%d/%d" % [sim.zones.zoned_row0.size(), sim.zones.cells.size()])
+
+# Stage 3: vehicle/road inspection, traffic routes view, transit line manager & save compatibility
+func stage3_diagnostics_and_transit() -> void:
+	var sim := demo()
+	for _i in range(40):
+		sim.step_frame(0.15, 1.0)
+	var v_ok := false
+	var v_info := ""
+	if not sim.vehicles.is_empty():
+		var v0: Dictionary = sim.vehicles[0]
+		var found := sim.find_vehicle(int(v0["id"]))
+		var s := sim.vehicle_summary(found)
+		v_ok = not found.is_empty() and str(s.get("title", "")) != "" and str(s.get("origin", "")) != "" and str(s.get("dest", "")) != "" and not (s.get("segs", []) as Array).is_empty()
+		v_info = "%s %s->%s segs=%d" % [str(s.get("title", "")), str(s.get("origin", "")), str(s.get("dest", "")), (s.get("segs", []) as Array).size()]
+	check("stage3.vehicle_inspect", v_ok, v_info)
+	var best_n := 0
+	for sid in sim.roads.segments.keys():
+		best_n = maxi(best_n, int(sim.routes_for_segment(int(sid), 40)["total"]))
+	var b_info := {}
+	for b in sim.buildings:
+		if b["zoned"] and b["status"] == "active":
+			b_info = sim.routes_for_building(int(b["id"]), 24)
+			if int(b_info["total"]) > 0:
+				break
+	check("stage3.routes_view", best_n > 0 and not b_info.is_empty(), "peak_seg_trips=%d bld_trips=%d" % [best_n, int(b_info.get("total", 0))])
+	var m_ok := false
+	var b_ok := false
+	var save_ok := false
+	if not sim.metro_lines.is_empty() and not sim.bus_lines.is_empty():
+		var ml_id := int(sim.metro_lines[0]["id"])
+		var bl_id := int(sim.bus_lines[0]["id"])
+		var new_mcol := Color(0.95, 0.25, 0.45)
+		var new_bcol := Color(0.15, 0.85, 0.55)
+		m_ok = sim.metro_rename_line(ml_id, "급행1호선") and sim.metro_set_color(ml_id, new_mcol)
+		var up0 := sim.line_daily_upkeep(sim.bus_lines[0], false)
+		var bc := sim.bus_set_count(bl_id, 7)
+		var up1 := sim.line_daily_upkeep(sim.bus_lines[0], false)
+		b_ok = sim.bus_rename_line(bl_id, "순환77번") and sim.bus_set_color(bl_id, new_bcol) and bc == 7 and sim.line_bus_count(sim.bus_lines[0]) == 7 and up1 > up0
+		var d := sim.to_dict()
+		var s2 := CitySimulation.new()
+		s2.load_dict(d)
+		var ml2 := s2.find_line(s2.metro_lines, ml_id)
+		var bl2 := s2.find_line(s2.bus_lines, bl_id)
+		var rt_ok := str(ml2.get("name", "")) == "급행1호선" and (ml2.get("color", Color.BLACK) as Color).is_equal_approx(new_mcol) \
+			and str(bl2.get("name", "")) == "순환77번" and int(bl2.get("buses_override", -1)) == 7 and s2.line_bus_count(bl2) == 7
+		# Legacy save compatibility: strip color & buses_override keys
+		for l in d["metro_lines"]:
+			(l as Dictionary).erase("color")
+		for l in d["bus_lines"]:
+			(l as Dictionary).erase("color")
+			(l as Dictionary).erase("buses_override")
+		var s3 := CitySimulation.new()
+		s3.load_dict(d)
+		var bl3 := s3.find_line(s3.bus_lines, bl_id)
+		var leg_ok := not bl3.is_empty() and s3.line_bus_count(bl3) >= 1 and bl3.has("color")
+		save_ok = rt_ok and leg_ok
+	check("stage3.transit_manager", m_ok and b_ok, "metro=%s bus=%s" % [m_ok, b_ok])
+	check("stage3.transit_save_roundtrip", save_ok)
 
 # Real-city example map: terrain landmarks, city build, a day of simulation, save/load across maps
 func uiwang_map() -> void:

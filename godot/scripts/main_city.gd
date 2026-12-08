@@ -65,6 +65,12 @@ var _mouse_pos := Vector2.ZERO
 var _hover_world := Vector3.ZERO
 var _hover_valid: bool = false
 
+# Stage 3: vehicle follow-cam & traffic routes 3D overlay
+var _follow_veh_id: int = -1
+var _route_mode: String = ""      # "" | "road" | "building" | "vehicle"
+var _route_id: int = -1
+var _route_refresh_t: float = 0.0
+
 # Optional screenshot capture: -- --screenshot=/path.png --preset=day|closeup|sunset|satellite|night|newcity|zoning|infoview
 var _shot_path: String = ""
 var _shot_frames_left: int = -1
@@ -156,13 +162,45 @@ func _ready() -> void:
 			undo.single("건물 철거", _rect_at(bb["pos"], 30.0), func(): return sim.bulldoze_by_id(bid))
 	)
 	hud.undo_requested.connect(_undo)
+	cam.user_panned.connect(func(): if _follow_veh_id > 0: _stop_follow(false))
+	hud.inspector_closed.connect(func(): _stop_follow(false); _clear_route_view())
+	hud.building_routes_toggled.connect(func(bid, show): _set_building_routes(bid, show))
+	hud.vehicle_follow_toggled.connect(func(vid, on):
+		if on:
+			_start_follow(vid)
+		else:
+			_stop_follow(false)
+	)
+	hud.road_oneway_requested.connect(func(sid):
+		if not sim.roads.segments.has(sid):
+			return
+		var sg: Dictionary = sim.roads.segments[sid]
+		undo.single("일방통행 변경", (sg["aabb"] as Rect2).grow(4.0), func(): return sim.toggle_oneway(sid))
+		_after_undoable()
+		if sim.roads.segments.has(sid):
+			_select_road(sid)
+	)
+	hud.road_bulldoze_requested.connect(func(sid):
+		if not sim.roads.segments.has(sid):
+			return
+		var sg: Dictionary = sim.roads.segments[sid]
+		undo.single("도로 철거", (sg["aabb"] as Rect2).grow(30.0), func(): return sim.bulldoze_road(sid))
+		_after_undoable()
+		hud.close_inspector()
+	)
+	hud.transit_line_focus_requested.connect(func(pos):
+		_stop_follow(false)
+		cam.focus_on(pos, clampf(cam.distance, 240.0, 520.0))
+		renderer.set_transit_overlay(true)
+	)
+	hud.transit_changed_ui.connect(func(): renderer.rebuild_transit(sim))
 	hud.event_clicked.connect(_focus_event)
 	hud.view_preset_requested.connect(func(p):
 		if p == "satellite": cam.set_satellite_overview()
 		else: cam.set_downtown_view()
 	)
 
-	sim.world_changed.connect(func(): undo.clear(); hud.set_undo_available(false))
+	sim.world_changed.connect(func(): undo.clear(); hud.set_undo_available(false); _stop_follow(false); _clear_route_view(); hud.close_inspector())
 	sim.world_changed.connect(_on_world_changed)
 	sim.roads_changed.connect(func(): if not _busy: renderer.request_roads_rebuild(sim); _probe_dirty = true)
 	sim.roads_changed.connect(func(): if not _busy: renderer.mark_lines_dirty())
@@ -448,11 +486,101 @@ func _set_speed(m: float) -> void:
 	hud.set_speed_highlight(m)
 
 func _focus_event(pos: Vector3, bid: int) -> void:
+	_stop_follow(false)
 	cam.focus_on(pos, 150.0)
 	if bid > 0:
 		var b := sim.get_building(bid)
 		if not b.is_empty():
+			_clear_route_view()
 			hud.show_inspector(b)
+
+func _select_vehicle(v: Dictionary) -> void:
+	_stop_follow(false)
+	var vid := int(v["id"])
+	_route_mode = "vehicle"
+	_route_id = vid
+	_route_refresh_t = 0.0
+	hud.show_vehicle_inspector(v, false)
+	_refresh_route_view()
+
+func _select_road(sid: int) -> void:
+	if not sim.roads.segments.has(sid):
+		return
+	_stop_follow(false)
+	_route_mode = "road"
+	_route_id = sid
+	_route_refresh_t = 0.0
+	var info := sim.routes_for_segment(sid)
+	hud.show_road_inspector(sim.roads.segments[sid], info)
+	renderer.show_routes(sim, info["trips"], sid)
+
+func _set_building_routes(bid: int, show: bool) -> void:
+	if not show:
+		_clear_route_view()
+		return
+	_route_mode = "building"
+	_route_id = bid
+	_route_refresh_t = 0.0
+	var info := sim.routes_for_building(bid)
+	renderer.show_routes(sim, info["trips"], int(info.get("seg_id", -1)))
+	if int(info["total"]) == 0:
+		hud.toast("현재 이 건물 주변을 지나는 차량이 없습니다")
+	elif not bool(info.get("direct", false)):
+		hud.toast("인접 도로 통행 경로 %d대 표시 중" % int(info["total"]))
+
+func _start_follow(vid: int) -> void:
+	var v := sim.find_vehicle(vid)
+	if v.is_empty():
+		hud.toast("차량을 찾을 수 없습니다")
+		hud.set_vehicle_following(false)
+		return
+	_follow_veh_id = vid
+	hud.set_vehicle_following(true)
+	var vp := renderer.vehicle_visual_pos(sim, vid)
+	if vp != Vector3.INF:
+		cam.target = vp + Vector3(0, 2.0, 0)
+	cam.distance = clampf(cam.distance, 35.0, 120.0)
+	cam.pitch_deg = clampf(cam.pitch_deg, 18.0, 42.0)
+
+func _stop_follow(notify: bool) -> void:
+	if _follow_veh_id <= 0:
+		return
+	_follow_veh_id = -1
+	hud.set_vehicle_following(false)
+	if notify:
+		hud.toast("차량 추적 해제")
+
+func _clear_route_view() -> void:
+	_route_mode = ""
+	_route_id = -1
+	_route_refresh_t = 0.0
+	if renderer != null:
+		renderer.clear_routes()
+
+func _refresh_route_view() -> void:
+	if renderer == null or _route_mode == "":
+		return
+	match _route_mode:
+		"road":
+			if not sim.roads.segments.has(_route_id):
+				_clear_route_view()
+				return
+			var info := sim.routes_for_segment(_route_id)
+			renderer.show_routes(sim, info["trips"], _route_id)
+		"building":
+			var b := sim.get_building(_route_id)
+			if b.is_empty():
+				_clear_route_view()
+				return
+			var info := sim.routes_for_building(_route_id)
+			renderer.show_routes(sim, info["trips"], int(info.get("seg_id", -1)))
+		"vehicle":
+			var v := sim.find_vehicle(_route_id)
+			if v.is_empty():
+				_clear_route_view()
+				return
+			var s := sim.vehicle_summary(v)
+			renderer.show_routes(sim, [{"kind": s["kind"], "segs": s["segs"], "color": s["color"]}], int(v.get("seg_id", -1)))
 
 # ---------------------------------------------------------------------------
 # Tools
@@ -462,6 +590,9 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 	_finish_line()
 	_tool = tool_mode
 	_sub = sub_id
+	if _tool != "inspect":
+		_stop_follow(false)
+		_clear_route_view()
 	if tool_mode == "road" or tool_mode == "upgrade":
 		_road_type = {"two_lane": RoadNetwork.RoadType.TWO_LANE, "four_lane": RoadNetwork.RoadType.FOUR_LANE, "highway": RoadNetwork.RoadType.SIX_LANE_HIGHWAY,
 			"expressway": RoadNetwork.RoadType.EXPRESSWAY}.get(sub_id, RoadNetwork.RoadType.TWO_LANE)
@@ -620,6 +751,20 @@ func _process(delta: float) -> void:
 	pt = _pmark("sim", pt)
 	renderer.sync_vehicles(sim)
 	pt = _pmark("vehicles", pt)
+	if _follow_veh_id > 0:
+		var fv := sim.find_vehicle(_follow_veh_id)
+		if fv.is_empty():
+			_stop_follow(false)
+			hud.toast("차량이 목적지에 도착했습니다")
+		else:
+			var vp := renderer.vehicle_visual_pos(sim, _follow_veh_id)
+			if vp != Vector3.INF:
+				cam.target = vp + Vector3(0, 2.0, 0)
+	if _route_mode != "":
+		_route_refresh_t += delta
+		if _route_refresh_t >= 0.5:
+			_route_refresh_t = 0.0
+			_refresh_route_view()
 	renderer.update_ambient(delta * maxf(_speed_mult, 0.0), sim.roads)
 	pt = _pmark("ambient", pt)
 	_vis_hours = fmod(_vis_hours + delta * _speed_mult * 24.0 / 480.0, 24.0)
@@ -1078,6 +1223,8 @@ func _cancel_action() -> bool:
 	elif _tool != "" and _tool != "inspect":
 		hud.reset_tools()
 		hud.show_inspector({})
+	elif _follow_veh_id > 0:
+		_stop_follow(true)
 	elif hud.inspector_open():
 		hud.show_inspector({})
 	else:
@@ -1116,6 +1263,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F1: hud.toggle_econ_panel()
 			KEY_F2: hud.toggle_milestone_panel()
 			KEY_F3: hud.toggle_stats_panel()
+			KEY_F4: hud.toggle_transit_panel()
 			KEY_P: hud.toggle_policy_panel()
 			KEY_T: ai_panel.toggle(not ai_panel.visible)
 			KEY_L: _cycle_lighting()
@@ -1161,12 +1309,33 @@ func _unhandled_input(event: InputEvent) -> void:
 			undo.commit()
 			_after_undoable()
 			if _tool == "inspect" and cam.left_drag_moved_px < 8.0:
-				var b := _pick_building(mb.position)
-				hud.show_inspector(b)
-				if b.is_empty():
-					var gh := _raycast_ground(mb.position)
-					if gh["hit"] and sim.districts.at(gh["pos"]) > 0:
-						hud.show_district(sim.districts.at(gh["pos"]))
+				var from := cam.project_ray_origin(mb.position)
+				var dir := cam.project_ray_normal(mb.position)
+				var veh := renderer.pick_vehicle(sim, from, dir)
+				if not veh.is_empty():
+					_select_vehicle(veh)
+				else:
+					var b := _pick_building(mb.position)
+					if not b.is_empty():
+						_stop_follow(false)
+						_clear_route_view()
+						hud.show_inspector(b)
+					else:
+						var gh := _raycast_ground(mb.position)
+						var picked_road := false
+						if gh["hit"]:
+							var on := sim.roads.nearest_on_segments(gh["pos"], 14.0)
+							if not on.is_empty():
+								var seg: Dictionary = sim.roads.segments[on["seg_id"]]
+								if float(on["dist"]) <= RoadNetwork.half_total_width(seg["type"]) + 3.0:
+									_select_road(int(on["seg_id"]))
+									picked_road = true
+						if not picked_road:
+							_stop_follow(false)
+							_clear_route_view()
+							hud.close_inspector()
+							if gh["hit"] and sim.districts.at(gh["pos"]) > 0:
+								hud.show_district(sim.districts.at(gh["pos"]))
 			return
 		var hit := _raycast_ground(mb.position)
 		if not hit["hit"]:
@@ -2119,6 +2288,54 @@ func _parse_cli_screenshot_args() -> void:
 				if best > 0:
 					cam.target = sim.roads.nodes[best]["pos"] + Vector3(0, 2, 0)
 				cam.yaw_deg = float(OS.get_environment("MV_YAW")) if OS.has_environment("MV_YAW") else 35.0; cam.pitch_deg = float(OS.get_environment("MV_PITCH")) if OS.has_environment("MV_PITCH") else 68.0; cam.distance = float(OS.get_environment("MV_DIST")) if OS.has_environment("MV_DIST") else 110.0
+				_speed_mult = 0.0
+			"--preset=routes":
+				for _i in range(60):
+					sim.step_frame(0.15, 1.0)
+				renderer.sync_vehicles(sim)
+				var best_sid := -1
+				var best_n := -1
+				var best_pos := Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER)
+				for sid in sim.roads.segments.keys():
+					var info := sim.routes_for_segment(int(sid), 40)
+					var tot := int(info["total"])
+					if tot > best_n:
+						best_n = tot
+						best_sid = int(sid)
+						best_pos = sim.roads.sample_pos(sim.roads.segments[sid], 0.5)
+				if best_sid > 0:
+					_select_road(best_sid)
+				cam.target = best_pos + Vector3(0, 10, 0)
+				cam.yaw_deg = 32.0; cam.pitch_deg = 52.0; cam.distance = 420.0
+				_speed_mult = 0.0
+			"--preset=transit_mgr":
+				for _i in range(25):
+					sim.step_frame(0.2, 1.0)
+				renderer.set_transit_overlay(true)
+				hud.toggle_transit_panel()
+				cam.target = Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER)
+				cam.yaw_deg = 24.0; cam.pitch_deg = 48.0; cam.distance = 860.0
+				_speed_mult = 0.0
+			"--preset=veh_follow":
+				for _i in range(50):
+					sim.step_frame(0.15, 1.0)
+				renderer.sync_vehicles(sim)
+				var chosen: Dictionary = {}
+				for b in sim.buses:
+					chosen = b
+					break
+				if chosen.is_empty():
+					for v in sim.vehicles:
+						if (v.get("segs", []) as Array).size() >= 3:
+							chosen = v
+							break
+				if chosen.is_empty() and not sim.vehicles.is_empty():
+					chosen = sim.vehicles[0]
+				if not chosen.is_empty():
+					_select_vehicle(chosen)
+					_start_follow(int(chosen["id"]))
+					cam.yaw_deg = rad_to_deg(float(chosen.get("yaw", 0.0))) + 18.0
+				cam.pitch_deg = 48.0; cam.distance = 88.0
 				_speed_mult = 0.0
 			"--preset=sound":
 				hud._toggle_panel(hud._menu_panel)

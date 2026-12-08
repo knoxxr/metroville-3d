@@ -1,6 +1,8 @@
 class_name SkylinesCamera
 extends Camera3D
 
+signal user_panned
+
 # City-builder orbit camera: smooth inertial pan/orbit/zoom, zoom-toward-cursor, zoom-dependent tilt limits.
 
 var target := Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER)
@@ -156,6 +158,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			var sc := distance * 0.0019
 			target -= right * mm.relative.x * sc
 			target += fwd * mm.relative.y * sc
+			if left_drag_moved_px > 8.0:
+				user_panned.emit()
 
 func cancel_drags() -> void:
 	_dragging_orbit = false
@@ -185,6 +189,7 @@ func _process(delta: float) -> void:
 		if Input.is_key_pressed(KEY_SHIFT):
 			spd *= 2.5
 		target += (right * h + fwd * v).normalized() * spd
+		user_panned.emit()
 
 	target.x = clampf(target.x, 180.0, TerrainField.WORLD_SIZE - 180.0)
 	target.z = clampf(target.z, 180.0, TerrainField.WORLD_SIZE - 180.0)
