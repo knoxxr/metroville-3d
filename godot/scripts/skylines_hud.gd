@@ -35,6 +35,7 @@ signal road_oneway_requested(sid: int)
 signal road_bulldoze_requested(sid: int)
 signal transit_line_focus_requested(pos: Vector3)
 signal transit_changed_ui
+signal relocate_building_requested(bid: int)
 var audio: GameAudio
 var _audio_sliders := {}
 var _audio_mute: CheckButton
@@ -118,8 +119,14 @@ var _transit_ver_shown: int = -1
 var _insp_mode: String = ""     # "", "building", "vehicle", "road"
 var _insp_extra: Button
 var _insp_del: Button
+var _insp_reloc: Button
 var _insp_routes_on: bool = false
 var _insp_following: bool = false
+var _roads_tab: int = 0
+var _ms_popup: PanelContainer
+var _ms_pop_title: Label
+var _ms_pop_sub: Label
+var _ms_pop_body: VBoxContainer
 var _policy_rows: Dictionary = {}
 var _policy_cost: Label
 var _sc_panel: PanelContainer
@@ -563,6 +570,7 @@ func _build_ui() -> void:
 	_build_stats_panel()
 	_build_policy_panel()
 	_build_transit_panel()
+	_build_milestone_popup()
 	_build_district_panel()
 	_build_scenario_panels()
 	_build_tutorial_panel()
@@ -896,32 +904,49 @@ func _select_category(cat: String) -> void:
 	_compact = cat == "zoning"
 	match cat:
 		"roads":
-			_tray_title.text = "도로 — 클릭으로 시작점·끝점 지정 (교차 시 자동 교차로, 강 위는 자동 교량)"
-			_add_road_card("two_lane", RoadNetwork.RoadType.TWO_LANE, "왕복 2차선")
-			_add_road_card("four_lane", RoadNetwork.RoadType.FOUR_LANE, "왕복 4차선")
-			_add_road_card("expressway", RoadNetwork.RoadType.EXPRESSWAY, "도시고속도로")
-			_add_road_card("highway", RoadNetwork.RoadType.SIX_LANE_HIGHWAY, "고속도로")
-			var up := _item_card("upgrade", "upgrade", "도로 확장", "차액의 60%", "기존 도로를 클릭해 선택한 도로 등급으로 교체")
-			up.pressed.connect(func(): _pick_item("upgrade"); tool_selected.emit("upgrade", _last_road))
-			_tray_items.add_child(up)
-			var ow := _item_card("oneway", "traffic", "일방통행", "₩%d" % CitySimulation.ONEWAY_COST, "도로를 클릭할 때마다 양방향 → 일방통행(정방향) → 일방통행(역방향) → 양방향\n일방통행은 교통 용량 +35%%, 대신 돌아가는 길이 생깁니다\n신호교차로(인도가 있는 3갈래 이상)는 신호 대기 시간이 경로에 반영됩니다")
-			ow.pressed.connect(func(): _pick_item("oneway"); tool_selected.emit("oneway", ""))
-			_tray_items.add_child(ow)
-			var sg := _item_card("signal", "signal", "교차로 신호", "무료", "3갈래 이상 교차로를 클릭할 때마다 자동 → 신호등 → 비신호(양보) → 자동\n신호등: 교대로 정지·출발 (대기 시간 발생)\n비신호: 좁은 도로 쪽 차량이 감속·양보하며 진입")
-			sg.pressed.connect(func(): _pick_item("signal"); tool_selected.emit("signal", ""))
-			_tray_items.add_child(sg)
-			var bs := _opt_button("straight", "straight", "직선 도로", not _curved)
-			bs.pressed.connect(func(): _curved = false; _refresh_opts(); road_curve_changed.emit(false))
-			var bc := _opt_button("curve", "curve", "곡선 도로 (시작 → 곡률점 → 끝)", _curved)
-			bc.pressed.connect(func(): _curved = true; _refresh_opts(); road_curve_changed.emit(true))
-			var eg := _opt_button("elev_0", "ground", "지상 도로", _elev == 0)
-			eg.pressed.connect(func(): set_elev(0); road_elev_changed.emit(0))
-			var ee := _opt_button("elev_1", "elevated", "고가도로 (Page Up) · 건설비 ×%.1f" % RoadNetwork.ELEV_COST_MUL[1], _elev == 1)
-			ee.pressed.connect(func(): set_elev(1); road_elev_changed.emit(1))
-			var et := _opt_button("elev_-1", "tunnel", "터널 (Page Down) · 건설비 ×%.1f · 산을 관통" % RoadNetwork.ELEV_COST_MUL[-1], _elev == -1)
-			et.pressed.connect(func(): set_elev(-1); road_elev_changed.emit(-1))
-			_pick_item(_last_road)
-			tool_selected.emit("road", _last_road)
+			var t_road := _tab_btn("일반 도로", _roads_tab == 0)
+			t_road.pressed.connect(func(): _roads_tab = 0; _select_category("roads"))
+			_tray_opts.add_child(t_road)
+			var t_int := _tab_btn("교차로·도구", _roads_tab == 1)
+			t_int.pressed.connect(func(): _roads_tab = 1; _select_category("roads"))
+			_tray_opts.add_child(t_int)
+			if _roads_tab == 0:
+				_tray_title.text = "도로 — 클릭으로 시작·끝 지정 (90°/평행 자동 정렬 · Shift 자유각)"
+				_add_road_card("two_lane", RoadNetwork.RoadType.TWO_LANE, "왕복 2차선")
+				_add_road_card("four_lane", RoadNetwork.RoadType.FOUR_LANE, "왕복 4차선")
+				_add_road_card("expressway", RoadNetwork.RoadType.EXPRESSWAY, "도시고속도로")
+				_add_road_card("highway", RoadNetwork.RoadType.SIX_LANE_HIGHWAY, "고속도로")
+				_add_road_card("ramp", RoadNetwork.RoadType.RAMP, "1차선 램프")
+				_add_road_card("bus_lane", RoadNetwork.RoadType.BUS_LANE, "버스전용도로")
+				_add_road_card("pedestrian", RoadNetwork.RoadType.PEDESTRIAN, "보행자 도로")
+				var bs := _opt_button("straight", "straight", "직선 도로", not _curved)
+				bs.pressed.connect(func(): _curved = false; _refresh_opts(); road_curve_changed.emit(false))
+				var bc := _opt_button("curve", "curve", "곡선 도로 (시작 → 곡률점 → 끝)", _curved)
+				bc.pressed.connect(func(): _curved = true; _refresh_opts(); road_curve_changed.emit(true))
+				var eg := _opt_button("elev_0", "ground", "지상 도로", _elev == 0)
+				eg.pressed.connect(func(): set_elev(0); road_elev_changed.emit(0))
+				var ee := _opt_button("elev_1", "elevated", "고가도로 (Page Up) · 건설비 ×%.1f" % RoadNetwork.ELEV_COST_MUL[1], _elev == 1)
+				ee.pressed.connect(func(): set_elev(1); road_elev_changed.emit(1))
+				var et := _opt_button("elev_-1", "tunnel", "터널 (Page Down) · 건설비 ×%.1f · 산을 관통" % RoadNetwork.ELEV_COST_MUL[-1], _elev == -1)
+				et.pressed.connect(func(): set_elev(-1); road_elev_changed.emit(-1))
+				_pick_item(_last_road)
+				tool_selected.emit("road", _last_road)
+			else:
+				_tray_title.text = "교차로 프리팹 · 도로 도구 — R 키로 프리팹 회전"
+				_add_prefab_card("roundabout_s", "소형 회전교차로")
+				_add_prefab_card("roundabout_l", "대형 회전교차로")
+				_add_prefab_card("diamond_ic", "다이아몬드 IC")
+				var up := _item_card("upgrade", "upgrade", "도로 확장", "차액의 60%", "기존 도로를 클릭해 선택한 도로 등급으로 교체")
+				up.pressed.connect(func(): _pick_item("upgrade"); tool_selected.emit("upgrade", _last_road))
+				_tray_items.add_child(up)
+				var ow := _item_card("oneway", "traffic", "일방통행", "₩%d" % CitySimulation.ONEWAY_COST, "도로를 클릭할 때마다 양방향 → 일방통행(정방향) → 일방통행(역방향) → 양방향\n일방통행은 교통 용량 +35%%, 대신 돌아가는 길이 생깁니다")
+				ow.pressed.connect(func(): _pick_item("oneway"); tool_selected.emit("oneway", ""))
+				_tray_items.add_child(ow)
+				var sg := _item_card("signal", "signal", "교차로 신호", "무료", "3갈래 이상 교차로를 클릭할 때마다 자동 → 신호등 → 비신호(양보) → 자동\n신호등: 교대로 정지·출발 · 비신호: 좁은 도로 쪽 차량이 감속·양보")
+				sg.pressed.connect(func(): _pick_item("signal"); tool_selected.emit("signal", ""))
+				_tray_items.add_child(sg)
+				_pick_item("roundabout_s")
+				tool_selected.emit("prefab", "roundabout_s")
 		"zoning":
 			_tray_title.text = "용도지역 — 도로변 격자를 칠하세요 (우클릭 드래그: 해제) · 아파트 단지는 도로에 붙여 배치"
 			for z in ZoneGrid.ZONE_ORDER:
@@ -1041,15 +1066,48 @@ func _select_category(cat: String) -> void:
 
 var _last_road: String = "two_lane"
 
+func _tab_btn(text: String, active: bool) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(78, 30)
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_font_size_override("font_size", 12)
+	b.button_down.connect(func(): ui_clicked.emit())
+	_style_btn(b, ACCENT if active else BTN_BG, 6)
+	return b
+
 func _add_road_card(key: String, rtype: int, name_s: String) -> void:
 	var sp: Dictionary = RoadNetwork.ROAD_SPECS[rtype]
-	var card := _item_card(key, "road", name_s, "₩%d / 10m" % sp["cost_10m"], "%s · 차로 %d · 제한속도 %d · 유지비 ₩%d/10m%s" % [sp["name"], sp["lanes"], int(sp["speed"] * 3.6), sp["upkeep_10m"], "" if sp["zoning"] else " · 구역 지정 불가"])
+	var extra := ""
+	if sp.get("bus_only", false):
+		extra = " · 버스·공공차량 전용 (일반차 진입 불가)"
+	elif sp.get("ped_only", false):
+		extra = " · 보행자·공공차량 전용 (일반차·버스 진입 불가)"
+	elif int(sp.get("default_oneway", 0)) != 0:
+		extra = " · 일방통행 연결로 · 구역 지정 불가"
+	elif not sp["zoning"]:
+		extra = " · 구역 지정 불가"
+	var icon_col := Color(0.92, 0.96, 1.0)
+	if sp.get("bus_only", false):
+		icon_col = Color(0.45, 0.78, 1.0)
+	elif sp.get("ped_only", false):
+		icon_col = Color(0.95, 0.78, 0.52)
+	var card := _item_card(key, "bus" if sp.get("bus_only", false) else ("park" if sp.get("ped_only", false) else "road"), name_s, "₩%d / 10m" % sp["cost_10m"],
+		"%s · 차로 %d · 제한속도 %d · 유지비 ₩%d/10m%s" % [sp["name"], sp["lanes"], int(sp["speed"] * 3.6), sp["upkeep_10m"], extra], icon_col)
 	card.set_meta("road", rtype)
 	card.pressed.connect(func():
 		_last_road = key
 		_pick_item(key)
 		tool_selected.emit("road", key)
 	)
+	_tray_items.add_child(card)
+
+func _add_prefab_card(kind: String, name_s: String) -> void:
+	var sp: Dictionary = CitySimulation.ROAD_PREFABS[kind]
+	var card := _item_card(kind, "curve" if kind.begins_with("roundabout") else "road", name_s, "₩" + _fmt_num(int(sp["cost"])),
+		"%s\n%s" % [sp["name"], sp["desc"]], Color(0.55, 0.90, 1.0))
+	card.set_meta("prefab", kind)
+	card.pressed.connect(func(): _pick_item(kind); tool_selected.emit("prefab", kind))
 	_tray_items.add_child(card)
 
 func _add_build_card(btype: String, icon: String) -> void:
@@ -1109,6 +1167,10 @@ func _refresh_item_locks() -> void:
 			var rt: int = b.get_meta("road")
 			locked = not _sim.is_road_unlocked(rt)
 			ms = CitySimulation.ROAD_MS[rt]
+		elif b.has_meta("prefab"):
+			var pk: String = b.get_meta("prefab")
+			locked = not _sim.is_prefab_unlocked(pk)
+			ms = int(CitySimulation.ROAD_PREFABS[pk]["ms"])
 		elif b.has_meta("zone"):
 			var z: int = b.get_meta("zone")
 			locked = not _sim.is_zone_unlocked(z)
@@ -2087,10 +2149,11 @@ func hide_tutorial() -> void:
 
 func close_panels() -> bool:
 	var any := false
-	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _result_panel]:
-		if other.visible:
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _result_panel, _ms_popup]:
+		if other != null and other.visible:
 			any = true
-		other.visible = false
+		if other != null:
+			other.visible = false
 	return any
 
 # ---------------------------------------------------------------------------
@@ -2099,7 +2162,7 @@ func close_panels() -> bool:
 func _build_inspector() -> void:
 	_insp = _panel()
 	_insp.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
-	_insp.offset_left = -330; _insp.offset_right = -14; _insp.offset_top = -170; _insp.offset_bottom = 130
+	_insp.offset_left = -346; _insp.offset_right = -14; _insp.offset_top = -170; _insp.offset_bottom = 130
 	_insp.visible = false
 	_root.add_child(_reg(_insp))
 	var vb := VBoxContainer.new()
@@ -2120,18 +2183,18 @@ func _build_inspector() -> void:
 	_insp_lvl = _label("", 13, Color(1.0, 0.82, 0.25))
 	vb.add_child(_insp_lvl)
 	_insp_bar = ProgressBar.new()
-	_insp_bar.custom_minimum_size = Vector2(290, 10)
+	_insp_bar.custom_minimum_size = Vector2(306, 10)
 	_insp_bar.show_percentage = false
 	vb.add_child(_insp_bar)
 	_insp_stats = _label("", 12, Color(0.86, 0.92, 1.0))
 	_insp_stats.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_insp_stats.custom_minimum_size.x = 290
+	_insp_stats.custom_minimum_size.x = 306
 	vb.add_child(_insp_stats)
 	var act := HBoxContainer.new()
 	act.add_theme_constant_override("separation", 6)
 	vb.add_child(act)
 	_insp_extra = Button.new()
-	_insp_extra.custom_minimum_size = Vector2(106, 32)
+	_insp_extra.custom_minimum_size = Vector2(96, 32)
 	_insp_extra.focus_mode = Control.FOCUS_NONE
 	_style_btn(_insp_extra, BTN_BG)
 	_insp_extra.pressed.connect(func():
@@ -2150,7 +2213,7 @@ func _build_inspector() -> void:
 	)
 	act.add_child(_insp_extra)
 	_insp_hist = Button.new()
-	_insp_hist.custom_minimum_size = Vector2(118, 32)
+	_insp_hist.custom_minimum_size = Vector2(114, 32)
 	_insp_hist.focus_mode = Control.FOCUS_NONE
 	_style_btn(_insp_hist, BTN_BG)
 	_insp_hist.pressed.connect(func():
@@ -2160,9 +2223,22 @@ func _build_inspector() -> void:
 			_refresh_inspector(b)
 	)
 	act.add_child(_insp_hist)
+	_insp_reloc = Button.new()
+	_insp_reloc.text = "이전"
+	_insp_reloc.custom_minimum_size = Vector2(114, 32)
+	_insp_reloc.focus_mode = Control.FOCUS_NONE
+	_style_btn(_insp_reloc, Color(0.16, 0.36, 0.56))
+	_insp_reloc.tooltip_text = "건설비의 20% 비용으로 이 시설을 다른 위치로 옮깁니다"
+	_insp_reloc.pressed.connect(func():
+		if _insp_mode == "building" and _inspected_id > 0:
+			var bid := _inspected_id
+			close_inspector()
+			relocate_building_requested.emit(bid)
+	)
+	act.add_child(_insp_reloc)
 	_insp_del = Button.new()
 	_insp_del.text = "철거"
-	_insp_del.custom_minimum_size = Vector2(68, 32)
+	_insp_del.custom_minimum_size = Vector2(64, 32)
 	_insp_del.focus_mode = Control.FOCUS_NONE
 	_style_btn(_insp_del, Color(0.70, 0.18, 0.20))
 	_insp_del.pressed.connect(func():
@@ -2280,6 +2356,10 @@ func _refresh_inspector(b: Dictionary) -> void:
 	_insp_hist.visible = b["zoned"]
 	_insp_hist.text = "역사 건물: %s" % ("ON" if b["historical"] else "OFF")
 	_insp_hist.tooltip_text = "역사 건물로 지정하면 등급이 고정되고 버려지지 않습니다"
+	var can_rel: bool = _sim != null and _sim.can_relocate(b)
+	_insp_reloc.visible = can_rel
+	if can_rel:
+		_insp_reloc.text = "이전 ₩%s" % _fmt_num(_sim.relocate_cost(b))
 	_insp_del.visible = true
 
 # ---------------------------------------------------------------------------
@@ -2339,6 +2419,7 @@ func _refresh_vehicle_inspector(v: Dictionary) -> void:
 	_insp_extra.text = "추적 해제" if _insp_following else "카메라 추적"
 	_style_btn(_insp_extra, ACCENT if _insp_following else BTN_BG)
 	_insp_hist.visible = false
+	_insp_reloc.visible = false
 	_insp_del.visible = false
 
 func _refresh_road_inspector(seg: Dictionary, routes_info: Dictionary) -> void:
@@ -2366,6 +2447,7 @@ func _refresh_road_inspector(seg: Dictionary, routes_info: Dictionary) -> void:
 	_insp_extra.text = "일방통행 전환"
 	_style_btn(_insp_extra, BTN_BG)
 	_insp_hist.visible = false
+	_insp_reloc.visible = false
 	_insp_del.visible = not bool(seg.get("regional", false))
 
 # ---------------------------------------------------------------------------
@@ -2530,3 +2612,111 @@ func _add_transit_row(l: Dictionary, is_metro: bool) -> void:
 		_refresh_transit_panel(true)
 	)
 	row.add_child(del)
+
+func set_roads_tab(tab: int) -> void:
+	_roads_tab = clampi(tab, 0, 1)
+
+# ---------------------------------------------------------------------------
+# Milestone Celebration & Unlock Summary Popup (마일스톤 달성 축하 창)
+# ---------------------------------------------------------------------------
+func _build_milestone_popup() -> void:
+	_ms_popup = _panel(Color(0.06, 0.09, 0.14, 0.96), 14, 16)
+	_ms_popup.set_anchors_preset(Control.PRESET_CENTER)
+	_ms_popup.offset_left = -270; _ms_popup.offset_right = 270; _ms_popup.offset_top = -225; _ms_popup.offset_bottom = 225
+	_ms_popup.visible = false
+	_root.add_child(_reg(_ms_popup))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 8)
+	_ms_popup.add_child(vb)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 10)
+	vb.add_child(head)
+	var ic := UiIcons.new()
+	ic.custom_minimum_size = Vector2(36, 36)
+	ic.set_icon("milestone", Color(1.0, 0.84, 0.28))
+	head.add_child(ic)
+	var tbox := VBoxContainer.new()
+	tbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(tbox)
+	_ms_pop_title = _label("도시 등급 달성!", 18, Color(1.0, 0.86, 0.30))
+	tbox.add_child(_ms_pop_title)
+	_ms_pop_sub = _label("", 12, Color(0.74, 0.88, 1.0))
+	tbox.add_child(_ms_pop_sub)
+	var x := _icon_btn("bulldoze", Vector2(28, 28), "닫기", Color(0.5, 0.16, 0.18))
+	x.pressed.connect(func(): _ms_popup.visible = false)
+	head.add_child(x)
+	var sep := HSeparator.new()
+	vb.add_child(sep)
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(490, 260)
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vb.add_child(sc)
+	_ms_pop_body = VBoxContainer.new()
+	_ms_pop_body.add_theme_constant_override("separation", 6)
+	_ms_pop_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(_ms_pop_body)
+	var foot := HBoxContainer.new()
+	foot.add_theme_constant_override("separation", 8)
+	foot.alignment = BoxContainer.ALIGNMENT_END
+	vb.add_child(foot)
+	var b_map := Button.new()
+	b_map.text = "토지 매입 (M)"
+	b_map.custom_minimum_size = Vector2(120, 34)
+	b_map.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_map, Color(0.16, 0.42, 0.62), 7)
+	b_map.pressed.connect(func():
+		_ms_popup.visible = false
+		map_mode_toggled.emit()
+	)
+	foot.add_child(b_map)
+	var b_ok := Button.new()
+	b_ok.text = "확인"
+	b_ok.custom_minimum_size = Vector2(96, 34)
+	b_ok.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_ok, ACCENT, 7)
+	b_ok.pressed.connect(func(): _ms_popup.visible = false)
+	foot.add_child(b_ok)
+
+func show_milestone_popup(idx: int) -> void:
+	if _sim == null or _ms_popup == null:
+		return
+	var u := _sim.milestone_unlocks(idx)
+	_ms_pop_title.text = "★ %s 달성!" % u["name"]
+	var tile_s := ""
+	if int(u["now_tiles"]) > int(u["prev_tiles"]):
+		tile_s = " · 토지 상한 %d → %d칸" % [int(u["prev_tiles"]), int(u["now_tiles"])]
+	_ms_pop_sub.text = "인구 %s명 돌파 · 축하 지원금 +₩%s%s" % [_fmt_num(int(u["pop"])), _fmt_num(int(u["reward"])), tile_s]
+	for ch in _ms_pop_body.get_children():
+		_ms_pop_body.remove_child(ch)
+		ch.queue_free()
+	var groups := [
+		["새 도로 · 교차로", u["roads"], Color(0.55, 0.88, 1.0)],
+		["새 용도지역", u["zones"], Color(0.55, 0.94, 0.65)],
+		["새 공공 시설 · 랜드마크", u["buildings"], Color(0.98, 0.82, 0.45)],
+		["대중교통 · 시스템", u["extras"], Color(0.45, 0.92, 0.82)],
+		["새 도시 정책", u["policies"], Color(0.84, 0.72, 1.0)]
+	]
+	var any := false
+	for g in groups:
+		var arr: Array = g[1]
+		if arr.is_empty():
+			continue
+		any = true
+		var card := _panel(Color(0.10, 0.14, 0.20, 0.85), 8, 8)
+		_ms_pop_body.add_child(card)
+		var cvb := VBoxContainer.new()
+		cvb.add_theme_constant_override("separation", 3)
+		card.add_child(cvb)
+		cvb.add_child(_label(str(g[0]), 13, g[2]))
+		var body_l := _label(" · ".join(arr), 12, Color(0.90, 0.94, 0.98))
+		body_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		body_l.custom_minimum_size.x = 460
+		cvb.add_child(body_l)
+	if not any:
+		var l := _label("새로운 도시 등급에 올랐습니다! 지원금과 확장된 토지로 도시를 더 키워 보세요.", 13, TEXT_DIM)
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size.x = 460
+		_ms_pop_body.add_child(l)
+	_ms_popup.visible = true
+	_fit_panel(_ms_popup, get_viewport().get_visible_rect().size)
+

@@ -131,6 +131,10 @@ func _changed(t: Dictionary) -> bool:
 	for bid in (t["blds"] as Dictionary).keys():
 		if not sim._b_index.has(bid):
 			return true
+		var cur_b: Dictionary = sim._b_index[bid]
+		var rec_b: Dictionary = t["blds"][bid]
+		if (cur_b["pos"] as Vector3).distance_squared_to(rec_b["pos"] as Vector3) > 0.01 or absf(float(cur_b["yaw"]) - float(rec_b["yaw"])) > 0.001:
+			return true
 	for rec in (t["cells"] as Dictionary).values():
 		var c := sim.zones.cell_at(rec[0])
 		if not c.is_empty() and int(c["zone"]) != int(rec[1]):
@@ -205,11 +209,15 @@ func undo() -> String:
 		sim._reclaim_near(saved)
 		sim._sig_q.clear()
 		sim._after_road_change(changed, [])
-	# 5. recorded buildings that are gone
+	# 5. recorded buildings that are gone or relocated
 	for bid in (t["blds"] as Dictionary).keys():
+		var rec_b: Dictionary = t["blds"][bid]
 		if sim._b_index.has(bid):
+			var cur_b: Dictionary = sim._b_index[bid]
+			if (cur_b["pos"] as Vector3).distance_squared_to(rec_b["pos"] as Vector3) > 0.01 or absf(float(cur_b["yaw"]) - float(rec_b["yaw"])) > 0.001:
+				sim._move_building_record(cur_b, rec_b["pos"], float(rec_b["yaw"]))
 			continue
-		var b: Dictionary = (t["blds"][bid] as Dictionary).duplicate(true)
+		var b: Dictionary = rec_b.duplicate(true)
 		b["problems"] = [] as Array[String]
 		sim._register(b)
 		var pad := 0.0 if b["zoned"] else 2.0

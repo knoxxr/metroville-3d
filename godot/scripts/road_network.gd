@@ -5,7 +5,10 @@ enum RoadType {
 	TWO_LANE = 0,
 	FOUR_LANE = 1,
 	SIX_LANE_HIGHWAY = 2,
-	EXPRESSWAY = 3
+	EXPRESSWAY = 3,
+	RAMP = 4,
+	BUS_LANE = 5,
+	PEDESTRIAN = 6
 }
 
 # Vertical alignment of a segment: at grade, viaduct (고가) or bored tunnel (터널)
@@ -33,6 +36,21 @@ const ROAD_SPECS := {
 	RoadType.EXPRESSWAY: {
 		"name": "도시고속도로", "asphalt_w": 16.0, "sidewalk_w": 1.2,
 		"lanes": 4, "speed": 25.0, "capacity": 52.0, "cost_10m": 210, "upkeep_10m": 4, "sidewalks": false, "zoning": false, "walls": true
+	},
+	# 1-lane highway ramp (일방통행 연결로): no frontage, auto one-way start->end
+	RoadType.RAMP: {
+		"name": "1차선 연결로 (램프)", "asphalt_w": 5.2, "sidewalk_w": 0.9,
+		"lanes": 1, "speed": 22.0, "capacity": 24.0, "cost_10m": 80, "upkeep_10m": 2, "sidewalks": false, "zoning": false, "default_oneway": 1
+	},
+	# Dedicated BRT bus road (버스전용도로): buses & emergency/service vehicles only, keeps zoning
+	RoadType.BUS_LANE: {
+		"name": "버스전용도로", "asphalt_w": 8.0, "sidewalk_w": 3.2,
+		"lanes": 2, "speed": 19.0, "capacity": 28.0, "cost_10m": 110, "upkeep_10m": 2, "sidewalks": true, "zoning": true, "bus_only": true
+	},
+	# Pedestrianized plaza street (보행자 전용도로): walkers + emergency/service delivery only, quiet & attractive
+	RoadType.PEDESTRIAN: {
+		"name": "보행자 전용도로", "asphalt_w": 7.2, "sidewalk_w": 2.4,
+		"lanes": 2, "speed": 9.0, "capacity": 12.0, "cost_10m": 95, "upkeep_10m": 1, "sidewalks": true, "zoning": true, "ped_only": true
 	}
 }
 
@@ -330,6 +348,9 @@ func _add_raw_segment(n_start: Dictionary, n_end: Dictionary, p1: Vector3, p2: V
 		"traffic": 0.0,
 		"congestion": 0.0
 	}
+	var def_ow := int(ROAD_SPECS[road_type].get("default_oneway", 0))
+	if def_ow != 0:
+		seg["oneway"] = def_ow
 	segments[_next_seg_id] = seg
 	n_start["segments"].append(_next_seg_id)
 	n_end["segments"].append(_next_seg_id)
@@ -913,9 +934,10 @@ func is_signalized(nid: int) -> bool:
 		var sg: Dictionary = segments.get(sid, {})
 		if sg.is_empty():
 			continue
-		if ROAD_SPECS[sg["type"]]["sidewalks"] and not sg["is_bridge"] and int(sg.get("elev", 0)) == 0:
+		var sp: Dictionary = ROAD_SPECS[sg["type"]]
+		if sp["sidewalks"] and not sp.get("ped_only", false) and not sg["is_bridge"] and int(sg.get("elev", 0)) == 0:
 			any_walk = true
-			if int(ROAD_SPECS[sg["type"]]["lanes"]) >= 4:
+			if int(sp["lanes"]) >= 4:
 				big = true
 	var on := any_walk and big
 	node["_sig"] = [_sig_key(segs), on]
@@ -983,8 +1005,20 @@ func signal_red(nid: int, sid: int, clock: float, half: float = SIGNAL_HALF) -> 
 		return true
 	return in_ph > half - SIGNAL_AMBER
 
+# Vehicle class restrictions: "service" can access every road (fire/ambulance/police/garbage),
+# "bus" can use bus-only lanes but not pedestrian streets, "car" cannot enter bus-only or pedestrian streets
+static func vehicle_allowed(seg: Dictionary, mode: String = "car") -> bool:
+	if mode == "service":
+		return true
+	var sp: Dictionary = ROAD_SPECS[seg["type"]]
+	if sp.get("ped_only", false):
+		return false
+	if sp.get("bus_only", false) and mode != "bus":
+		return false
+	return true
+
 # Speed-limit & congestion-weighted A* pathfinding across Bezier road graph
-func find_route(start_id: int, goal_id: int) -> Dictionary:
+func find_route(start_id: int, goal_id: int, mode: String = "car") -> Dictionary:
 	if start_id == goal_id or not nodes.has(start_id) or not nodes.has(goal_id):
 		return {"found": false}
 	var goal_pos: Vector3 = nodes[goal_id]["pos"]
@@ -1032,7 +1066,7 @@ func find_route(start_id: int, goal_id: int) -> Dictionary:
 			var nb: int = seg["end_id"] if seg["start_id"] == cur_id else seg["start_id"]
 			if closed.has(nb) or not nodes.has(nb):
 				continue
-			if not can_travel(seg, seg["start_id"] == cur_id):
+			if not can_travel(seg, seg["start_id"] == cur_id) or not vehicle_allowed(seg, mode):
 				continue
 			var spec: Dictionary = ROAD_SPECS[seg["type"]]
 			var penalty: float = 1.0 + maxf(0.0, seg["congestion"]) * 1.4
@@ -1051,6 +1085,115 @@ func find_route(start_id: int, goal_id: int) -> Dictionary:
 					in_open[nb] = true
 
 	return {"found": false}
+
+# 90° perpendicular, 180° collinear, and nearby-parallel road guide snapping (Cities: Skylines style)
+func snap_road_guide(start_pos: Vector3, cursor_pos: Vector3, snap_deg: float = 6.5) -> Dictionary:
+	var dv := Vector2(cursor_pos.x - start_pos.x, cursor_pos.z - start_pos.z)
+	var L := dv.length()
+	if L < 4.0:
+		return {"snapped": false, "pos": cursor_pos, "label": "", "guides": []}
+	var cur_ang := atan2(dv.y, dv.x)
+	var tol := deg_to_rad(snap_deg)
+	var best_err := tol
+	var best_ang := cur_ang
+	var best_label := ""
+	var best_ref_dir := Vector2.ZERO
+	var best_ref_pt := Vector2(start_pos.x, start_pos.z)
+	var found := false
+	var is_parallel := false
+
+	# 1. Check incident segments at start node or segment touching start_pos (exact 90° / 180° guides)
+	var ref_dirs: Array = []   # Array of [dir: Vector2, origin: Vector2, is_local: bool]
+	var near_n := find_nearest_node(start_pos, 4.0)
+	if not near_n.is_empty():
+		for sid in near_n["segments"]:
+			if not segments.has(sid):
+				continue
+			var sg: Dictionary = segments[sid]
+			var t := 0.0 if sg["start_id"] == near_n["id"] else 1.0
+			var tan3 := sample_tangent(sg, t)
+			var td := Vector2(tan3.x, tan3.z)
+			if td.length_squared() > 0.01:
+				ref_dirs.append([td.normalized(), Vector2(near_n["pos"].x, near_n["pos"].z), true])
+	else:
+		var on := nearest_on_segments(start_pos, 6.0)
+		if not on.is_empty():
+			var sg: Dictionary = segments[on["seg_id"]]
+			var tan3 := sample_tangent(sg, float(on["t"]))
+			var td := Vector2(tan3.x, tan3.z)
+			if td.length_squared() > 0.01:
+				ref_dirs.append([td.normalized(), Vector2(on["pos"].x, on["pos"].z), true])
+
+	# 2. Also gather nearby ground roads within 120 m for parallel alignment guides
+	var p2 := Vector2(start_pos.x, start_pos.z)
+	for sg in segments_near(Rect2(p2 - Vector2(120.0, 120.0), Vector2(240.0, 240.0))):
+		if int(sg.get("elev", 0)) != 0 or float(sg["length"]) < 14.0:
+			continue
+		var mid3 := sample_pos(sg, 0.5)
+		var d2 := Vector2(mid3.x, mid3.z).distance_to(p2)
+		if d2 < 12.0 or d2 > 130.0:
+			continue
+		var tan3 := sample_tangent(sg, 0.5)
+		var td := Vector2(tan3.x, tan3.z)
+		if td.length_squared() > 0.01:
+			ref_dirs.append([td.normalized(), Vector2(mid3.x, mid3.z), false])
+
+	for item in ref_dirs:
+		var rd: Vector2 = item[0]
+		var ro: Vector2 = item[1]
+		var local: bool = bool(item[2])
+		var base_ang := atan2(rd.y, rd.x)
+		var offsets: Array = [0.0, PI * 0.5, PI, -PI * 0.5] if local else [0.0, PI]
+		for k in range(offsets.size()):
+			var cand: float = base_ang + float(offsets[k])
+			var err := absf(angle_difference(cur_ang, cand))
+			# Slight preference for direct connected-road guides over distant parallel ones
+			var eff_err := err + (0.0 if local else 0.02)
+			if err < tol and eff_err < best_err:
+				best_err = eff_err
+				best_ang = cand
+				best_ref_dir = rd
+				best_ref_pt = ro
+				found = true
+				is_parallel = not local
+				if local:
+					best_label = "일직선 180°" if (k == 0 or k == 2) else "직각 90°"
+				else:
+					best_label = "평행 정렬"
+
+	if not found:
+		return {"snapped": false, "pos": cursor_pos, "label": "", "guides": []}
+
+	var snap_L := maxf(16.0, round(L / 16.0) * 16.0)
+	var dir2 := Vector2(cos(best_ang), sin(best_ang))
+	var out_x := start_pos.x + dir2.x * snap_L
+	var out_z := start_pos.z + dir2.y * snap_L
+	var out_pos := Vector3(out_x, TerrainField.sample_height(out_x, out_z) + 0.22, out_z)
+
+	# Build crisp 3D guide segments: cyan for active axis, soft blue for reference axis / parallel spacing
+	var guides: Array = []
+	var cyan := Color(0.25, 0.90, 1.0, 0.92)
+	var soft := Color(0.35, 0.72, 1.0, 0.65)
+	var ext := snap_L + 36.0
+	var g_a := Vector3(start_pos.x - dir2.x * 24.0, TerrainField.sample_height(start_pos.x - dir2.x * 24.0, start_pos.z - dir2.y * 24.0) + 0.65, start_pos.z - dir2.y * 24.0)
+	var g_b := Vector3(start_pos.x + dir2.x * ext, TerrainField.sample_height(start_pos.x + dir2.x * ext, start_pos.z + dir2.y * ext) + 0.65, start_pos.z + dir2.y * ext)
+	guides.append([g_a, g_b, cyan])
+	if not is_parallel:
+		var r_a := Vector3(start_pos.x - best_ref_dir.x * 48.0, TerrainField.sample_height(start_pos.x - best_ref_dir.x * 48.0, start_pos.z - best_ref_dir.y * 48.0) + 0.65, start_pos.z - best_ref_dir.y * 48.0)
+		var r_b := Vector3(start_pos.x + best_ref_dir.x * 48.0, TerrainField.sample_height(start_pos.x + best_ref_dir.x * 48.0, start_pos.z + best_ref_dir.y * 48.0) + 0.65, start_pos.z + best_ref_dir.y * 48.0)
+		guides.append([r_a, r_b, soft])
+	else:
+		# Perpendicular spacing guide from start_pos to the parallel reference road
+		var rel := Vector2(start_pos.x, start_pos.z) - best_ref_pt
+		var proj := rel.dot(best_ref_dir)
+		var foot := best_ref_pt + best_ref_dir * proj
+		var sep := foot.distance_to(Vector2(start_pos.x, start_pos.z))
+		if sep >= 14.0 and sep <= 130.0:
+			best_label = "평행 정렬 (간격 %dm)" % int(round(sep))
+			var f3 := Vector3(foot.x, TerrainField.sample_height(foot.x, foot.y) + 0.65, foot.y)
+			var s3 := Vector3(start_pos.x, TerrainField.sample_height(start_pos.x, start_pos.z) + 0.65, start_pos.z)
+			guides.append([f3, s3, soft])
+	return {"snapped": true, "pos": out_pos, "label": best_label, "guides": guides}
 
 static func eval_cubic(p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, t: float) -> Vector3:
 	var u: float = 1.0 - t

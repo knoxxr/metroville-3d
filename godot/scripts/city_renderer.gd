@@ -35,6 +35,7 @@ var road_stream_near: float = ROAD_STREAM_NEAR
 var max_icons: int = 400
 var _traffic_mesh: MeshInstance3D
 var _route_mesh: MeshInstance3D
+var _guide_mesh: MeshInstance3D
 const BOAT_COUNT: int = 7
 var _veh_mm: Dictionary = {}
 var _veh_mat: ShaderMaterial
@@ -1421,6 +1422,80 @@ func update_road_preview(points: Array[Vector3], half_w: float = 4.5, valid: boo
 	preview_mesh_inst.mesh = st.commit()
 	B.mat_preview.albedo_color = Color(0.25, 0.80, 1.0, 0.55) if valid else Color(1.0, 0.3, 0.25, 0.55)
 
+func update_prefab_preview(polylines: Array, valid: bool = true) -> void:
+	if polylines.is_empty():
+		preview_mesh_inst.mesh = null
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var added := 0
+	for item in polylines:
+		var pts: Array = item[0]
+		var half_w: float = float(item[1])
+		for i in range(pts.size() - 1):
+			var a: Vector3 = (pts[i] as Vector3) + Vector3(0, 0.9, 0)
+			var b: Vector3 = (pts[i + 1] as Vector3) + Vector3(0, 0.9, 0)
+			var d := Vector3(b.x - a.x, 0.0, b.z - a.z)
+			if d.length_squared() < 0.01:
+				continue
+			var r := Vector3(-d.z, 0.0, d.x).normalized() * half_w
+			st.add_vertex(a - r); st.add_vertex(a + r); st.add_vertex(b + r)
+			st.add_vertex(a - r); st.add_vertex(b + r); st.add_vertex(b - r)
+			added += 1
+	if added == 0:
+		preview_mesh_inst.mesh = null
+		return
+	st.generate_normals()
+	preview_mesh_inst.mesh = st.commit()
+	B.mat_preview.albedo_color = Color(0.25, 0.85, 0.98, 0.56) if valid else Color(1.0, 0.3, 0.25, 0.56)
+
+# Dashed glowing 3D alignment guide lines for 90° perpendicular / 180° collinear / parallel road snapping
+func update_road_guides(lines: Array) -> void:
+	if _guide_mesh != null and is_instance_valid(_guide_mesh):
+		_guide_mesh.queue_free()
+	_guide_mesh = null
+	if lines.is_empty():
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var added := 0
+	for item in lines:
+		var p0: Vector3 = item[0]
+		var p1: Vector3 = item[1]
+		var col: Color = item[2]
+		var dv := Vector3(p1.x - p0.x, 0.0, p1.z - p0.z)
+		var L := dv.length()
+		if L < 1.0:
+			continue
+		var dir := dv / L
+		var right := Vector3(-dir.z, 0.0, dir.x) * 0.65
+		st.set_color(col)
+		var pos := 0.0
+		while pos < L:
+			var seg_end := minf(pos + 6.0, L)
+			var a := p0.lerp(p1, pos / L)
+			var b := p0.lerp(p1, seg_end / L)
+			a.y = TerrainField.sample_height(a.x, a.z) + 0.75
+			b.y = TerrainField.sample_height(b.x, b.z) + 0.75
+			st.add_vertex(a - right); st.add_vertex(b - right); st.add_vertex(a + right)
+			st.add_vertex(a + right); st.add_vertex(b - right); st.add_vertex(b + right)
+			added += 1
+			pos += 10.5
+	if added == 0:
+		return
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.vertex_color_use_as_albedo = true
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.render_priority = 5
+	_guide_mesh = MeshInstance3D.new()
+	_guide_mesh.name = "RoadGuides"
+	_guide_mesh.mesh = st.commit()
+	_guide_mesh.material_override = mat
+	_guide_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_guide_mesh)
+
 func show_snap_marker(pos: Vector3, visible_flag: bool) -> void:
 	preview_marker.visible = visible_flag
 	if visible_flag:
@@ -2469,7 +2544,7 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 		var trimmed_len: float = maxf(4.0, seg_len * (t_end - t_start))
 
 		var slices: int = clampi(int(ceil(trimmed_len / 8.0)), 3, 24) if batched_roads else clampi(int(ceil(trimmed_len / 4.0)), 8, 56)
-		var base_mat: ShaderMaterial = [B.mat_road_2, B.mat_road_4, B.mat_road_6, B.mat_road_x][seg["type"]]
+		var base_mat: ShaderMaterial = B.mat_road[seg["type"]]
 		var elev: int = int(seg.get("elev", 0))
 		var asph_mesh := _extrude_ribbon(net, seg, slices, -spec["asphalt_w"] * 0.5, spec["asphalt_w"] * 0.5, 0.16, 0.55, t_start, t_end)
 		if batched_roads:
@@ -2865,7 +2940,7 @@ func _build_bend(net: RoadNetwork, node: Dictionary, node_trim: Dictionary) -> v
 		pts.append(q)
 		rights.append(rgt)
 	var hw: float = spec["asphalt_w"] * 0.5
-	var bbase: ShaderMaterial = [B.mat_road_2, B.mat_road_4, B.mat_road_6, B.mat_road_x][sa["type"]]
+	var bbase: ShaderMaterial = B.mat_road[sa["type"]]
 	var mat: ShaderMaterial = bbase if batched_roads else bbase.duplicate()
 	if not batched_roads:
 		mat.set_shader_parameter("seg_length", maxf(length, 1.0))

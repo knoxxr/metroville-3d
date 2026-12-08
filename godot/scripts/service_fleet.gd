@@ -101,7 +101,7 @@ func _set_route(sim: CitySimulation, u: Dictionary, from_n: int, to_n: int) -> b
 		u["seg_id"] = -1
 		u["pos"] = sim.roads.nodes[from_n]["pos"]
 		return true
-	var r := sim.roads.find_route(from_n, to_n)
+	var r := sim.roads.find_route(from_n, to_n, "service")
 	if not r["found"] or (r["segments"] as Array).is_empty():
 		return false
 	u["nodes"] = r["nodes"]
@@ -113,7 +113,7 @@ func _set_route(sim: CitySimulation, u: Dictionary, from_n: int, to_n: int) -> b
 static func route_time(sim: CitySimulation, from_n: int, to_n: int) -> float:
 	if from_n == to_n:
 		return 0.0
-	var r := sim.roads.find_route(from_n, to_n)
+	var r := sim.roads.find_route(from_n, to_n, "service")
 	return float(r["time"]) if r["found"] else INF
 
 # Moves a unit along its route; returns true when it has reached the end

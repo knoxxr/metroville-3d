@@ -70,6 +70,7 @@ var _follow_veh_id: int = -1
 var _route_mode: String = ""      # "" | "road" | "building" | "vehicle"
 var _route_id: int = -1
 var _route_refresh_t: float = 0.0
+var _relocate_bid: int = -1
 
 # Optional screenshot capture: -- --screenshot=/path.png --preset=day|closeup|sunset|satellite|night|newcity|zoning|infoview
 var _shot_path: String = ""
@@ -194,13 +195,21 @@ func _ready() -> void:
 		renderer.set_transit_overlay(true)
 	)
 	hud.transit_changed_ui.connect(func(): renderer.rebuild_transit(sim))
+	hud.relocate_building_requested.connect(func(bid):
+		var b := sim.get_building(bid)
+		if sim.can_relocate(b):
+			_relocate_bid = bid
+			_build_yaw = float(b["yaw"])
+			_on_tool_selected("relocate", str(b["type"]))
+			hud.toast("%s 이전할 위치를 클릭하세요 (R: 회전 · 우클릭/Esc: 취소)" % CitySimulation.BUILDING_SPECS[b["type"]]["name"])
+	)
 	hud.event_clicked.connect(_focus_event)
 	hud.view_preset_requested.connect(func(p):
 		if p == "satellite": cam.set_satellite_overview()
 		else: cam.set_downtown_view()
 	)
 
-	sim.world_changed.connect(func(): undo.clear(); hud.set_undo_available(false); _stop_follow(false); _clear_route_view(); hud.close_inspector())
+	sim.world_changed.connect(func(): undo.clear(); hud.set_undo_available(false); _stop_follow(false); _clear_route_view(); _relocate_bid = -1; renderer.update_road_guides([]); hud.close_inspector())
 	sim.world_changed.connect(_on_world_changed)
 	sim.roads_changed.connect(func(): if not _busy: renderer.request_roads_rebuild(sim); _probe_dirty = true)
 	sim.roads_changed.connect(func(): if not _busy: renderer.mark_lines_dirty())
@@ -220,7 +229,11 @@ func _ready() -> void:
 	hud.ui_clicked.connect(func(): audio.play("click"))
 	undo.committed.connect(_on_action_sound)
 	sim.notify.connect(func(_t, k): if k == "error": audio.play("error"))
-	sim.milestone_reached.connect(func(_i): audio.play("milestone"))
+	sim.milestone_reached.connect(func(idx):
+		audio.play("milestone")
+		if not _busy and not _booting:
+			hud.show_milestone_popup(idx)
+	)
 	hud.load_requested.connect(_load_slot)
 	hud.map_mode_toggled.connect(func(): _set_map_mode(not _map_mode))
 	hud.scenario_requested.connect(_start_scenario)
@@ -593,12 +606,22 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 	if _tool != "inspect":
 		_stop_follow(false)
 		_clear_route_view()
+	if _tool != "relocate":
+		_relocate_bid = -1
 	if tool_mode == "road" or tool_mode == "upgrade":
-		_road_type = {"two_lane": RoadNetwork.RoadType.TWO_LANE, "four_lane": RoadNetwork.RoadType.FOUR_LANE, "highway": RoadNetwork.RoadType.SIX_LANE_HIGHWAY,
-			"expressway": RoadNetwork.RoadType.EXPRESSWAY}.get(sub_id, RoadNetwork.RoadType.TWO_LANE)
+		_road_type = {
+			"two_lane": RoadNetwork.RoadType.TWO_LANE,
+			"four_lane": RoadNetwork.RoadType.FOUR_LANE,
+			"highway": RoadNetwork.RoadType.SIX_LANE_HIGHWAY,
+			"expressway": RoadNetwork.RoadType.EXPRESSWAY,
+			"ramp": RoadNetwork.RoadType.RAMP,
+			"bus_lane": RoadNetwork.RoadType.BUS_LANE,
+			"pedestrian": RoadNetwork.RoadType.PEDESTRIAN
+		}.get(sub_id, RoadNetwork.RoadType.TWO_LANE)
 	cam.allow_left_pan = (_tool == "inspect")
-	cam.allow_right_orbit = not (_tool == "zone" or _tool == "road" or _is_line_tool())
+	cam.allow_right_orbit = not (_tool == "zone" or _tool == "road" or _tool == "prefab" or _tool == "relocate" or _is_line_tool())
 	renderer.update_road_preview([])
+	renderer.update_road_guides([])
 	renderer.set_transit_overlay(_is_line_tool() or _tool == "transit_delete" or renderer.get_info_mode() == "transit" or _map_mode)
 	cam.cancel_drags()
 	renderer.hide_ghost()
@@ -606,7 +629,7 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 	renderer.clear_hover(sim)
 	hud.hide_tooltip()
 	# Zoning grid visible whenever placing roads/zones (like classic city builders)
-	var show_grid := _tool == "zone" or _tool == "road" or renderer.get_info_mode() == "zoning"
+	var show_grid := _tool == "zone" or _tool == "road" or _tool == "prefab" or renderer.get_info_mode() == "zoning"
 	renderer.set_zones_visible(show_grid, sim)
 	renderer.set_district_overlay(_tool == "district", sim)
 
@@ -720,6 +743,7 @@ func _cancel_draw() -> void:
 		_after_undoable()
 	if renderer != null:
 		renderer.update_road_preview([])
+		renderer.update_road_guides([])
 		renderer.show_snap_marker(Vector3.ZERO, false)
 
 func _process(delta: float) -> void:
@@ -1070,6 +1094,30 @@ func _update_hover() -> void:
 			elif ev["snapped"]:
 				tip += "\n도로에 정렬됨 · R 회전"
 			hud.show_tooltip(tip, _mouse_pos)
+		"relocate":
+			var rb := sim.get_building(_relocate_bid)
+			if rb.is_empty():
+				hud.reset_tools()
+				return
+			var ev := sim.evaluate_relocate(_relocate_bid, _hover_world, _build_yaw)
+			var sp: Dictionary = CitySimulation.BUILDING_SPECS[rb["type"]]
+			renderer.show_ghost(ev, sp["base_h"], sp.get("radius", 0.0))
+			var tip := "이전: %s · ₩%s (건설비의 20%%)" % [sp["name"], SkylinesHUD._fmt_num(int(ev["cost"]))]
+			if not ev["valid"]:
+				tip += "\n✖ " + ev["reason"]
+			else:
+				tip += "\n클릭: 이전 확정 · R 회전 · 우클릭/Esc: 취소"
+			hud.show_tooltip(tip, _mouse_pos)
+		"prefab":
+			var ev := sim.evaluate_road_prefab(_sub, _hover_world, _build_yaw)
+			var sp: Dictionary = CitySimulation.ROAD_PREFABS.get(_sub, {})
+			renderer.update_prefab_preview(ev["polylines"], ev["valid"])
+			var tip := "%s · ₩%s" % [str(sp.get("name", _sub)), SkylinesHUD._fmt_num(int(ev["cost"]))]
+			if not ev["valid"]:
+				tip += "\n✖ " + str(ev["reason"])
+			else:
+				tip += "\n클릭: 건설 · R 회전 · 우클릭/Esc: 취소"
+			hud.show_tooltip(tip, _mouse_pos)
 		"oneway":
 			var on := sim.roads.nearest_on_segments(_hover_world, 14.0)
 			var sid := -1
@@ -1166,20 +1214,34 @@ func _update_road_hover() -> void:
 	renderer.show_snap_marker(cursor, true)
 	var lvl_s := "" if _elev == 0 else " · %s" % RoadNetwork.ELEV_NAMES[_elev]
 	if not _draw_has_start:
+		renderer.update_road_guides([])
 		hud.show_tooltip("%s%s\n클릭: 시작점%s\nPage Up/Down: 고가·지상·터널" % [RoadNetwork.ROAD_SPECS[_road_type]["name"], lvl_s, " (교차로 연결)" if sn["snapped"] else ""], _mouse_pos)
 		return
-	# Straight roads: snap length to whole zoning cells & angle to 5° when not snapped to a node
+	# Straight roads: 90°/180°/parallel guide snap first, else 5° & cell-length snap (Shift = free angle)
+	var guide_tag := ""
 	if not sn["snapped"] and not (_curved and not _draw_has_mid):
 		var ref: Vector3 = _draw_mid if (_curved and _draw_has_mid) else _draw_start
-		var dv := cursor - ref
-		dv.y = 0.0
-		var L := dv.length()
-		if L > 1.0 and not Input.is_key_pressed(KEY_SHIFT):
-			var ang := atan2(dv.z, dv.x)
-			ang = round(ang / deg_to_rad(5.0)) * deg_to_rad(5.0)
-			L = maxf(ZoneGrid.CELL, round(L / ZoneGrid.CELL) * ZoneGrid.CELL)
-			cursor = ref + Vector3(cos(ang), 0, sin(ang)) * L
-			cursor.y = TerrainField.sample_height(cursor.x, cursor.z) + 0.22
+		if not Input.is_key_pressed(KEY_SHIFT):
+			var g := sim.roads.snap_road_guide(ref, cursor)
+			if bool(g["snapped"]):
+				cursor = g["pos"]
+				guide_tag = " · 📐 " + str(g["label"])
+				renderer.update_road_guides(g["guides"])
+			else:
+				renderer.update_road_guides([])
+				var dv := cursor - ref
+				dv.y = 0.0
+				var L := dv.length()
+				if L > 1.0:
+					var ang := atan2(dv.z, dv.x)
+					ang = round(ang / deg_to_rad(5.0)) * deg_to_rad(5.0)
+					L = maxf(ZoneGrid.CELL, round(L / ZoneGrid.CELL) * ZoneGrid.CELL)
+					cursor = ref + Vector3(cos(ang), 0, sin(ang)) * L
+					cursor.y = TerrainField.sample_height(cursor.x, cursor.z) + 0.22
+		else:
+			renderer.update_road_guides([])
+	else:
+		renderer.update_road_guides([])
 	_hover_world = cursor
 	var pts: Array[Vector3] = []
 	var p0 := _draw_start
@@ -1205,10 +1267,10 @@ func _update_road_hover() -> void:
 	var ok: bool = sim.state["treasury"] >= cost and sim.is_road_unlocked(_road_type)
 	renderer.update_road_preview(pts, RoadNetwork.half_total_width(_road_type), ok)
 	var length := RoadNetwork.estimate_length(p0, c[0], c[1], p3, 16)
-	var hint := "클릭: 곡률점 지정" if (_curved and not _draw_has_mid) else "클릭: 건설 · 우클릭/Esc: 취소"
+	var hint := "클릭: 곡률점 지정" if (_curved and not _draw_has_mid) else "클릭: 건설 · 우클릭/Esc: 취소 · Shift: 자유각"
 	if _elev == 0 and max_rise > 22.0:
 		hint += "\n산을 넘습니다 — Page Down: 터널"
-	hud.show_tooltip("%s%s · 길이 %dm · ₩%s%s\n%s" % [RoadNetwork.ROAD_SPECS[_road_type]["name"], lvl_s, int(length), SkylinesHUD._fmt_num(cost), "" if ok else " (자금 부족)", hint], _mouse_pos)
+	hud.show_tooltip("%s%s · 길이 %dm%s · ₩%s%s\n%s" % [RoadNetwork.ROAD_SPECS[_road_type]["name"], lvl_s, int(length), guide_tag, SkylinesHUD._fmt_num(cost), "" if ok else " (자금 부족)", hint], _mouse_pos)
 
 # Esc, the touch "cancel" button and Android back: undo the innermost thing that is open
 func _cancel_action() -> bool:
@@ -1289,6 +1351,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if (_tool == "road" or _tool == "uline") and mb.pressed:
 				_cancel_draw()
+			elif (_tool == "prefab" or _tool == "relocate") and mb.pressed:
+				hud.reset_tools()
 			elif _is_line_tool() and mb.pressed:
 				_finish_line()
 			elif _tool == "zone":
@@ -1345,6 +1409,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		match _tool:
 			"road": _road_click()
+			"prefab":
+				var pk := _sub
+				var pp: Vector3 = hit["pos"]
+				var py := _build_yaw
+				var psp: Dictionary = CitySimulation.ROAD_PREFABS.get(pk, {})
+				var rad: float = float(psp.get("radius", 60.0)) + 30.0
+				undo.single("%s 건설" % str(psp.get("name", pk)), _rect_at(pp, rad), func(): return sim.place_road_prefab(pk, pp, py))
+				renderer.update_road_preview([])
 			"zone":
 				_painting = 1
 				_paint_at(hit["pos"])
@@ -1354,6 +1426,18 @@ func _unhandled_input(event: InputEvent) -> void:
 				var by := _build_yaw
 				var sp: Dictionary = CitySimulation.BUILDING_SPECS[bt]
 				undo.single("%s 건설" % sp["name"], _rect_at(bp, maxf(float(sp["w"]), float(sp["d"])) + 40.0), func(): return sim.place_service(bt, bp, by), true)
+			"relocate":
+				var rbid := _relocate_bid
+				var rb := sim.get_building(rbid)
+				if not rb.is_empty():
+					var bp: Vector3 = hit["pos"]
+					var by := _build_yaw
+					var sp: Dictionary = CitySimulation.BUILDING_SPECS[rb["type"]]
+					var r_pad := maxf(float(rb["w"]), float(rb["d"])) + 40.0
+					var area := _rect_at(rb["pos"], r_pad).merge(_rect_at(bp, r_pad))
+					var moved: bool = undo.single("%s 이전" % sp["name"], area, func(): return sim.relocate_building(rbid, bp, by), true)
+					if moved:
+						hud.reset_tools()
 			"complex":
 				var cz := _sub
 				var cp: Vector3 = hit["pos"]
@@ -2358,6 +2442,45 @@ func _parse_cli_screenshot_args() -> void:
 					_after_undoable()
 				hud.toggle_econ_panel()
 				hud.show_budget_tab()
+			"--preset=roundabout":
+				sim.state["unlock_all"] = true
+				sim.state["treasury"] = 2000000
+				var rc := CityAITools.to_world(560, 140)
+				sim.place_road_prefab("roundabout_l", rc, 0.0)
+				sim.place_road_prefab("diamond_ic", CityAITools.to_world(560, -110), 0.0)
+				# Also showcase bus-only road & pedestrian cobblestone street branching out of the roundabout
+				var b_a := CityAITools.to_world(560 + 66, 140)
+				var b_b := CityAITools.to_world(560 + 210, 140)
+				sim.build_road(b_a, b_b, RoadNetwork.RoadType.BUS_LANE)
+				var p_a := CityAITools.to_world(560, 140 + 66)
+				var p_b := CityAITools.to_world(560, 140 + 210)
+				sim.build_road(p_a, p_b, RoadNetwork.RoadType.PEDESTRIAN)
+				renderer.rebuild_roads(sim)
+				hud.set_roads_tab(1)
+				hud._select_category("roads")
+				cam.target = CityAITools.to_world(560, 60) + Vector3(0, 10, 0)
+				cam.yaw_deg = 32.0; cam.pitch_deg = 48.0; cam.distance = 380.0
+				_speed_mult = 0.0
+			"--preset=milestone":
+				hud.show_milestone_popup(2)
+				cam.target = Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER)
+				cam.yaw_deg = 24.0; cam.pitch_deg = 44.0; cam.distance = 620.0
+				_speed_mult = 0.0
+			"--preset=road_guides":
+				sim.state["treasury"] = 500000
+				var g_a := CityAITools.to_world(520, 180)
+				var g_b := CityAITools.to_world(680, 180)
+				sim.build_road(g_a, g_b, RoadNetwork.RoadType.FOUR_LANE)
+				renderer.rebuild_roads(sim)
+				hud.set_roads_tab(0)
+				hud._select_category("roads")
+				_draw_start = sim.roads.find_nearest_node(g_b, 15.0).get("pos", g_b)
+				_draw_has_start = true
+				_draw_has_mid = false
+				_shot_hover = _draw_start + Vector3(5.0, 0.0, -96.0)   # ~3° off 90° -> snaps to exact 직각 90° in open upper-right view!
+				cam.target = _draw_start + Vector3(-20, 4, -40)
+				cam.yaw_deg = 22.0; cam.pitch_deg = 50.0; cam.distance = 240.0
+				_speed_mult = 0.0
 			"--preset=signal":
 				var cc2 := Vector3(TerrainField.WORLD_CENTER, 0, TerrainField.WORLD_CENTER)
 				var js: Array = sim.roads.nodes.keys().filter(func(n): return sim.roads.can_control_signal(n))
@@ -2368,6 +2491,7 @@ func _parse_cli_screenshot_args() -> void:
 					_after_undoable()
 					cam.target = sim.roads.nodes[js[0]]["pos"] + Vector3(0, 2, 0)
 					_shot_hover = sim.roads.nodes[js[0]]["pos"]
+				hud.set_roads_tab(1)
 				hud._select_category("roads")
 				hud._pick_item("signal")
 				_on_tool_selected("signal", "")

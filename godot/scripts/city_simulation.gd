@@ -103,7 +103,7 @@ static func is_res_type(btype: String) -> bool:
 static func is_com_type(btype: String) -> bool:
 	var c: String = BUILDING_SPECS[btype].get("cat", "")
 	return c == "com" or c == "mixed"
-const ROAD_MS := {0: 0, 1: 1, 2: 3, 3: 2}
+const ROAD_MS := {0: 0, 1: 1, 2: 3, 3: 2, 4: 2, 5: 2, 6: 1}
 const ZONE_MS := {1: 0, 3: 0, 6: 0, 7: 1, 2: 3, 4: 3, 8: 3, 5: 4}
 
 const MILESTONES := [
@@ -1079,10 +1079,11 @@ func _place_building_at(btype: String, pos: Vector3, yaw: float, level: int, fre
 	return b
 
 # Snap & validity evaluation for ploppable (service) buildings — drives the ghost preview
-func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over: float = 0.0, d_over: float = 0.0) -> Dictionary:
+func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over: float = 0.0, d_over: float = 0.0, ignore_bid: int = -1, cost_over: int = -1) -> Dictionary:
 	var spec: Dictionary = BUILDING_SPECS[btype]
 	var w: float = spec["w"] if w_over <= 0.0 else w_over
 	var d: float = spec["d"] if d_over <= 0.0 else d_over
+	var cost: int = int(spec["cost"]) if cost_over < 0 else cost_over
 	var big: bool = spec.get("complex", false)
 	var pos := cursor
 	var yaw := user_yaw
@@ -1100,12 +1101,12 @@ func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over:
 			yaw = atan2(front.x, front.z)
 			snapped = true
 	pos.y = TerrainField.sample_height(pos.x, pos.z)
-	var res := {"pos": pos, "yaw": yaw, "valid": true, "reason": "", "snapped": snapped, "w": w, "d": d, "cost": spec["cost"]}
-	if not is_building_unlocked(btype):
+	var res := {"pos": pos, "yaw": yaw, "valid": true, "reason": "", "snapped": snapped, "w": w, "d": d, "cost": cost}
+	if ignore_bid < 0 and not is_building_unlocked(btype):
 		res["valid"] = false
 		res["reason"] = "인구 %s명 달성 시 해금" % MILESTONES[spec.get("ms", 0)]["pop"]
 		return res
-	if state["treasury"] < spec["cost"]:
+	if state["treasury"] < cost:
 		res["valid"] = false
 		res["reason"] = "자금 부족"
 		return res
@@ -1132,6 +1133,8 @@ func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over:
 	if hmax - hmin > (18.0 if big else 9.0):
 		res["valid"] = false; res["reason"] = "경사가 너무 급합니다"; return res
 	for b in buildings_near(pos, Vector2(w, d).length() * 0.5 + 130.0):
+		if int(b["id"]) == ignore_bid:
+			continue
 		var bp: Vector3 = b["pos"]
 		var rr: float = (Vector2(w, d).length() + Vector2(b["w"], b["d"]).length()) * 0.5
 		if Vector2(bp.x - pos.x, bp.z - pos.z).length() > rr:
@@ -1169,6 +1172,67 @@ func place_service(btype: String, cursor: Vector3, user_yaw: float) -> bool:
 	_instant_tick()
 	building_added.emit(b)
 	zones_changed.emit()
+	return true
+
+# Relocate a ploppable service building for 20% of its build cost (Cities: Skylines style)
+func can_relocate(b: Dictionary) -> bool:
+	if b.is_empty() or bool(b.get("zoned", false)):
+		return false
+	var bt: String = str(b.get("type", ""))
+	if bt == "apt_complex" or not BUILDING_SPECS.has(bt):
+		return false
+	return int(BUILDING_SPECS[bt].get("cost", 0)) > 0
+
+func relocate_cost(b: Dictionary) -> int:
+	if not can_relocate(b):
+		return 0
+	return maxi(200, int(round(float(BUILDING_SPECS[b["type"]]["cost"]) * 0.20)))
+
+func evaluate_relocate(bid: int, cursor: Vector3, user_yaw: float) -> Dictionary:
+	var b := get_building(bid)
+	if not can_relocate(b):
+		return {"pos": cursor, "yaw": user_yaw, "valid": false, "reason": "이전할 수 없는 건물입니다", "snapped": false, "w": 16.0, "d": 16.0, "cost": 0}
+	return evaluate_placement(str(b["type"]), cursor, user_yaw, float(b["w"]), float(b["d"]), bid, relocate_cost(b))
+
+func _move_building_record(b: Dictionary, new_pos: Vector3, new_yaw: float) -> void:
+	var bid: int = int(b["id"])
+	var old_gk := Vector2i(int(floor(b["pos"].x / B_GRID)), int(floor(b["pos"].z / B_GRID)))
+	if _b_grid.has(old_gk):
+		(_b_grid[old_gk] as Array).erase(b)
+	for cid in b.get("cells", []):
+		if zones.cells.has(cid) and zones.cells[cid]["bid"] == bid:
+			zones.set_cell_bid(zones.cells[cid], -1)
+	b["pos"] = new_pos
+	b["yaw"] = new_yaw
+	var new_gk := Vector2i(int(floor(new_pos.x / B_GRID)), int(floor(new_pos.z / B_GRID)))
+	if not _b_grid.has(new_gk):
+		_b_grid[new_gk] = []
+	_b_grid[new_gk].append(b)
+	var pad := 0.0 if bool(b.get("zoned", false)) else 2.0
+	b["cells"] = zones.claim_rect(bid, new_pos, new_yaw, float(b["w"]) + pad, float(b["d"]) + pad)
+	zones.version += 1
+	_maps_dirty = true
+	if str(b["type"]) == "metro_station":
+		_transit_changed()
+	building_updated.emit(b)
+
+func relocate_building(bid: int, cursor: Vector3, user_yaw: float) -> bool:
+	var b := get_building(bid)
+	var ev := evaluate_relocate(bid, cursor, user_yaw)
+	if not ev["valid"]:
+		notify.emit(ev["reason"], "error")
+		return false
+	var cost: int = int(ev["cost"])
+	state["treasury"] -= cost
+	_move_building_record(b, ev["pos"], float(ev["yaw"]))
+	if not UtilityNet.exempt(b) and util.access_of(self, b).is_empty():
+		var lc := util.link_building(self, b, 600.0)
+		if lc > 0:
+			state["treasury"] -= lc
+			utility_changed.emit()
+	_instant_tick()
+	zones_changed.emit()
+	notify.emit("%s 이전 완료 (-₩%s)" % [BUILDING_SPECS[b["type"]]["name"], _fmt(cost)], "info")
 	return true
 
 # ---------------------------------------------------------------------------
@@ -1997,7 +2061,8 @@ func snap_bus_stop(pos: Vector3) -> Dictionary:
 	var excl: Array = []
 	var p2 := Vector2(pos.x, pos.z)
 	for sg in roads.segments_near(Rect2(p2 - Vector2(30, 30), Vector2(60, 60))):
-		if not RoadNetwork.ROAD_SPECS[sg["type"]]["sidewalks"] or int(sg.get("elev", 0)) != 0 or sg["is_bridge"]:
+		var rsp: Dictionary = RoadNetwork.ROAD_SPECS[sg["type"]]
+		if not rsp["sidewalks"] or rsp.get("ped_only", false) or int(sg.get("elev", 0)) != 0 or sg["is_bridge"]:
 			excl.append(sg["id"])
 	var on := roads.nearest_on_segments(pos, 26.0, excl)
 	if on.is_empty():
@@ -2018,7 +2083,7 @@ func bus_add_stop(lid: int, pos: Vector3) -> String:
 		return "인구 %s명 달성 시 해금" % MILESTONES[BUS_MS]["pop"]
 	var sn := snap_bus_stop(pos)
 	if sn.is_empty():
-		return "보도가 있는 도로(2·4차선) 위를 클릭하세요"
+		return "보도가 있는 도로(2·4차선·버스전용) 위를 클릭하세요"
 	var stops: Array = l["stops"]
 	if stops.size() > 0:
 		var prev: Vector3 = stops[stops.size() - 1]
@@ -2026,7 +2091,7 @@ func bus_add_stop(lid: int, pos: Vector3) -> String:
 			return "정류장 간격이 너무 짧습니다 (최소 100m)"
 		var a := _bus_stop_node(prev)
 		var b := _bus_stop_node(sn["road_pos"])
-		if a != b and not roads.find_route(a, b)["found"]:
+		if a != b and not roads.find_route(a, b, "bus")["found"]:
 			return "도로로 연결되지 않은 정류장입니다"
 	stops.append(sn["road_pos"])
 	_transit_changed()
@@ -2162,7 +2227,7 @@ func _route_bus_line(l: Dictionary) -> void:
 			break
 		if a == b:
 			continue
-		var r := roads.find_route(a, b)
+		var r := roads.find_route(a, b, "bus")
 		if not r["found"]:
 			ok = false
 			break
@@ -4401,3 +4466,173 @@ func routes_for_building(bid: int, max_routes: int = 32) -> Dictionary:
 			rr["direct"] = false
 			return rr
 	return {"trips": trips, "counts": counts, "total": counts["commute"] + counts["cargo"] + counts["bus"] + counts["service"], "direct": direct}
+
+# ---------------------------------------------------------------------------
+# Road prefabs (회전교차로 & 고속도로 다이아몬드 IC) & Milestone unlock summary
+# ---------------------------------------------------------------------------
+const ROAD_PREFABS := {
+	"roundabout_s": {"name": "소형 회전교차로", "cost": 1800, "ms": 0, "radius": 44.0, "desc": "왕복 2차선 일방통행 순환 · 4방향 접속\n신호 없이 원활한 순환 (R: 회전)"},
+	"roundabout_l": {"name": "대형 회전교차로", "cost": 4800, "ms": 1, "radius": 68.0, "desc": "왕복 4차선 일방통행 순환 · 4방향 접속\n간선도로 교차 정체 해소에 효과적 (R: 회전)"},
+	"diamond_ic":   {"name": "고속도로 다이아몬드 IC", "cost": 14000, "ms": 3, "radius": 115.0, "desc": "고가 6차선 고속도로 + 지상 4차선 대로 + 1차선 연결 램프 4개\n고속도로와 시내 간선도로를 입체 연결 (R: 회전)"}
+}
+
+func is_prefab_unlocked(kind: String) -> bool:
+	return is_unlocked_ms(int(ROAD_PREFABS.get(kind, {}).get("ms", 0)))
+
+func _prefab_pt(center: Vector3, yaw: float, lx: float, lz: float) -> Vector3:
+	var c := cos(yaw)
+	var s := sin(yaw)
+	var wx := center.x + lx * c - lz * s
+	var wz := center.z + lx * s + lz * c
+	return _h(wx, wz)
+
+# Returns list of segment specs: {"a": Vector3, "b": Vector3, "mid": Variant, "rt": int, "elev": int, "ow": int, "yield_a": bool}
+func _prefab_specs(kind: String, center: Vector3, yaw: float) -> Array:
+	var out: Array = []
+	if kind == "roundabout_s" or kind == "roundabout_l":
+		var r: float = 26.0 if kind == "roundabout_s" else 42.0
+		var spk: float = 18.0 if kind == "roundabout_s" else 24.0
+		var rt: int = RoadNetwork.RoadType.TWO_LANE if kind == "roundabout_s" else RoadNetwork.RoadType.FOUR_LANE
+		var ring: Array[Vector3] = []
+		for k in range(4):
+			var a := float(k) * PI * 0.5
+			ring.append(_prefab_pt(center, yaw, cos(a) * r, sin(a) * r))
+		for k in range(4):
+			var a_mid := (float(k) + 0.5) * PI * 0.5
+			var mid := _prefab_pt(center, yaw, cos(a_mid) * r * 1.358, sin(a_mid) * r * 1.358)
+			out.append({"a": ring[k], "b": ring[(k + 1) % 4], "mid": mid, "rt": rt, "elev": 0, "ow": 1, "yield_a": true})
+		for k in range(4):
+			var a := float(k) * PI * 0.5
+			var tip := _prefab_pt(center, yaw, cos(a) * (r + spk), sin(a) * (r + spk))
+			out.append({"a": ring[k], "b": tip, "mid": null, "rt": rt, "elev": 0, "ow": 0, "yield_a": false})
+	elif kind == "diamond_ic":
+		# Elevated 6-lane highway overpass along X axis + ground 4-lane arterial along Z axis + 4 1-lane one-way ramps
+		var hw_w := _prefab_pt(center, yaw, -116.0, 0.0)
+		var r_w := _prefab_pt(center, yaw, -94.0, 0.0)
+		var hw_wl := _prefab_pt(center, yaw, -46.0, 0.0)
+		var hw_el := _prefab_pt(center, yaw, 46.0, 0.0)
+		var r_e := _prefab_pt(center, yaw, 94.0, 0.0)
+		var hw_e := _prefab_pt(center, yaw, 116.0, 0.0)
+		out.append({"a": hw_w, "b": r_w, "mid": null, "rt": RoadNetwork.RoadType.SIX_LANE_HIGHWAY, "elev": 0, "ow": 0, "yield_a": false})
+		out.append({"a": r_w, "b": hw_wl, "mid": null, "rt": RoadNetwork.RoadType.SIX_LANE_HIGHWAY, "elev": 0, "ow": 0, "yield_a": false})
+		out.append({"a": hw_wl, "b": hw_el, "mid": null, "rt": RoadNetwork.RoadType.SIX_LANE_HIGHWAY, "elev": 1, "ow": 0, "yield_a": false})
+		out.append({"a": hw_el, "b": r_e, "mid": null, "rt": RoadNetwork.RoadType.SIX_LANE_HIGHWAY, "elev": 0, "ow": 0, "yield_a": false})
+		out.append({"a": r_e, "b": hw_e, "mid": null, "rt": RoadNetwork.RoadType.SIX_LANE_HIGHWAY, "elev": 0, "ow": 0, "yield_a": false})
+		var ar_n := _prefab_pt(center, yaw, 0.0, -86.0)
+		var ar_nm := _prefab_pt(center, yaw, 0.0, -30.0)
+		var ar_sm := _prefab_pt(center, yaw, 0.0, 30.0)
+		var ar_s := _prefab_pt(center, yaw, 0.0, 86.0)
+		out.append({"a": ar_n, "b": ar_nm, "mid": null, "rt": RoadNetwork.RoadType.FOUR_LANE, "elev": 0, "ow": 0, "yield_a": false})
+		out.append({"a": ar_nm, "b": ar_sm, "mid": null, "rt": RoadNetwork.RoadType.FOUR_LANE, "elev": 0, "ow": 0, "yield_a": false})
+		out.append({"a": ar_sm, "b": ar_s, "mid": null, "rt": RoadNetwork.RoadType.FOUR_LANE, "elev": 0, "ow": 0, "yield_a": false})
+		# 4 one-way ramps sharing exact highway nodes r_w / r_e and arterial nodes ar_nm / ar_sm
+		out.append({"a": r_w, "b": ar_sm, "mid": _prefab_pt(center, yaw, -44.0, 22.0), "rt": RoadNetwork.RoadType.RAMP, "elev": 0, "ow": 1, "yield_a": false})
+		out.append({"a": ar_sm, "b": r_e, "mid": _prefab_pt(center, yaw, 44.0, 22.0), "rt": RoadNetwork.RoadType.RAMP, "elev": 0, "ow": 1, "yield_a": false})
+		out.append({"a": r_e, "b": ar_nm, "mid": _prefab_pt(center, yaw, 44.0, -22.0), "rt": RoadNetwork.RoadType.RAMP, "elev": 0, "ow": 1, "yield_a": false})
+		out.append({"a": ar_nm, "b": r_w, "mid": _prefab_pt(center, yaw, -44.0, -22.0), "rt": RoadNetwork.RoadType.RAMP, "elev": 0, "ow": 1, "yield_a": false})
+	return out
+
+func evaluate_road_prefab(kind: String, center: Vector3, yaw: float) -> Dictionary:
+	var sp: Dictionary = ROAD_PREFABS.get(kind, {})
+	if sp.is_empty():
+		return {"valid": false, "reason": "알 수 없는 프리팹", "cost": 0, "polylines": []}
+	var cost: int = int(sp["cost"])
+	var specs := _prefab_specs(kind, center, yaw)
+	var polylines: Array = []
+	for s in specs:
+		var a: Vector3 = s["a"]
+		var b: Vector3 = s["b"]
+		var c := RoadNetwork.controls_from_mid(a, b, s["mid"])
+		var pts: Array[Vector3] = []
+		var elev: int = int(s["elev"])
+		for i in range(13):
+			var t := float(i) / 12.0
+			var pt := RoadNetwork.eval_cubic(a, c[0], c[1], b, t)
+			var gy := TerrainField.sample_height(pt.x, pt.z)
+			if elev > 0:
+				pt.y = maxf(gy, TerrainField.WATER_LEVEL) + RoadNetwork.ELEV_HEIGHT * clampf(minf(t, 1.0 - t) * 5.0, 0.0, 1.0)
+			else:
+				pt.y = maxf(pt.y, gy) + 0.35
+			pts.append(pt)
+		polylines.append([pts, RoadNetwork.half_total_width(int(s["rt"]))])
+	if not is_prefab_unlocked(kind):
+		return {"valid": false, "reason": "인구 %s명 달성 시 해금" % MILESTONES[int(sp["ms"])]["pop"], "cost": cost, "polylines": polylines}
+	if int(state["treasury"]) < cost:
+		return {"valid": false, "reason": "자금 부족", "cost": cost, "polylines": polylines}
+	var hmin := INF
+	var hmax := -INF
+	for s in specs:
+		for p in [s["a"], s["b"]]:
+			var vp: Vector3 = p
+			if not is_owned(vp):
+				return {"valid": false, "reason": "소유하지 않은 토지입니다", "cost": cost, "polylines": polylines}
+			var gy := TerrainField.sample_height(vp.x, vp.z)
+			if gy < TerrainField.WATER_LEVEL + 0.5:
+				return {"valid": false, "reason": "물 위에는 배치할 수 없습니다", "cost": cost, "polylines": polylines}
+			hmin = minf(hmin, gy); hmax = maxf(hmax, gy)
+	if hmax - hmin > 24.0:
+		return {"valid": false, "reason": "경사가 너무 급합니다", "cost": cost, "polylines": polylines}
+	return {"valid": true, "reason": "", "cost": cost, "polylines": polylines}
+
+func place_road_prefab(kind: String, center: Vector3, yaw: float) -> bool:
+	var ev := evaluate_road_prefab(kind, center, yaw)
+	if not ev["valid"]:
+		notify.emit(ev["reason"], "error")
+		return false
+	var specs := _prefab_specs(kind, center, yaw)
+	var created: Array = []
+	var yield_nodes: Array[int] = []
+	for s in specs:
+		var seg := roads.add_segment(s["a"], s["b"], int(s["rt"]), s["mid"], 6.0, int(s["elev"]))
+		if not seg.is_empty():
+			if int(s["ow"]) != 0:
+				roads.set_oneway(int(seg["id"]), int(s["ow"]))
+			if bool(s["yield_a"]):
+				yield_nodes.append(int(seg["start_id"]))
+			created.append(int(seg["id"]))
+	if created.is_empty():
+		return false
+	for nid in yield_nodes:
+		roads.set_signal_mode(nid, RoadNetwork.SIG_OFF)
+	state["treasury"] -= int(ev["cost"])
+	_after_road_change(created, [])
+	notify.emit("%s 건설 완료 (-₩%s)" % [ROAD_PREFABS[kind]["name"], _fmt(int(ev["cost"]))], "info")
+	return true
+
+# Summary of everything newly unlocked at milestone index `idx` (drives Milestone Celebration popup)
+func milestone_unlocks(idx: int) -> Dictionary:
+	var ci := clampi(idx, 0, MILESTONES.size() - 1)
+	var m: Dictionary = MILESTONES[ci]
+	var prev_tiles: int = TILE_LIMITS[clampi(ci - 1, 0, TILE_LIMITS.size() - 1)] if ci > 0 else TILE_LIMITS[0]
+	var now_tiles: int = TILE_LIMITS[clampi(ci, 0, TILE_LIMITS.size() - 1)]
+	var r_names: Array[String] = []
+	for rt in ROAD_MS.keys():
+		if int(ROAD_MS[rt]) == ci:
+			r_names.append(str(RoadNetwork.ROAD_SPECS[rt]["name"]))
+	for pk in ROAD_PREFABS.keys():
+		if int(ROAD_PREFABS[pk]["ms"]) == ci:
+			r_names.append(str(ROAD_PREFABS[pk]["name"]))
+	var z_names: Array[String] = []
+	for z in ZONE_MS.keys():
+		if int(ZONE_MS[z]) == ci and ZoneGrid.ZONE_INFO.has(z):
+			z_names.append(str(ZoneGrid.ZONE_INFO[z]["name"]))
+	var b_names: Array[String] = []
+	for bk in BUILDING_SPECS.keys():
+		var bsp: Dictionary = BUILDING_SPECS[bk]
+		if int(bsp.get("ms", 0)) == ci and (int(bsp.get("cost", 0)) > 0 or bool(bsp.get("complex", false))):
+			b_names.append(str(bsp["name"]))
+	var p_names: Array[String] = []
+	for pk in POLICIES.keys():
+		if int(POLICIES[pk]["ms"]) == ci:
+			p_names.append(str(POLICIES[pk]["name"]))
+	var extras: Array[String] = []
+	if ci == BUS_MS:
+		extras.append("시내버스 노선")
+	if ci == int(BUILDING_SPECS["metro_station"].get("ms", 4)):
+		extras.append("지하철 노선")
+	return {
+		"idx": ci, "name": str(m["name"]), "pop": int(m["pop"]), "reward": int(m["reward"]),
+		"prev_tiles": prev_tiles, "now_tiles": now_tiles,
+		"roads": r_names, "zones": z_names, "buildings": b_names, "policies": p_names, "extras": extras
+	}
+

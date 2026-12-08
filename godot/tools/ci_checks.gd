@@ -7,7 +7,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 61
+const EXPECTED_CHECKS := 66
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -36,6 +36,7 @@ func _init() -> void:
 	audio_synth()
 	mobile_large_city()
 	stage3_diagnostics_and_transit()
+	road_craft_and_ux()
 	ai_tools()
 	uiwang_map()
 	newyork_map()
@@ -474,6 +475,83 @@ func stage3_diagnostics_and_transit() -> void:
 		save_ok = rt_ok and leg_ok
 	check("stage3.transit_manager", m_ok and b_ok, "metro=%s bus=%s" % [m_ok, b_ok])
 	check("stage3.transit_save_roundtrip", save_ok)
+
+# Priority #2: 90°/parallel road guides, service building relocate+undo, ramp/bus/ped routing, roundabout & IC prefabs, milestone popup data
+func road_craft_and_ux() -> void:
+	var sim := CitySimulation.new()
+	sim.new_city()
+	sim.state["unlock_all"] = true
+	sim.state["treasury"] = 2000000
+	var cx: float = TerrainField.WORLD_CENTER
+	var cz: float = TerrainField.WORLD_CENTER
+	# 1. 90° perpendicular & parallel guides
+	var a := Vector3(cx + 420.0, 24.0, cz + 180.0)
+	var b := Vector3(cx + 580.0, 24.0, cz + 180.0)
+	sim.build_road(a, b, RoadNetwork.RoadType.FOUR_LANE)
+	var end_pos: Vector3 = sim.roads.find_nearest_node(b, 15.0)["pos"]
+	var g90 := sim.roads.snap_road_guide(end_pos, end_pos + Vector3(5.0, 0.0, 95.0))
+	var gp := sim.roads.snap_road_guide(a + Vector3(0, 0, 64.0), a + Vector3(110.0, 0, 69.0))
+	check("road_craft.guides_90_and_parallel",
+		bool(g90["snapped"]) and str(g90["label"]) == "직각 90°" and absf((g90["pos"] as Vector3).x - end_pos.x) < 0.05 and (g90["guides"] as Array).size() >= 2
+		and bool(gp["snapped"]) and str(gp["label"]).begins_with("평행 정렬"),
+		"g90=%s gp=%s" % [str(g90["label"]), str(gp["label"])])
+	# 2. Service building relocate (20% cost) + Ctrl+Z undo
+	var undo := UndoStack.new(sim)
+	var fp1 := Vector3(cx + 460.0, 24.0, cz + 152.0)
+	var fp2 := Vector3(cx + 540.0, 24.0, cz + 152.0)
+	var placed := sim.place_service("fire", fp1, 0.0)
+	var fb: Dictionary = {}
+	for bld in sim.buildings:
+		if bld["type"] == "fire":
+			fb = bld
+			break
+	var rel_ok := false
+	if placed and not fb.is_empty():
+		var bid := int(fb["id"])
+		var orig_pos: Vector3 = fb["pos"]
+		var t_before := int(sim.state["treasury"])
+		var rcost := sim.relocate_cost(fb)
+		var area := Rect2(orig_pos.x - 60, orig_pos.z - 60, 120, 120).merge(Rect2(fp2.x - 60, fp2.z - 60, 120, 120))
+		var moved: bool = undo.single("소방서 이전", area, func(): return sim.relocate_building(bid, fp2, 0.0), true)
+		var pos_moved := (fb["pos"] as Vector3).distance_to(orig_pos) > 30.0
+		var paid_ok := (t_before - int(sim.state["treasury"])) == rcost
+		var u_lbl := undo.undo()
+		var restored := (fb["pos"] as Vector3).distance_to(orig_pos) < 0.1 and int(sim.state["treasury"]) == t_before
+		rel_ok = moved and pos_moved and paid_ok and u_lbl == "소방서 이전" and restored
+	check("road_craft.relocate_and_undo", rel_ok)
+	# 3. Special road types: 1-lane one-way ramp, bus-only road, pedestrian street routing restrictions
+	var ra := Vector3(cx + 420.0, 24.0, cz - 140.0)
+	var rb := Vector3(cx + 520.0, 24.0, cz - 140.0)
+	var ramp_res := sim.build_road(ra, rb, RoadNetwork.RoadType.RAMP)
+	var ramp_seg: Dictionary = sim.roads.segments[int(ramp_res["created"][0])] if not ramp_res.is_empty() else {}
+	var ramp_ow: bool = int(ramp_seg.get("oneway", 0)) == 1
+	var ba := Vector3(cx + 420.0, 24.0, cz - 200.0)
+	var bb := Vector3(cx + 540.0, 24.0, cz - 200.0)
+	var bus_res := sim.build_road(ba, bb, RoadNetwork.RoadType.BUS_LANE)
+	var bus_seg: Dictionary = sim.roads.segments[int(bus_res["created"][0])] if not bus_res.is_empty() else {}
+	var bn0 := int(bus_seg.get("start_id", -1)); var bn1 := int(bus_seg.get("end_id", -1))
+	var bus_rules: bool = not bool(sim.roads.find_route(bn0, bn1, "car")["found"]) and bool(sim.roads.find_route(bn0, bn1, "bus")["found"]) and bool(sim.roads.find_route(bn0, bn1, "service")["found"])
+	var pa := Vector3(cx + 420.0, 24.0, cz - 260.0)
+	var pb := Vector3(cx + 540.0, 24.0, cz - 260.0)
+	var ped_res := sim.build_road(pa, pb, RoadNetwork.RoadType.PEDESTRIAN)
+	var ped_seg: Dictionary = sim.roads.segments[int(ped_res["created"][0])] if not ped_res.is_empty() else {}
+	var pn0 := int(ped_seg.get("start_id", -1)); var pn1 := int(ped_seg.get("end_id", -1))
+	var ped_rules: bool = not bool(sim.roads.find_route(pn0, pn1, "car")["found"]) and not bool(sim.roads.find_route(pn0, pn1, "bus")["found"]) and bool(sim.roads.find_route(pn0, pn1, "service")["found"])
+	check("road_craft.special_roads_routing", ramp_ow and bus_rules and ped_rules, "ramp=%s bus=%s ped=%s" % [ramp_ow, bus_rules, ped_rules])
+	# 4. Roundabout & Diamond IC prefabs + vehicle routing through IC ramp
+	var rb_ok := sim.place_road_prefab("roundabout_s", Vector3(cx + 660.0, 24.0, cz + 60.0), 0.0)
+	var ic_c := Vector3(cx + 660.0, 24.0, cz - 160.0)
+	var ic_ok := sim.place_road_prefab("diamond_ic", ic_c, 0.0)
+	var ic_w := sim.roads.find_nearest_node(ic_c + Vector3(-116.0, 0.0, 0.0), 10.0)
+	var ic_s := sim.roads.find_nearest_node(ic_c + Vector3(0.0, 0.0, 86.0), 10.0)
+	var ic_route := sim.roads.find_route(int(ic_w.get("id", -1)), int(ic_s.get("id", -1)), "car")
+	check("road_craft.prefabs_roundabout_ic", rb_ok and ic_ok and bool(ic_route["found"]),
+		"rb=%s ic=%s ic_route=%s" % [rb_ok, ic_ok, ic_route["found"]])
+	# 5. Milestone unlock summary
+	var mu1 := sim.milestone_unlocks(CitySimulation.BUS_MS)
+	var mu2 := sim.milestone_unlocks(2)
+	var mu_ok: bool = (mu1["extras"] as Array).has("시내버스 노선") and str(mu2["name"]) == "면 소재지" and (mu2["roads"] as Array).has("버스전용도로") and int(mu2["now_tiles"]) >= int(mu2["prev_tiles"])
+	check("road_craft.milestone_unlocks", mu_ok, "ms1_extras=%d ms2_roads=%d" % [(mu1["extras"] as Array).size(), (mu2["roads"] as Array).size()])
 
 # Real-city example map: terrain landmarks, city build, a day of simulation, save/load across maps
 func uiwang_map() -> void:
