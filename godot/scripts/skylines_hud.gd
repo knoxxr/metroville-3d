@@ -2365,6 +2365,9 @@ func _refresh_inspector(b: Dictionary) -> void:
 			lines.append("%s · 용적률 %d%% / 허용 %d%%%s" % [zname, int(CitySimulation.far_used(b)), allowed, " (역세권 상향)" if float(b.get("far_mult", 1.0)) > 1.05 else ""])
 			lines.append("높이 %dm · 약 %d층" % [int(b["h"]), maxi(1, int((float(b["h"]) - float(sp.get("h_extra", 0.0))) / CitySimulation.FLOOR_H))])
 	if _sim != null and b["zoned"]:
+		var ghint := _sim.level_gate_hint(b)
+		if ghint != "":
+			lines.append(ghint)
 		var age := _sim.building_age(b)
 		var yrs := float(age) / float(CitySimulation.DAYS_PER_YEAR) * CitySimulation.DEMO_SPEED
 		lines.append("준공 %d년차%s" % [maxi(1, int(yrs)), " · 노후 (재건축 가능)" if age >= _sim.old_days() else ""])

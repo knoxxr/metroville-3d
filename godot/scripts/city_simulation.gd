@@ -37,11 +37,11 @@ static func tax_pressure(t: float) -> float:
 const BUILDING_SPECS := {
 	"res_low":   {"name": "단독·다가구 주택", "cost": 0, "upkeep": 0, "w": 14.4, "d": 14.4, "base_h": 6.5, "step_h": 1.4, "res": 14, "jobs": 0, "pow": -1.0, "wat": -1.0, "max_lvl": 5, "cat": "res", "far": 150, "cov": 0.36},
 	"res_mid":   {"name": "다세대·빌라", "cost": 0, "upkeep": 0, "w": 14.6, "d": 22.6, "base_h": 9.4, "step_h": 2.7, "res": 30, "jobs": 0, "pow": -1.9, "wat": -2.0, "max_lvl": 4, "cat": "res", "far": 200, "cov": 0.40, "h_extra": 3.0},
-	"res_high":  {"name": "아파트", "cost": 0, "upkeep": 0, "w": 17.5, "d": 17.5, "base_h": 22.0, "step_h": 11.0, "res": 78, "jobs": 0, "pow": -3.6, "wat": -3.8, "max_lvl": 5, "cat": "res", "far": 250, "cov": 0.17},
-	"mixed":     {"name": "주상복합", "cost": 0, "upkeep": 0, "w": 21.0, "d": 21.0, "base_h": 19.0, "step_h": 9.0, "res": 52, "jobs": 22, "pow": -4.2, "wat": -3.8, "max_lvl": 4, "cat": "mixed", "far": 400, "cov": 0.24},
-	"com_low":   {"name": "근린상가", "cost": 0, "upkeep": 0, "w": 13.5, "d": 13.5, "base_h": 7.5, "step_h": 2.5, "res": 0, "jobs": 14, "pow": -1.6, "wat": -1.2, "max_lvl": 3, "cat": "com", "far": 600, "cov": 0.60},
-	"com_high":  {"name": "상가 빌딩", "cost": 0, "upkeep": 0, "w": 19.5, "d": 19.5, "base_h": 30.0, "step_h": 18.0, "res": 0, "jobs": 60, "pow": -5.0, "wat": -3.2, "max_lvl": 3, "cat": "com", "far": 800, "cov": 0.36},
-	"office":    {"name": "오피스 빌딩", "cost": 0, "upkeep": 0, "w": 21.0, "d": 21.0, "base_h": 40.0, "step_h": 24.0, "res": 0, "jobs": 80, "pow": -5.6, "wat": -2.6, "max_lvl": 3, "cat": "off", "far": 1000, "cov": 0.30},
+	"res_high":  {"name": "아파트", "cost": 0, "upkeep": 0, "w": 17.5, "d": 17.5, "base_h": 16.0, "step_h": 7.5, "res": 78, "jobs": 0, "pow": -3.6, "wat": -3.8, "max_lvl": 5, "cat": "res", "far": 250, "cov": 0.17},
+	"mixed":     {"name": "주상복합", "cost": 0, "upkeep": 0, "w": 21.0, "d": 21.0, "base_h": 14.0, "step_h": 7.5, "res": 52, "jobs": 32, "pow": -4.2, "wat": -3.8, "max_lvl": 4, "cat": "mixed", "far": 400, "cov": 0.24},
+	"com_low":   {"name": "근린상가", "cost": 0, "upkeep": 0, "w": 13.5, "d": 13.5, "base_h": 7.5, "step_h": 2.5, "res": 0, "jobs": 22, "pow": -1.6, "wat": -1.2, "max_lvl": 3, "cat": "com", "far": 600, "cov": 0.60},
+	"com_high":  {"name": "상가 빌딩", "cost": 0, "upkeep": 0, "w": 19.5, "d": 19.5, "base_h": 16.0, "step_h": 14.0, "res": 0, "jobs": 90, "pow": -5.0, "wat": -3.2, "max_lvl": 3, "cat": "com", "far": 800, "cov": 0.36},
+	"office":    {"name": "오피스 빌딩", "cost": 0, "upkeep": 0, "w": 21.0, "d": 21.0, "base_h": 20.0, "step_h": 18.0, "res": 0, "jobs": 130, "pow": -5.6, "wat": -2.6, "max_lvl": 3, "cat": "off", "far": 1000, "cov": 0.30},
 	"ind":       {"name": "공장·창고", "cost": 0, "upkeep": 0, "w": 21.0, "d": 26.0, "base_h": 10.0, "step_h": 2.5, "res": 0, "jobs": 36, "pow": -4.4, "wat": -3.4, "max_lvl": 3, "cat": "ind", "far": 400, "cov": 0.70},
 	# Real-city towers (마천루): placed from map data with their real height and footprint (b["h_real"]);
 	# capacity follows the floor area — about 35 m² per office job (lobbies, cores and plant floors included), 50 m² per resident
@@ -110,7 +110,7 @@ static func is_com_type(btype: String) -> bool:
 	var c: String = BUILDING_SPECS[btype].get("cat", "")
 	return c == "com" or c == "mixed"
 const ROAD_MS := {0: 0, 1: 1, 2: 3, 3: 2, 4: 2, 5: 2, 6: 1}
-const ZONE_MS := {1: 0, 3: 0, 6: 0, 7: 1, 2: 3, 4: 3, 8: 3, 5: 4}
+const ZONE_MS := {1: 0, 3: 0, 6: 0, 7: 1, 2: 3, 4: 4, 8: 4, 5: 5}
 
 const MILESTONES := [
 	{"pop": 0,     "name": "자연부락",     "reward": 0},
@@ -597,14 +597,19 @@ func reset_and_build_demo() -> void:
 			var r := rng.randf()
 			if p.z < cz - 215.0 and p.x < cx - 100.0:
 				z = ZoneGrid.Zone.IND
+			elif p.x < cx - 80.0 and p.x > cx - 310.0 and absf(p.z - cz) < 165.0:
+				# Compact downtown CBD core: offices & major retail concentrated near landmark/metro
+				z = ZoneGrid.Zone.OFFICE if r < 0.32 else (ZoneGrid.Zone.COM_HIGH if r < 0.62 else (ZoneGrid.Zone.MIXED if r < 0.82 else ZoneGrid.Zone.RES_HIGH))
 			elif p.x < cx - 60.0 and p.x > cx - 345.0:
-				z = ZoneGrid.Zone.OFFICE if r < 0.38 else (ZoneGrid.Zone.COM_HIGH if r < 0.74 else ZoneGrid.Zone.RES_HIGH)
+				# Inner urban transition ring around CBD: low-rise shops + mid-rise apartments
+				z = ZoneGrid.Zone.COM_LOW if r < 0.34 else (ZoneGrid.Zone.MIXED if r < 0.56 else (ZoneGrid.Zone.RES_HIGH if r < 0.78 else ZoneGrid.Zone.RES_MID))
 			elif p.x < cx - 345.0:
-				z = ZoneGrid.Zone.RES_LOW if r < 0.4 else (ZoneGrid.Zone.RES_MID if r < 0.72 else ZoneGrid.Zone.COM_LOW)
-			elif p.x < cx + 330.0:
-				z = ZoneGrid.Zone.RES_HIGH if r < 0.36 else (ZoneGrid.Zone.MIXED if r < 0.58 else (ZoneGrid.Zone.COM_HIGH if r < 0.82 else ZoneGrid.Zone.COM_LOW))
+				z = ZoneGrid.Zone.RES_LOW if r < 0.42 else (ZoneGrid.Zone.RES_MID if r < 0.70 else ZoneGrid.Zone.COM_LOW)
+			elif p.x < cx + 280.0 and absf(p.z - cz) < 185.0:
+				# East-bank residential & neighborhood commercial district
+				z = ZoneGrid.Zone.RES_HIGH if r < 0.28 else (ZoneGrid.Zone.MIXED if r < 0.46 else (ZoneGrid.Zone.COM_LOW if r < 0.72 else (ZoneGrid.Zone.COM_HIGH if r < 0.84 else ZoneGrid.Zone.RES_MID)))
 			else:
-				z = ZoneGrid.Zone.RES_LOW if r < 0.45 else (ZoneGrid.Zone.RES_MID if r < 0.78 else ZoneGrid.Zone.COM_LOW)
+				z = ZoneGrid.Zone.RES_LOW if r < 0.44 else (ZoneGrid.Zone.RES_MID if r < 0.72 else ZoneGrid.Zone.COM_LOW)
 			side_zone[key] = z
 		zones.set_cell_zone(c, side_zone[key])
 
@@ -613,6 +618,10 @@ func reset_and_build_demo() -> void:
 	# Instantly grow the existing districts
 	for _pass in range(3):
 		_grow_all_instant()
+	var est_pop := 0
+	for b in buildings:
+		est_pop += int(b["cap_res"])
+	state["population"] = est_pop
 	for b in buildings:
 		b["fill"] = 1.0
 		b["lvl_progress"] = rng.randf_range(0.0, 0.9)   # stagger level-ups
@@ -1622,18 +1631,27 @@ func _grow(tick_dt: float) -> void:
 			_try_grow(zone, cands, false)
 
 func _target_level(b: Dictionary, lv: float) -> int:
-	var mx: int = BUILDING_SPECS[b["type"]].get("max_lvl", 1)
+	var bt: String = b["type"]
+	var mx: int = BUILDING_SPECS[bt].get("max_lvl", 1)
+	var pop: int = int(state.get("population", 0))
 	var t := 1
-	match cat_of(b["type"]):
+	match cat_of(bt):
 		"res", "mixed":
 			var edu := sample_map("edu", b["pos"])
-			t = 1 + int(lv >= 22.0) + int(lv >= 40.0) + int(lv >= 58.0 and edu > 0.3) + int(lv >= 76.0 and edu > 0.55)
-			if b["type"] == "apt_complex":
+			if bt == "apt_complex":
 				t = 1 + int(lv >= 40.0 and edu > 0.3) + int(lv >= 62.0 and edu > 0.5)
+			elif bt == "res_high" or bt == "mixed":
+				# Mid/high-rise residential towers scale with city size so small towns don't sprout instant high-rises
+				t = 1 + int(lv >= 26.0) + int(lv >= 44.0 and pop >= 6000) + int(lv >= 60.0 and edu > 0.3 and pop >= 14000) + int(lv >= 76.0 and edu > 0.55 and pop >= 24000)
+			else:
+				t = 1 + int(lv >= 22.0) + int(lv >= 40.0) + int(lv >= 58.0 and edu > 0.3) + int(lv >= 76.0 and edu > 0.55)
 		"com":
-			t = 1 + int(lv >= 28.0) + int(lv >= 52.0)
+			if bt == "com_high":
+				t = 1 + int(lv >= 38.0 and pop >= 8000) + int(lv >= 62.0 and pop >= 20000)
+			else:
+				t = 1 + int(lv >= 28.0) + int(lv >= 52.0)
 		"off":
-			t = 1 + int(lv >= 32.0) + int(lv >= 56.0)
+			t = 1 + int(lv >= 42.0 and pop >= 12000) + int(lv >= 66.0 and pop >= 24000)
 		"ind":
 			var e: float = state["edu_well"] + state["edu_high"]
 			t = 1 + int(e > 0.30) + int(e > 0.48)
@@ -1641,6 +1659,27 @@ func _target_level(b: Dictionary, lv: float) -> int:
 	if did > 0 and (districts.policy_on(did, "height") or districts.policy_on(did, "heritage")):
 		mx = mini(mx, 2)   # 경관지구 / 역사문화지구: no high-rise
 	return clampi(t, 1, mx)
+
+# Explains why a mid/high-rise building cannot upgrade yet due to city population / economic scale
+func level_gate_hint(b: Dictionary) -> String:
+	var bt: String = b["type"]
+	var lvl: int = int(b["level"])
+	var mx: int = BUILDING_SPECS[bt].get("max_lvl", 1)
+	if lvl >= mx:
+		return ""
+	var pop: int = int(state.get("population", 0))
+	var need := 0
+	if bt == "com_high":
+		need = 8000 if lvl == 1 else 20000
+	elif bt == "office":
+		need = 12000 if lvl == 1 else 24000
+	elif bt == "res_high" or bt == "mixed":
+		if lvl == 2: need = 6000
+		elif lvl == 3: need = 14000
+		elif lvl == 4: need = 24000
+	if need > 0 and pop < need:
+		return "고층 증축 조건: 도시 인구 %s명 이상 필요" % _fmt(need)
+	return ""
 
 # ---------------------------------------------------------------------------
 # Coverage & land value maps

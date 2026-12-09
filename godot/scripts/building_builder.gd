@@ -472,38 +472,76 @@ func _korean_details(root: Node3D, b: Dictionary, w: float, d: float, h: float, 
 	var idh: int = (int(b["id"]) * 2654435761) % 1000
 	if b.get("hanok", false) or is_gas_station(b):
 		return
+	var is_simple_box: bool = (mobile_simple and b["status"] == "active" and MOBILE_SIMPLE_TYPES.has(t)) or (simple and bool(b["zoned"]) and SIMPLE_TYPES.has(t) and b["status"] != "building")
 	if (t == "com_low" or t == "mixed" or t == "com_high") and b["status"] == "active":
 		var words: Array = HAGWON_WORDS if b.get("hagwon", false) else SHOP_WORDS
 		var n := 1 if t == "com_high" else 2
-		for k in range(n):
-			var word: String = words[(idh / 7 + k * 5) % words.size()]
-			var sx := (w * 0.5 - 0.6) * (1.0 if k == 0 else -1.0)
-			var sh := minf(1.2 + 0.85 * float(word.length()), h * 0.8)
-			var sy := clampf(h * 0.55, sh * 0.5 + 2.6, maxf(sh * 0.5 + 2.6, h - sh * 0.5 - 0.5))
-			var cm: Material = mat_sign_cols[(idh + k * 3) % mat_sign_cols.size()]
-			spawn_box(root, Vector3(sx, sy, d * 0.5 + 0.4), Vector3(0.22, sh, 1.15), 0.0, cm)
-			var vt := ""
-			for ci in range(word.length()):
-				vt += word[ci] + ("\n" if ci < word.length() - 1 else "")
-			for face in [1.0, -1.0]:
-				var lb := Label3D.new()
-				lb.text = vt
-				lb.font_size = 72
-				lb.pixel_size = 0.0105
-				lb.outline_size = 10
-				lb.outline_modulate = Color(0, 0, 0, 0.6)
-				lb.line_spacing = -18.0
-				lb.position = Vector3(sx + 0.13 * face, sy, d * 0.5 + 0.4)
-				lb.rotation.y = PI * 0.5 * face
-				lb.visibility_range_end = 330.0
-				root.add_child(lb)
-	# A red neon cross on roughly one rooftop in nine low-rise blocks (lit at night)
+		# Match exact front wall plane & solid height of each building model so signs never float in mid-air
+		var wall_hw := w * 0.43
+		var wall_z := d * 0.45
+		var base_y := 0.0
+		var mount_h := minf(h, 9.0)
+		if is_simple_box:
+			wall_hw = w * 0.47
+			wall_z = d * 0.45
+			mount_h = minf(h, 9.5)
+		elif t == "com_low":
+			wall_hw = w * 0.43
+			wall_z = d * 0.5 - 1.2     # _build_shop front wall: bz + bd*0.5 == d*0.5 - 1.2
+			base_y = 0.3
+			mount_h = minf(h, 9.5)
+		elif t == "mixed":
+			wall_hw = w * 0.46         # _build_mixed podium: pw = w*0.92, pd = d*0.86, pod_h = 8.0
+			wall_z = d * 0.43
+			mount_h = minf(h, 8.0)
+		elif t == "com_high":
+			var fw := minf(w, d) * 0.92
+			wall_hw = fw * 0.5
+			wall_z = fw * 0.5
+			mount_h = minf(9.0, h * 0.22) if h >= 32.0 else minf(h, 9.5)
+		var avail_h := mount_h - 2.6
+		if avail_h >= 1.6:
+			for k in range(n):
+				var word: String = words[(idh / 7 + k * 5) % words.size()]
+				var sx := maxf(0.4, wall_hw - 0.55) * (1.0 if k == 0 else -1.0)
+				var sh := clampf(1.1 + 0.78 * float(word.length()), 1.8, minf(4.6, avail_h))
+				var sy_min := base_y + 2.3 + sh * 0.5
+				var sy_max := maxf(sy_min, base_y + mount_h - sh * 0.5 - 0.25)
+				var sy := clampf(base_y + mount_h * 0.62, sy_min, sy_max)
+				var sign_d := 0.92
+				var sign_z := wall_z + sign_d * 0.5 + 0.10
+				var cm: Material = mat_sign_cols[(idh + k * 3) % mat_sign_cols.size()]
+				spawn_box(root, Vector3(sx, sy, sign_z), Vector3(0.22, sh, sign_d), 0.0, cm)
+				# Top & bottom steel brackets physically anchoring the sign into the wall face
+				for by_off in [-sh * 0.36, sh * 0.36]:
+					spawn_box(root, Vector3(sx, sy + float(by_off), wall_z + 0.14), Vector3(0.14, 0.12, 0.52), 0.0, mat_granite_dark)
+				var vt := ""
+				for ci in range(word.length()):
+					vt += word[ci] + ("\n" if ci < word.length() - 1 else "")
+				for face in [1.0, -1.0]:
+					var lb := Label3D.new()
+					lb.text = vt
+					lb.font_size = 64
+					lb.pixel_size = 0.0098
+					lb.outline_size = 9
+					lb.outline_modulate = Color(0, 0, 0, 0.6)
+					lb.line_spacing = -16.0
+					lb.position = Vector3(sx + 0.13 * face, sy, sign_z)
+					lb.rotation.y = PI * 0.5 * face
+					lb.visibility_range_end = 330.0
+					root.add_child(lb)
+	# A red neon cross on roughly one rooftop in nine low-rise blocks (lit at night), centered on actual roof
 	if (t == "res_mid" or t == "com_low" or t == "mixed") and idh % 9 == 0:
-		var top := h + (1.0 if t != "res_mid" else 1.6)
-		var cz := -d * 0.2
-		spawn_box(root, Vector3(w * 0.25, top - 0.5, cz), Vector3(1.2, 1.0, 1.2), 0.0, mat_roof_dark)
-		spawn_box(root, Vector3(w * 0.25, top + 2.4, cz), Vector3(0.32, 4.8, 0.32), 0.0, mat_neon_red)
-		spawn_box(root, Vector3(w * 0.25, top + 3.5, cz), Vector3(2.2, 0.32, 0.32), 0.0, mat_neon_red)
+		var top := h + (0.9 if t == "com_low" else (1.2 if t == "mixed" else 0.5))
+		var cx := w * 0.14 if t == "mixed" else w * 0.18
+		var cz := -d * 0.06
+		if t == "com_low":
+			cz = d * 0.5 - d * 0.31 - 1.2   # center of _build_shop roof
+		elif t == "mixed":
+			cz = -d * 0.086                 # center of _build_mixed upper tower roof
+		spawn_box(root, Vector3(cx, top - 0.3, cz), Vector3(1.2, 1.0, 1.2), 0.0, mat_roof_dark)
+		spawn_box(root, Vector3(cx, top + 2.4, cz), Vector3(0.32, 4.8, 0.32), 0.0, mat_neon_red)
+		spawn_box(root, Vector3(cx, top + 3.5, cz), Vector3(2.2, 0.32, 0.32), 0.0, mat_neon_red)
 
 # A roadside filling station on roughly one neighbourhood-shop lot in fourteen
 static func is_gas_station(b: Dictionary) -> bool:
@@ -1950,17 +1988,29 @@ func spawn_beam(parent: Node3D, a: Vector3, b: Vector3, thickness: float, mat: M
 
 func _build_skyscraper_detail(root: Node3D, w: float, d: float, h: float, fmat: Material, btype: String, lvl: int, style: int) -> void:
 	var variant: int = 0 if btype == "landmark" else (style % 4)
-	var pod_h: float = minf(9.0, h * 0.22)
+	var pod_h: float = minf(9.0, h * 0.22) if h >= 32.0 else minf(4.6, h * 0.28)
 
 	# 1. Ground-floor dark granite podium + glass lobby entrance vestibule & cantilevered canopy
 	spawn_box(root, Vector3(0, 1.8, 0), Vector3(w + 0.5, 3.6, d + 0.5), 0.0, mat_granite_dark)
-	spawn_box(root, Vector3(0, pod_h * 0.5 + 1.2, 0), Vector3(w, pod_h - 1.2, d), 0.0, fmat)
-	spawn_box(root, Vector3(0, pod_h + 0.45, 0), Vector3(w + 1.2, 0.85, d + 1.2), 0.0, mat_concrete)
+	if pod_h > 3.6:
+		spawn_box(root, Vector3(0, pod_h * 0.5 + 1.2, 0), Vector3(w, pod_h - 1.2, d), 0.0, fmat)
+	spawn_box(root, Vector3(0, pod_h + 0.45, 0), Vector3(w + 1.0, 0.75, d + 1.0), 0.0, mat_concrete)
 	# Cantilevered glass/steel lobby canopy + entrance frame
 	spawn_box(root, Vector3(0, 4.1, d * 0.5 + 1.1), Vector3(w * 0.46, 0.32, 2.4), 0.0, mat_aluminum)
 	spawn_box(root, Vector3(0, 2.0, d * 0.5 + 0.35), Vector3(w * 0.36, 3.8, 0.6), 0.0, mat_glass_blue)
 
-	# 2. Architectural Silhouette by Style
+	# Mid-rise commercial/office block (5–10 floors): clean proportional urban silhouette without fake skyscraper spires/helipads
+	if btype != "landmark" and h < 32.0:
+		var body_h := maxf(5.0, h - pod_h)
+		var sw := w * (0.94 if style % 2 == 0 else 0.90)
+		var sd := d * (0.94 if style % 2 == 0 else 0.90)
+		spawn_box(root, Vector3(0, pod_h + body_h * 0.5, 0), Vector3(sw, body_h, sd), 0.0, fmat)
+		_spawn_corner_pilasters(root, sw, sd, pod_h, body_h, mat_aluminum if style % 2 == 0 else mat_granite_dark)
+		spawn_box(root, Vector3(0, h + 0.42, 0), Vector3(sw + 0.6, 0.82, sd + 0.6), 0.0, mat_concrete)
+		_spawn_rooftop_hvac(root, sw * 0.75, sd * 0.75, h + 0.85)
+		return
+
+	# 2. Architectural Silhouette by Style (true high-rise >= 32m & landmarks)
 	if variant == 0:
 		# Art-Deco / Iconic Stepped Setback Spire Tower
 		var s1_h := h * 0.48
@@ -1974,21 +2024,24 @@ func _build_skyscraper_detail(root: Node3D, w: float, d: float, h: float, fmat: 
 		spawn_box(root, Vector3(0, h + 2.1, 0), Vector3(w * 0.38, 2.6, d * 0.38), 0.0, mat_granite_dark)
 		_spawn_rooftop_hvac(root, w * 0.62, d * 0.62, h + 0.9)
 
-		var spire_h := 24.0 if btype == "landmark" else 16.0
-		var spire := add_mesh_node(root, "Spire", make_cyl(0.10, 0.52, spire_h), mat_bridge_steel)
-		spire.position = Vector3(0, h + 3.0 + spire_h * 0.5, 0)
-		spawn_box(root, Vector3(0, h + 3.2 + spire_h, 0), Vector3(0.45, 0.45, 0.45), 0.0, mat_beacon_red)
+		if btype == "landmark" or h >= 48.0:
+			var spire_h := 24.0 if btype == "landmark" else 14.0
+			var spire := add_mesh_node(root, "Spire", make_cyl(0.10, 0.52, spire_h), mat_bridge_steel)
+			spire.position = Vector3(0, h + 3.0 + spire_h * 0.5, 0)
+			spawn_box(root, Vector3(0, h + 3.2 + spire_h, 0), Vector3(0.45, 0.45, 0.45), 0.0, mat_beacon_red)
 
 	elif variant == 1:
-		# Modern Twin-Wing Offset Glass Tower + Rooftop Helipad!
+		# Modern Twin-Wing Offset Glass Tower + Rooftop Helipad (for tall towers)
 		var main_h := h - pod_h
 		spawn_box(root, Vector3(-w * 0.10, pod_h + main_h * 0.5, -d * 0.06), Vector3(w * 0.72, main_h, d * 0.76), 0.0, fmat)
 		var wing_h := main_h * 0.72
 		spawn_box(root, Vector3(w * 0.24, pod_h + wing_h * 0.5, d * 0.14), Vector3(w * 0.44, wing_h, d * 0.56), 0.0, mat_glass_emerald)
 		spawn_box(root, Vector3(w * 0.24, pod_h + wing_h + 0.4, d * 0.14), Vector3(w * 0.48, 0.8, d * 0.60), 0.0, mat_aluminum)
 		_spawn_corner_pilasters(root, w * 0.72, d * 0.76, pod_h, main_h, mat_aluminum, Vector3(-w * 0.10, 0, -d * 0.06))
-		# Rooftop Helipad with H-Marking on Main Roof!
-		_spawn_helipad(root, Vector3(-w * 0.10, h + 0.28, -d * 0.06), minf(w, d) * 0.26)
+		if h >= 42.0:
+			_spawn_helipad(root, Vector3(-w * 0.10, h + 0.28, -d * 0.06), minf(w, d) * 0.26)
+		else:
+			_spawn_rooftop_hvac(root, w * 0.56, d * 0.56, h + 0.3)
 
 	elif variant == 2:
 		# Corporate Sloped-Crown Tower with Mechanical Penthouse & Comms Dish

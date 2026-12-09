@@ -7,7 +7,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 70
+const EXPECTED_CHECKS := 72
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -38,6 +38,7 @@ func _init() -> void:
 	stage3_diagnostics_and_transit()
 	road_craft_and_ux()
 	stage4_landscape_and_variety()
+	signs_and_city_scale()
 	ai_tools()
 	uiwang_map()
 	newyork_map()
@@ -734,4 +735,52 @@ func stage4_landscape_and_variety() -> void:
 		n2.free()
 	check("stage4.building_meshes", mesh_ok, "5 types x (normal + mobile_simple)")
 	TerrainField.reset_edits()
+
+# Sign anchoring & city-scale skyscraper balance regression checks
+func signs_and_city_scale() -> void:
+	# 1) Verify Korean vertical signs are strictly anchored to actual podium/wall heights & Z planes (zero floating)
+	var bb := BuildingBuilder.new()
+	bb.particles_enabled = false
+	var anchor_ok := true
+	var checked_labels := 0
+	for spec in [
+		["com_low", 14.6, 14.6, 8.0, 9.8, 14.6 * 0.5],
+		["mixed", 22.6, 22.6, 38.0, 8.0, 22.6 * 0.43 + 1.0],
+		["com_high", 22.6, 22.6, 52.0, 9.0, 22.6 * 0.46 + 1.0]
+	]:
+		var b := {"id": 202, "type": spec[0], "pos": Vector3.ZERO, "yaw": 0.0, "w": spec[1], "d": spec[2], "h": spec[3],
+			"level": 3, "style": 1, "status": "active", "zoned": true, "name": ""}
+		var n := bb.build_building(b)
+		var lbs := n.find_children("*", "Label3D", true, false)
+		if lbs.is_empty():
+			anchor_ok = false
+		for c in lbs:
+			var lb: Label3D = c as Label3D
+			checked_labels += 1
+			if lb.position.y > float(spec[4]) or lb.position.y < 2.0 or lb.position.z > float(spec[5]):
+				anchor_ok = false
+		n.free()
+	check("signs.wall_anchored", anchor_ok and checked_labels >= 6, "labels=%d" % checked_labels)
+
+	# 2) Verify city-scale economic gating: small town stays mid-rise; large city unlocks true high-rise skyline
+	var sim := CitySimulation.new()
+	sim._reset_state()
+	sim.state["population"] = 3500
+	var b_com := sim._make_building("com_high", Vector3(TerrainField.WORLD_CENTER, 0, TerrainField.WORLD_CENTER), 0.0, 1)
+	b_com["zoned"] = true; b_com["hmul"] = 1.0
+	var b_off := sim._make_building("office", Vector3(TerrainField.WORLD_CENTER, 0, TerrainField.WORLD_CENTER), 0.0, 1)
+	b_off["zoned"] = true; b_off["hmul"] = 1.0
+	sim._apply_level_stats(b_com)
+	sim._apply_level_stats(b_off)
+	var small_com_tgt := sim._target_level(b_com, 75.0)
+	var small_off_tgt := sim._target_level(b_off, 75.0)
+	var hint_small := sim.level_gate_hint(b_com)
+	sim.state["population"] = 26000
+	var big_com_tgt := sim._target_level(b_com, 75.0)
+	var big_off_tgt := sim._target_level(b_off, 75.0)
+	var zone_order_ok: bool = CitySimulation.ZONE_MS[ZoneGrid.Zone.COM_HIGH] == 4 and CitySimulation.ZONE_MS[ZoneGrid.Zone.MIXED] == 4 and CitySimulation.ZONE_MS[ZoneGrid.Zone.OFFICE] == 5
+	check("balance.city_scale_skyline",
+		float(b_com["h"]) <= 20.0 and float(b_off["h"]) <= 24.0 and small_com_tgt == 1 and small_off_tgt == 1 and big_com_tgt == 3 and big_off_tgt == 3 and hint_small != "" and zone_order_ok,
+		"lv1_h=%.0f/%.0f small=%d/%d big=%d/%d" % [float(b_com["h"]), float(b_off["h"]), small_com_tgt, small_off_tgt, big_com_tgt, big_off_tgt])
+
 
