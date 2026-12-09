@@ -7,7 +7,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 72
+const EXPECTED_CHECKS := 74
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -32,6 +32,7 @@ func _init() -> void:
 	commute()
 	dust_scenario()
 	save_roundtrip()
+	backup_and_restore()
 	stage1_controls()
 	audio_synth()
 	mobile_large_city()
@@ -783,4 +784,47 @@ func signs_and_city_scale() -> void:
 		float(b_com["h"]) <= 20.0 and float(b_off["h"]) <= 24.0 and small_com_tgt == 1 and small_off_tgt == 1 and big_com_tgt == 3 and big_off_tgt == 3 and hint_small != "" and zone_order_ok,
 		"lv1_h=%.0f/%.0f small=%d/%d big=%d/%d" % [float(b_com["h"]), float(b_off["h"]), small_com_tgt, small_off_tgt, big_com_tgt, big_off_tgt])
 
+# Save backup / restore (MV3D1 clipboard code + external .mvsave file export/import)
+func backup_and_restore() -> void:
+	var sim := demo()
+	sim.state["unlock_all"] = true
+	sim.state["city_name"] = "백업도시"
+	run_days(sim, 0.5)
+	sim.create_district(sim.buildings[8]["pos"], 90.0, "백업동")
+	var extra_in := {"light": 2, "speed": 2.0}
 
+	# 1) Clipboard backup code roundtrip + whitespace tolerance + invalid input rejection
+	var code := SaveSystem.export_code(sim, extra_in)
+	var wrapped := code.substr(0, 64) + "\n  " + code.substr(64, 64) + "\r\n" + code.substr(128)
+	var st := SaveSystem.stage_code_to_slot(wrapped, "ci_backup_code")
+	var s2 := CitySimulation.new()
+	var ex2 := {}
+	var lerr := SaveSystem.load_into(s2, "ci_backup_code", ex2) if bool(st.get("ok", false)) else "stage_fail"
+	var bad1 := SaveSystem.stage_code_to_slot("NOT_A_CODE", "ci_backup_code")
+	var bad2 := SaveSystem.stage_code_to_slot("MV3D1:@@@not_gzip@@@", "ci_backup_code")
+	# Invalid imports must not clobber existing valid staged slot
+	var still_ok := not SaveSystem.info("ci_backup_code").is_empty()
+	SaveSystem.delete("ci_backup_code")
+	check("backup.code_roundtrip",
+		code.begins_with(SaveSystem.CODE_PREFIX) and bool(st.get("ok", false)) and (lerr == "" or lerr == "OK_TERRAIN")
+		and s2.buildings.size() == sim.buildings.size() and str(s2.state["city_name"]) == "백업도시"
+		and not s2.districts.find_by_name("백업동").is_empty() and int(ex2.get("light", -1)) == 2
+		and not bool(bad1.get("ok", true)) and not bool(bad2.get("ok", true)) and still_ok,
+		"code_kb=%d b=%d" % [int(ceil(float(code.length()) / 1024.0)), s2.buildings.size()])
+
+	# 2) External .mvsave file export & import roundtrip
+	var tmp_file := "/tmp/mv_ci_backup.mvsave"
+	var eerr := SaveSystem.export_to_file(sim, tmp_file, extra_in)
+	var stf := SaveSystem.stage_file_to_slot(tmp_file, "ci_backup_file")
+	var s3 := CitySimulation.new()
+	var ex3 := {}
+	var lerr3 := SaveSystem.load_into(s3, "ci_backup_file", ex3) if bool(stf.get("ok", false)) else "stage_fail"
+	var bad_file := SaveSystem.stage_file_to_slot("/tmp/mv_ci_missing_file.mvsave", "ci_backup_file")
+	SaveSystem.delete("ci_backup_file")
+	if FileAccess.file_exists(tmp_file):
+		DirAccess.remove_absolute(tmp_file)
+	check("backup.file_roundtrip",
+		eerr == "" and bool(stf.get("ok", false)) and (lerr3 == "" or lerr3 == "OK_TERRAIN")
+		and s3.buildings.size() == sim.buildings.size() and str(s3.state["city_name"]) == "백업도시"
+		and int(ex3.get("light", -1)) == 2 and not bool(bad_file.get("ok", true)),
+		"b=%d" % s3.buildings.size())

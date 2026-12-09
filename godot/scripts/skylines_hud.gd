@@ -37,6 +37,10 @@ signal road_bulldoze_requested(sid: int)
 signal transit_line_focus_requested(pos: Vector3)
 signal transit_changed_ui
 signal relocate_building_requested(bid: int)
+signal backup_file_export_requested
+signal backup_file_import_requested(path: String)
+signal backup_code_copy_requested
+signal backup_code_import_requested(code: String)
 var audio: GameAudio
 var _audio_sliders := {}
 var _audio_mute: CheckButton
@@ -46,6 +50,11 @@ var _budget_rows := {}
 var _budget_total: Label
 var _budget_sync := false
 var _econ_set_tab: Callable
+var _backup_modal: PanelContainer
+var _backup_code_edit: TextEdit
+var _backup_status: Label
+var _backup_file_list: VBoxContainer
+var _backup_dir_lbl: Label
 
 # Menu sliders follow the loaded audio settings
 func sync_audio() -> void:
@@ -578,6 +587,7 @@ func _build_ui() -> void:
 	_build_scenario_panels()
 	_build_tutorial_panel()
 	_build_menu_panel()
+	_build_backup_modal()
 	_build_inspector()
 	_build_touch_bar()
 
@@ -1802,6 +1812,37 @@ func _build_menu_panel() -> void:
 		_style_btn(bl, BTN_BG)
 		bl.pressed.connect(func(): load_requested.emit(sl))
 		row.add_child(bl)
+	vb.add_child(_label("세이브 백업 · 복원 (재설치 · 기기 이동 대비)", 12, Color(0.70, 0.88, 1.0)))
+	var bhint := _label("현재 도시를 외부 파일(.mvsave)이나 백업 코드로 보관·복원합니다.", 11, TEXT_DIM)
+	bhint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bhint.custom_minimum_size.x = 320
+	vb.add_child(bhint)
+	var b_row1 := HBoxContainer.new()
+	b_row1.add_theme_constant_override("separation", 6)
+	vb.add_child(b_row1)
+	var b_exp_f := Button.new(); b_exp_f.text = "파일 내보내기"; b_exp_f.custom_minimum_size = Vector2(0, 32)
+	b_exp_f.size_flags_horizontal = Control.SIZE_EXPAND_FILL; b_exp_f.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_exp_f, Color(0.10, 0.36, 0.54))
+	b_exp_f.pressed.connect(func(): backup_file_export_requested.emit())
+	b_row1.add_child(b_exp_f)
+	var b_imp_f := Button.new(); b_imp_f.text = "파일 불러오기"; b_imp_f.custom_minimum_size = Vector2(0, 32)
+	b_imp_f.size_flags_horizontal = Control.SIZE_EXPAND_FILL; b_imp_f.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_imp_f, BTN_BG)
+	b_imp_f.pressed.connect(func(): backup_file_import_requested.emit(""))
+	b_row1.add_child(b_imp_f)
+	var b_row2 := HBoxContainer.new()
+	b_row2.add_theme_constant_override("separation", 6)
+	vb.add_child(b_row2)
+	var b_exp_c := Button.new(); b_exp_c.text = "백업 코드 복사"; b_exp_c.custom_minimum_size = Vector2(0, 32)
+	b_exp_c.size_flags_horizontal = Control.SIZE_EXPAND_FILL; b_exp_c.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_exp_c, Color(0.08, 0.40, 0.30))
+	b_exp_c.pressed.connect(func(): backup_code_copy_requested.emit())
+	b_row2.add_child(b_exp_c)
+	var b_imp_c := Button.new(); b_imp_c.text = "백업 관리 · 복원"; b_imp_c.custom_minimum_size = Vector2(0, 32)
+	b_imp_c.size_flags_horizontal = Control.SIZE_EXPAND_FILL; b_imp_c.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_imp_c, Color(0.22, 0.28, 0.42))
+	b_imp_c.pressed.connect(func(): _menu_panel.visible = false; show_backup_modal())
+	b_row2.add_child(b_imp_c)
 	vb.add_child(_label("그래픽 품질 (낮음: 대규모 도시 최적화 · 그림자 끄기)" if _touch_ui else "그래픽 품질 (최고: SDFGI 전역 조명)", 12, Color(0.70, 0.88, 1.0)))
 	var qh := HBoxContainer.new()
 	qh.add_theme_constant_override("separation", 4)
@@ -1897,8 +1938,9 @@ func toast(text: String) -> void:
 
 func _toggle_panel(p: Control) -> void:
 	var show := not p.visible
-	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel]:
-		other.visible = false
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _backup_modal]:
+		if other != null:
+			other.visible = false
 	p.visible = show
 	if p == _policy_panel and show:
 		_refresh_policies()
@@ -2212,7 +2254,7 @@ func hide_tutorial() -> void:
 
 func close_panels() -> bool:
 	var any := false
-	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _result_panel, _ms_popup]:
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _result_panel, _ms_popup, _backup_modal]:
 		if other != null and other.visible:
 			any = true
 		if other != null:
@@ -2789,3 +2831,173 @@ func show_milestone_popup(idx: int) -> void:
 	_ms_popup.visible = true
 	_fit_panel(_ms_popup, get_viewport().get_visible_rect().size)
 
+# ---------------------------------------------------------------------------
+# Save Backup & Restore modal (clipboard code + .mvsave files)
+# ---------------------------------------------------------------------------
+func _build_backup_modal() -> void:
+	_backup_modal = _panel(Color(0.06, 0.09, 0.14, 0.96), 14, 16)
+	_backup_modal.set_anchors_preset(Control.PRESET_CENTER)
+	_backup_modal.offset_left = -280; _backup_modal.offset_right = 280; _backup_modal.offset_top = -255; _backup_modal.offset_bottom = 255
+	_backup_modal.visible = false
+	_root.add_child(_reg(_backup_modal))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 8)
+	_backup_modal.add_child(vb)
+
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 8)
+	vb.add_child(head)
+	var title := _label("세이브 백업 · 복원", 17, Color(0.70, 0.90, 1.0))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var x := _icon_btn("bulldoze", Vector2(28, 28), "닫기", Color(0.5, 0.16, 0.18))
+	x.pressed.connect(hide_backup_modal)
+	head.add_child(x)
+
+	var intro := _label("앱을 삭제하거나 기기를 바꿀 때도 도시를 잃지 않도록 백업 코드나 .mvsave 파일로 저장·복원할 수 있습니다.", 11, TEXT_DIM)
+	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	intro.custom_minimum_size.x = 500
+	vb.add_child(intro)
+	vb.add_child(HSeparator.new())
+
+	# Section 1: Clipboard backup code (works permission-free on Android & PC)
+	vb.add_child(_label("1. 백업 코드 (안드로이드 · PC 공통 · 메모장/카톡에 보관 가능)", 12, Color(0.58, 0.94, 0.78)))
+	_backup_code_edit = TextEdit.new()
+	_backup_code_edit.custom_minimum_size = Vector2(500, 92)
+	_backup_code_edit.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	_backup_code_edit.placeholder_text = "복원할 MV3D1:... 백업 코드를 여기에 붙여넣으세요"
+	_backup_code_edit.add_theme_font_size_override("font_size", 11)
+	var edit_sb := StyleBoxFlat.new()
+	edit_sb.bg_color = Color(0.04, 0.06, 0.10, 0.95)
+	edit_sb.border_color = Color(0.24, 0.34, 0.48)
+	edit_sb.set_border_width_all(1)
+	edit_sb.set_corner_radius_all(6)
+	edit_sb.set_content_margin_all(6)
+	_backup_code_edit.add_theme_stylebox_override("normal", edit_sb)
+	vb.add_child(_backup_code_edit)
+
+	var crow := HBoxContainer.new()
+	crow.add_theme_constant_override("separation", 6)
+	vb.add_child(crow)
+	var b_copy := Button.new(); b_copy.text = "현재 도시 코드 복사"; b_copy.custom_minimum_size = Vector2(0, 32)
+	b_copy.size_flags_horizontal = Control.SIZE_EXPAND_FILL; b_copy.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_copy, Color(0.08, 0.40, 0.30))
+	b_copy.pressed.connect(func(): backup_code_copy_requested.emit())
+	crow.add_child(b_copy)
+	var b_paste := Button.new(); b_paste.text = "클립보드 붙여넣기"; b_paste.custom_minimum_size = Vector2(0, 32)
+	b_paste.size_flags_horizontal = Control.SIZE_EXPAND_FILL; b_paste.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_paste, Color(0.14, 0.34, 0.52))
+	b_paste.pressed.connect(func():
+		var clip := DisplayServer.clipboard_get().strip_edges()
+		if clip.is_empty():
+			set_backup_status("클립보드가 비어 있습니다.", true)
+		else:
+			_backup_code_edit.text = clip
+			var kb := maxi(1, int(ceil(float(clip.length()) / 1024.0)))
+			var valid := clip.replace(" ", "").replace("\n", "").replace("\r", "").begins_with(SaveSystem.CODE_PREFIX)
+			set_backup_status("클립보드에서 %d KB 불러옴%s — '코드로 복원'을 누르세요." % [kb, "" if valid else " (주의: MV3D1: 형식 아님)"], not valid)
+	)
+	crow.add_child(b_paste)
+	var b_apply := Button.new(); b_apply.text = "코드로 복원"; b_apply.custom_minimum_size = Vector2(110, 32)
+	b_apply.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_apply, ACCENT)
+	b_apply.pressed.connect(func(): backup_code_import_requested.emit(_backup_code_edit.text))
+	crow.add_child(b_apply)
+
+	_backup_status = _label("", 11, Color(0.65, 0.90, 0.72))
+	_backup_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_backup_status.custom_minimum_size.x = 500
+	vb.add_child(_backup_status)
+	vb.add_child(HSeparator.new())
+
+	# Section 2: Backup .mvsave files
+	var fhead := HBoxContainer.new()
+	fhead.add_theme_constant_override("separation", 6)
+	vb.add_child(fhead)
+	var flbl := _label("2. 백업 파일 (.mvsave)", 12, Color(0.70, 0.88, 1.0))
+	flbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	fhead.add_child(flbl)
+	var b_exp := Button.new(); b_exp.text = "파일 내보내기"; b_exp.custom_minimum_size = Vector2(104, 28)
+	b_exp.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_exp, Color(0.10, 0.36, 0.54))
+	b_exp.pressed.connect(func(): backup_file_export_requested.emit())
+	fhead.add_child(b_exp)
+	if not _touch_ui:
+		var b_browse := Button.new(); b_browse.text = "파일 선택…"; b_browse.custom_minimum_size = Vector2(92, 28)
+		b_browse.focus_mode = Control.FOCUS_NONE
+		_style_btn(b_browse, BTN_BG)
+		b_browse.pressed.connect(func(): backup_file_import_requested.emit(""))
+		fhead.add_child(b_browse)
+
+	_backup_dir_lbl = _label("", 10, Color(0.55, 0.66, 0.78))
+	_backup_dir_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_backup_dir_lbl.custom_minimum_size.x = 500
+	vb.add_child(_backup_dir_lbl)
+
+	var fsc := ScrollContainer.new()
+	fsc.custom_minimum_size = Vector2(500, 140)
+	fsc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	fsc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vb.add_child(fsc)
+	_backup_file_list = VBoxContainer.new()
+	_backup_file_list.add_theme_constant_override("separation", 5)
+	_backup_file_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	fsc.add_child(_backup_file_list)
+
+func show_backup_modal() -> void:
+	if _backup_modal == null:
+		return
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel]:
+		if other != null:
+			other.visible = false
+	set_backup_status("", false)
+	refresh_backup_files()
+	_backup_modal.visible = true
+	_fit_panel(_backup_modal, get_viewport().get_visible_rect().size)
+
+func hide_backup_modal() -> void:
+	if _backup_modal != null:
+		_backup_modal.visible = false
+
+func set_backup_status(msg: String, is_err: bool = false) -> void:
+	if _backup_status == null:
+		return
+	_backup_status.text = msg
+	_backup_status.add_theme_color_override("font_color", Color(1.0, 0.56, 0.52) if is_err else Color(0.60, 0.94, 0.72))
+
+func refresh_backup_files() -> void:
+	if _backup_file_list == null:
+		return
+	if _backup_dir_lbl != null:
+		_backup_dir_lbl.text = "백업 폴더: %s" % SaveSystem.backup_dir()
+	for ch in _backup_file_list.get_children():
+		_backup_file_list.remove_child(ch)
+		ch.queue_free()
+	var files := SaveSystem.list_backup_files()
+	if files.is_empty():
+		var empty_l := _label("저장된 .mvsave 백업 파일이 없습니다. 위 '파일 내보내기' 또는 '현재 도시 코드 복사'로 백업해 두세요.", 11, TEXT_DIM)
+		empty_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		empty_l.custom_minimum_size.x = 470
+		_backup_file_list.add_child(empty_l)
+		return
+	for item in files:
+		var rec: Dictionary = item
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		_backup_file_list.add_child(row)
+		var dt := Time.get_datetime_dict_from_unix_time(int(rec["saved_at"]) + 9 * 3600)
+		var kb := maxi(1, int(ceil(float(int(rec["bytes"])) / 1024.0)))
+		var lbl := _label("%s · 인구 %s · %d일차 (v%s · %02d/%02d %02d:%02d · %d KB)\n  %s" % [
+			str(rec["city"]), _fmt_num(int(rec["population"])), int(rec["day"]),
+			str(rec["version"]), int(dt["month"]), int(dt["day"]), int(dt["hour"]), int(dt["minute"]), kb,
+			str(rec["name"])
+		], 11, Color(0.86, 0.92, 0.98))
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.custom_minimum_size.x = 380
+		row.add_child(lbl)
+		var fpath: String = str(rec["path"])
+		var br := Button.new(); br.text = "복원"; br.custom_minimum_size = Vector2(56, 30); br.focus_mode = Control.FOCUS_NONE
+		_style_btn(br, Color(0.14, 0.44, 0.64))
+		br.pressed.connect(func(): backup_file_import_requested.emit(fpath))
+		row.add_child(br)

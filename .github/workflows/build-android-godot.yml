@@ -19,6 +19,9 @@ jobs:
     env:
       GODOT_VERSION: 4.3-stable
       GODOT_TPL_DIR: 4.3.stable
+      # Pinned SHA-256 digest of the persistent release signing certificate (v1.13.0+).
+      # Changing this breaks in-place Android updates for all existing players.
+      EXPECTED_CERT_SHA256: db2e540a8d9421deb7af50cba1e0da9d593ce06a6b5e81c4b490b8579b10021d
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -70,9 +73,13 @@ jobs:
             ALIAS="${KS_ALIAS:-metroville}"
             echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=$ALIAS" >> "$GITHUB_ENV"
             echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "HAS_PERSISTENT_KEY=1" >> "$GITHUB_ENV"
             echo "Using persistent release keystore from repository secrets"
+          elif [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
+            echo "::error title=Missing persistent release keystore::ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets are required on main so updates over existing installs keep working."
+            exit 1
           else
-            echo "::warning title=Ephemeral signing key::ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD secrets are not set. This APK is signed with a throw-away key and CANNOT update an existing install."
+            echo "::warning title=Ephemeral signing key::ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD secrets are not set. This non-main APK is signed with a throw-away key and CANNOT update an existing install."
             keytool -genkeypair -v \
               -keystore /tmp/keys/metroville-release.keystore \
               -alias metroville \
@@ -81,6 +88,7 @@ jobs:
               -dname "CN=Metroville 3D,O=Metroville Studio,C=KR"
             echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=metroville" >> "$GITHUB_ENV"
             echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=metroville3d" >> "$GITHUB_ENV"
+            echo "HAS_PERSISTENT_KEY=0" >> "$GITHUB_ENV"
           fi
 
           cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<EOF
@@ -129,8 +137,23 @@ jobs:
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER=$(find "$SDK_DIR/build-tools" -name "apksigner" | sort -V | tail -n 1)
           echo "Verifying APK signature with $APKSIGNER"
-          "$APKSIGNER" verify --verbose --print-certs "$APK" | grep -v "^Verified using v[34]" || true
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK")
+          printf '%s\n' "$VERIFY_OUT" | grep -v "^Verified using v[34]" || true
           "$APKSIGNER" verify "$APK"
+
+          ACTUAL_SHA=$(printf '%s\n' "$VERIFY_OUT" | grep -oP 'certificate SHA-256 digest:\s*\K[0-9a-fA-F]{64}' | head -n 1 | tr '[:upper:]' '[:lower:]')
+          if [ -z "$ACTUAL_SHA" ]; then
+            echo "::error title=Signing verification failed::Could not extract certificate SHA-256 digest from apksigner output."
+            exit 1
+          fi
+          echo "APK signing certificate SHA-256: $ACTUAL_SHA"
+          if [ "${HAS_PERSISTENT_KEY:-0}" = "1" ] || [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
+            if [ "$ACTUAL_SHA" != "$EXPECTED_CERT_SHA256" ]; then
+              echo "::error title=Signing key fingerprint mismatch::APK cert SHA-256 ($ACTUAL_SHA) does not match expected persistent release key ($EXPECTED_CERT_SHA256). Aborting release to protect in-place updates."
+              exit 1
+            fi
+            echo "Verified persistent release signing key fingerprint lock (OK)"
+          fi
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4

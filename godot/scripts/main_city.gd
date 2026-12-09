@@ -91,6 +91,8 @@ var _zones_dirty: bool = false
 var _busy: bool = true        # startup or a world rebuild in progress: simulation and input paused
 var _booting: bool = true
 var _load_gen: int = 0
+var _backup_file_dialog: FileDialog
+var _backup_dialog_mode: String = ""
 # MV_PROFILE=1: per-section frame cost report every 5 s (--speed=N also sets the sim speed for profiling)
 var _prof: bool = OS.has_environment("MV_PROFILE")
 var _prof_acc: Dictionary = {}
@@ -244,6 +246,10 @@ func _ready() -> void:
 			hud.show_milestone_popup(idx)
 	)
 	hud.load_requested.connect(_load_slot)
+	hud.backup_file_export_requested.connect(_on_backup_file_export)
+	hud.backup_file_import_requested.connect(_on_backup_file_import)
+	hud.backup_code_copy_requested.connect(_on_backup_code_copy)
+	hud.backup_code_import_requested.connect(_on_backup_code_import)
 	hud.map_mode_toggled.connect(func(): _set_map_mode(not _map_mode))
 	hud.scenario_requested.connect(_start_scenario)
 	hud.tutorial_requested.connect(_start_tutorial)
@@ -2020,12 +2026,14 @@ func _map_click(pos: Vector3) -> void:
 # ---------------------------------------------------------------------------
 # Save / load
 # ---------------------------------------------------------------------------
-func _save_slot(slot: String, silent: bool = false) -> void:
-	var extra := {
+func _save_extra() -> Dictionary:
+	return {
 		"cam": [cam.target.x, cam.target.y, cam.target.z, cam.yaw_deg, cam.pitch_deg, cam.distance],
 		"light": _light_mode, "speed": _speed_mult
 	}
-	var err := SaveSystem.save(sim, slot, extra)
+
+func _save_slot(slot: String, silent: bool = false) -> void:
+	var err := SaveSystem.save(sim, slot, _save_extra())
 	if err != "":
 		hud.toast(err)
 	elif not silent:
@@ -2056,6 +2064,118 @@ func _load_slot(slot: String) -> void:
 	_set_speed(float(extra.get("speed", 1.0)))
 	_autosave_t = 0.0
 	hud.toast("불러오기 완료: %s%s" % [sim.state["city_name"], " (지형이 바뀐 이전 버전 세이브입니다)" if err == "OK_TERRAIN" else ""])
+
+func _ensure_backup_dialog() -> void:
+	if _backup_file_dialog != null:
+		return
+	_backup_file_dialog = FileDialog.new()
+	_backup_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
+	_backup_file_dialog.use_native_dialog = false
+	_backup_file_dialog.filters = PackedStringArray(["*.mvsave ; Metroville 3D 세이브 파일"])
+	_backup_file_dialog.size = Vector2i(740, 480)
+	_backup_file_dialog.file_selected.connect(_on_backup_file_chosen)
+	hud.add_child(_backup_file_dialog)
+
+func _on_backup_file_export() -> void:
+	if is_mobile():
+		var res := SaveSystem.export_backup_file(sim, _save_extra())
+		if not bool(res.get("ok", false)):
+			var err := str(res.get("error", "파일 내보내기 실패"))
+			hud.toast(err)
+			hud.set_backup_status(err, true)
+			audio.play("error")
+			return
+		var kb := maxi(1, int(ceil(float(int(res.get("bytes", 0))) / 1024.0)))
+		var p := str(res.get("path", ""))
+		var msg := "백업 파일 저장 완료 (%d KB): %s" % [kb, p]
+		if not bool(res.get("shared", false)):
+			msg += " — 앱 삭제 대비로 '백업 코드 복사'도 함께 보관하세요"
+		hud.toast(msg)
+		hud.set_backup_status(msg, false)
+		hud.refresh_backup_files()
+		audio.play("coin")
+		return
+	_ensure_backup_dialog()
+	_backup_dialog_mode = "export"
+	_backup_file_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	_backup_file_dialog.title = "세이브 파일 내보내기 (.mvsave)"
+	_backup_file_dialog.current_dir = SaveSystem.backup_dir()
+	_backup_file_dialog.current_file = SaveSystem.suggested_filename(sim)
+	_backup_file_dialog.popup_centered()
+
+func _on_backup_file_import(path: String) -> void:
+	if not path.is_empty():
+		_import_backup_file_now(path)
+		return
+	if is_mobile():
+		hud.show_backup_modal()
+		return
+	_ensure_backup_dialog()
+	_backup_dialog_mode = "import"
+	_backup_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	_backup_file_dialog.title = "세이브 파일 불러오기 (.mvsave)"
+	_backup_file_dialog.current_dir = SaveSystem.backup_dir()
+	_backup_file_dialog.current_file = ""
+	_backup_file_dialog.popup_centered()
+
+func _on_backup_file_chosen(path: String) -> void:
+	if _backup_dialog_mode == "export":
+		var err := SaveSystem.export_to_file(sim, path, _save_extra())
+		if err != "":
+			hud.toast(err)
+			hud.set_backup_status(err, true)
+			audio.play("error")
+		else:
+			var target := path if path.to_lower().ends_with(SaveSystem.EXT) else path + SaveSystem.EXT
+			var kb := maxi(1, int(ceil(float(FileAccess.get_file_as_bytes(target).size()) / 1024.0)))
+			var msg := "백업 파일 내보내기 완료 (%d KB): %s" % [kb, target.get_file()]
+			hud.toast(msg)
+			hud.set_backup_status(msg, false)
+			hud.refresh_backup_files()
+			audio.play("coin")
+	elif _backup_dialog_mode == "import":
+		_import_backup_file_now(path)
+
+func _import_backup_file_now(path: String) -> void:
+	var res := SaveSystem.stage_file_to_slot(path, SaveSystem.IMPORT_SLOT)
+	if not bool(res.get("ok", false)):
+		var err := str(res.get("error", "세이브 파일을 불러올 수 없습니다"))
+		hud.toast(err)
+		hud.set_backup_status(err, true)
+		audio.play("error")
+		return
+	hud.hide_backup_modal()
+	_load_slot(SaveSystem.IMPORT_SLOT)
+	hud.refresh_save_slots()
+	audio.play("milestone")
+
+func _on_backup_code_copy() -> void:
+	var code := SaveSystem.export_code(sim, _save_extra())
+	if code.is_empty():
+		var err := "백업 코드 생성에 실패했습니다"
+		hud.toast(err)
+		hud.set_backup_status(err, true)
+		audio.play("error")
+		return
+	DisplayServer.clipboard_set(code)
+	var kb := maxi(1, int(ceil(float(code.length()) / 1024.0)))
+	var msg := "백업 코드가 클립보드에 복사되었습니다 (%d KB) — 메모장·카톡 등에 붙여넣어 보관하세요" % kb
+	hud.toast(msg)
+	hud.set_backup_status(msg, false)
+	audio.play("coin")
+
+func _on_backup_code_import(code: String) -> void:
+	var res := SaveSystem.stage_code_to_slot(code, SaveSystem.IMPORT_SLOT)
+	if not bool(res.get("ok", false)):
+		var err := str(res.get("error", "백업 코드를 복원할 수 없습니다"))
+		hud.toast(err)
+		hud.set_backup_status(err, true)
+		audio.play("error")
+		return
+	hud.hide_backup_modal()
+	_load_slot(SaveSystem.IMPORT_SLOT)
+	hud.refresh_save_slots()
+	audio.play("milestone")
 
 # ---------------------------------------------------------------------------
 # Graphics quality presets (engine feature toggles) & reflection probe
@@ -2522,6 +2642,14 @@ func _parse_cli_screenshot_args() -> void:
 				var msc := hud._menu_panel.get_child(0) as ScrollContainer
 				get_tree().create_timer(0.4).timeout.connect(func(): msc.scroll_vertical = 640)
 				audio.play("milestone")
+			"--preset=backup_menu":
+				hud._toggle_panel(hud._menu_panel)
+				var bmsc := hud._menu_panel.get_child(0) as ScrollContainer
+				get_tree().create_timer(0.3).timeout.connect(func(): bmsc.scroll_vertical = 500)
+				_speed_mult = 0.0
+			"--preset=backup":
+				hud.show_backup_modal()
+				_speed_mult = 0.0
 			"--preset=budget":
 				sim.set_budget("power", 0.8)
 				sim.set_budget("police", 1.25)
