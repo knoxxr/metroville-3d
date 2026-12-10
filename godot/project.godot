@@ -6,15 +6,16 @@ config_version=5
 [application]
 
 config/name="Metroville 3D"
-config/version="1.21.0"
+config/version="1.21.1"
 config/description="Photorealistic 3D City Builder powered by Godot 4.3"
 run/main_scene="res://scenes/MainCity.tscn"
 config/features=PackedStringArray("4.3", "Forward Plus")
 config/icon="res://icon.svg"
-boot_splash/bg_color=Color(0.0196, 0.0314, 0.0627, 1)
+boot_splash/bg_color=Color(0.0196, 0.0392, 0.0863, 1)
 boot_splash/image="res://assets/splash.png"
 boot_splash/fullsize=true
 boot_splash/use_filter=true
+boot_splash/stretch_mode=2
 
 [display]
 

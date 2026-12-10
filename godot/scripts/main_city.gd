@@ -2672,6 +2672,8 @@ func _parse_cli_screenshot_args() -> void:
 				var tz := TerrainField.WORLD_CENTER + float(v[1])
 				cam.target = Vector3(tx, TerrainField.sample_height(tx, tz), tz)
 				cam.yaw_deg = float(v[2]); cam.pitch_deg = float(v[3]); cam.distance = float(v[4])
+		if arg == "--nohud":
+			hud.visible = false
 		if arg == "--drawprobe":
 			_drawprobe_i = 0
 		if arg.begins_with("--hide="):   # profiling: hide renderer layers by node name ("labels" = Label3D signs)
@@ -2692,6 +2694,63 @@ func _parse_cli_screenshot_args() -> void:
 			sim.state["snow"] = 0.9 if (mo == 12 or mo <= 2) else 0.0
 			sim.run_tick(0.0)
 		match arg:
+			"--preset=splash_sunset":
+				hud.visible = false
+				sim.state["day"] = 105
+				sim.state["snow"] = 0.0
+				sim.state["rain"] = 0.0
+				sim.state["pm25"] = 6.0
+				sim.state["unlock_all"] = true
+				sim.state["treasury"] = 2000000
+				_light_mode = LightPreset.SUNSET
+				_apply_lighting()
+				# Cinema-grade golden twilight: deep royal-indigo zenith melting into amber-coral sunset
+				sky_mat.set_shader_parameter("zenith_color", Color(0.07, 0.15, 0.36))
+				sky_mat.set_shader_parameter("horizon_color", Color(1.0, 0.54, 0.27))
+				sky_mat.set_shader_parameter("sun_glow_color", Color(1.0, 0.72, 0.36))
+				sky_mat.set_shader_parameter("cloud_lit_color", Color(1.0, 0.78, 0.56))
+				sky_mat.set_shader_parameter("cloud_shadow_color", Color(0.24, 0.22, 0.38))
+				sky_mat.set_shader_parameter("cloud_coverage", 0.56)
+				water_mat.set_shader_parameter("sky_reflect_color", Color(0.95, 0.56, 0.34))
+				renderer.set_night_factor(0.76)
+				RenderingServer.global_shader_parameter_set("city_night", 0.82)
+				_weather_t = -999.0
+				var cx := TerrainField.WORLD_CENTER
+				var cz := TerrainField.WORLD_CENTER
+				# Lush spring cherry blossoms along the downtown waterfront promenade
+				sim.plant_trees(Vector3(cx - 115.0, 24.0, cz - 35.0), 75.0, 2)
+				sim.plant_trees(Vector3(cx - 115.0, 24.0, cz + 65.0), 75.0, 2)
+				renderer.rebuild_landscape(sim)
+				cam.set_process(false)
+				cam.fov = 44.0
+				cam.near = 2.0
+				cam.global_position = Vector3(cx + 158.0, 60.0, cz + 106.0)
+				cam.look_at(Vector3(cx - 210.0, 88.0, cz - 14.0), Vector3.UP)
+				_speed_mult = 0.0
+			"--preset=splash_day":
+				hud.visible = false
+				sim.state["day"] = 105
+				sim.state["snow"] = 0.0
+				sim.state["rain"] = 0.0
+				sim.state["pm25"] = 8.0
+				_light_mode = LightPreset.DAY
+				_apply_lighting()
+				_weather_t = -999.0
+				var cx2 := TerrainField.WORLD_CENTER
+				var cz2 := TerrainField.WORLD_CENTER
+				cam.set_process(false)
+				cam.fov = 44.0
+				cam.near = 2.0
+				cam.global_position = Vector3(cx2 + 185.0, 74.0, cz2 + 150.0)
+				cam.look_at(Vector3(cx2 - 210.0, 72.0, cz2 + 5.0), Vector3.UP)
+				_speed_mult = 0.0
+			"--preset=splash_loading":
+				loading.reset("도시 시뮬레이션 및 3D 도로망 구성 중…")
+				loading.set_progress(0.68, "도시 시뮬레이션 및 3D 도로망 구성 중…")
+				loading._shown = 0.68
+				loading._layout_bar()
+				loading.visible = true
+				_speed_mult = 0.0
 			"--preset=policy":
 				sim.state["unlock_all"] = true
 				sim.set_policy("recycling", true)
@@ -3223,7 +3282,8 @@ func _parse_cli_screenshot_args() -> void:
 				cam.target = Vector3(cx - 175.0, 24.0, cz + 40.0)
 				cam.yaw_deg = 30.0; cam.pitch_deg = 38.0; cam.distance = 300.0
 				hud.select_tool_external("zoning")
-	cam.snap_immediately()
+	if cam.is_processing():
+		cam.snap_immediately()
 
 # ---------------------------------------------------------------------------
 # Scripted input play-test (drives the real mouse event path) — used by CI screenshots
