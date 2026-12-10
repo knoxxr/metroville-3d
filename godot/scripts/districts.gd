@@ -27,8 +27,18 @@ const SPECS := {
 	"hightech": {"name": "첨단산업 단지", "desc": "오염 -90% · 세수 +80% · 상품 -50% · 고학력 인력 필요", "poll": 0.1, "jobs": 1.2, "goods": 0.5, "tax": 1.8}
 }
 
+# Continuous urban planning ordinances per district (도시계획 조례 파라미터)
+const DEFAULT_ORDINANCES := {
+	"far_cap": 5.0,          # 용적률 상한 (1.0=100% .. 8.0=800%, 기본 5.0)
+	"height_cap": 0.0,       # 고도 제한 m (0 = 무제한, 15..120m)
+	"congestion_toll": 0,    # 혼잡통행료 ₩ (0..5000)
+	"redev_age": 30,         # 재건축 가능 연한 (20..40년)
+	"public_housing": 0.0,   # 공공임대 비율 (0.0..0.5)
+	"price_mult": 1.0        # 공공데이터 보정용 지가/집값 계수 (0.4..2.5)
+}
+
 var cells: Dictionary = {}      # Vector2i -> district id
-var list: Array = []            # [{id, name, color_idx, policies: {}, spec: ""}]
+var list: Array = []            # [{id, name, color_idx, policies: {}, spec: "", ordinances: {}}]
 var next_id: int = 1
 var version: int = 0            # bumps on every change (renderer refresh)
 
@@ -70,7 +80,10 @@ func create(name: String = "") -> int:
 			name = "%d동" % next_id
 	var id := next_id
 	next_id += 1
-	list.append({"id": id, "name": name, "color_idx": (id - 1) % COLORS.size(), "policies": {}, "spec": ""})
+	list.append({
+		"id": id, "name": name, "color_idx": (id - 1) % COLORS.size(),
+		"policies": {}, "spec": "", "ordinances": DEFAULT_ORDINANCES.duplicate()
+	})
 	version += 1
 	return id
 
@@ -131,13 +144,41 @@ func spec_of(id: int) -> String:
 	var d := get_d(id)
 	return str(d.get("spec", "")) if not d.is_empty() else ""
 
+func ordinance(id: int, k: String) -> float:
+	var d := get_d(id)
+	if d.is_empty():
+		return float(DEFAULT_ORDINANCES.get(k, 0.0))
+	var ord: Dictionary = d.get("ordinances", {})
+	return float(ord.get(k, DEFAULT_ORDINANCES.get(k, 0.0)))
+
+func set_ordinance(id: int, k: String, val: float) -> bool:
+	var d := get_d(id)
+	if d.is_empty() or not DEFAULT_ORDINANCES.has(k):
+		return false
+	if not d.has("ordinances"):
+		d["ordinances"] = DEFAULT_ORDINANCES.duplicate()
+	var ord: Dictionary = d["ordinances"]
+	match k:
+		"far_cap": ord[k] = clampf(val, 1.0, 8.0)
+		"height_cap": ord[k] = 0.0 if val < 10.0 else clampf(val, 15.0, 120.0)
+		"congestion_toll": ord[k] = clampi(int(round(val)), 0, 5000)
+		"redev_age": ord[k] = clampi(int(round(val)), 20, 40)
+		"public_housing": ord[k] = clampf(val, 0.0, 0.5)
+		"price_mult": ord[k] = clampf(val, 0.4, 2.5)
+	version += 1
+	return true
+
 func to_dict() -> Dictionary:
 	var cl: Array = []
 	for k in cells.keys():
 		cl.append([k.x, k.y, cells[k]])
 	var dl: Array = []
 	for d in list:
-		dl.append({"id": d["id"], "name": d["name"], "color_idx": d["color_idx"], "policies": (d["policies"] as Dictionary).keys(), "spec": d["spec"]})
+		dl.append({
+			"id": d["id"], "name": d["name"], "color_idx": d["color_idx"],
+			"policies": (d["policies"] as Dictionary).keys(), "spec": d["spec"],
+			"ordinances": d.get("ordinances", DEFAULT_ORDINANCES.duplicate())
+		})
 	return {"next_id": next_id, "cells": cl, "list": dl}
 
 func from_dict(d: Dictionary) -> void:
@@ -149,5 +190,13 @@ func from_dict(d: Dictionary) -> void:
 		var pol := {}
 		for p in e.get("policies", []):
 			pol[str(p)] = true
-		list.append({"id": int(e["id"]), "name": str(e["name"]), "color_idx": int(e.get("color_idx", 0)), "policies": pol, "spec": str(e.get("spec", ""))})
+		var ord := DEFAULT_ORDINANCES.duplicate()
+		if e.get("ordinances", null) is Dictionary:
+			for ok in (e["ordinances"] as Dictionary).keys():
+				if ord.has(ok):
+					ord[ok] = e["ordinances"][ok]
+		list.append({
+			"id": int(e["id"]), "name": str(e["name"]), "color_idx": int(e.get("color_idx", 0)),
+			"policies": pol, "spec": str(e.get("spec", "")), "ordinances": ord
+		})
 	version += 1

@@ -1,0 +1,511 @@
+class_name TransportAnalytics
+extends RefCounted
+
+# 4-Step Macro Transport Model & Spatial Accessibility Analyzer:
+#   1. Zone Generation (Districts or automatic 3x3 urban sector grid)
+#   2. Gravity-Model OD Trip Distribution + Multinomial Logit Mode Choice (Car / Bus / Metro)
+#   3. Shortest-Path Link Assignment + BPR Congestion (V/C ratio) & Top-10 Bottlenecks
+#   4. Multi-Modal Isochrone Accessibility Analysis (Walk 10m / Transit 30m / Car 30m)
+
+const SECTOR_NAMES := [
+	"서북권", "북부권", "동북권",
+	"서부권", "도심권", "동부권",
+	"서남권", "남부권", "동남권"
+]
+
+static func compute_od_and_vc(sim: CitySimulation, max_assigned_pairs: int = 36) -> Dictionary:
+	var zones := _build_zones(sim)
+	if zones.size() < 2:
+		return {
+			"zones": zones, "flows": [], "bottlenecks": [], "seg_vc": {},
+			"summary": {
+				"total_commuters": 0, "car_share": 0.0, "bus_share": 0.0, "metro_share": 0.0,
+				"avg_commute_min": 0.0, "congested_links": 0, "max_vc": 0.0
+			}
+		}
+
+	var total_emp := maxf(1.0, float(sim.state.get("employed", 0)))
+	if total_emp <= 1.0:
+		total_emp = maxf(1.0, float(sim.state.get("population", 0)) * 0.45)
+	var fare: float = clampf(float(sim.state.get("transit_fare", 1.0)), 0.5, 2.0)
+	if sim.policy("transit_free"):
+		fare *= 0.25
+	var flow_factor: float = clampf(float(sim.state.get("traffic_flow", 0.85)), 0.25, 1.0)
+	var road_speed_mps: float = 11.5 * (0.45 + 0.55 * flow_factor)
+
+	# Gravity distribution
+	var raw_pairs: Array = []
+	var weight_sum := 0.0
+	for i in range(zones.size()):
+		var zi: Dictionary = zones[i]
+		if int(zi["pop"]) <= 0:
+			continue
+		for j in range(zones.size()):
+			var zj: Dictionary = zones[j]
+			if int(zj["jobs"]) <= 0:
+				continue
+			var pi: Vector3 = zi["pos"]
+			var pj: Vector3 = zj["pos"]
+			var dist := maxf(180.0, Vector2(pi.x - pj.x, pi.z - pj.z).length())
+			var imp := pow(dist + 360.0, 1.35)
+			var w: float = float(zi["pop"]) * float(zj["jobs"]) / imp
+			if i == j:
+				w *= 0.45   # intra-zone short trips weigh slightly less than cross-zone commute
+			weight_sum += w
+			raw_pairs.append({"i": i, "j": j, "w": w, "dist": dist})
+
+	var flows: Array = []
+	var tot_trips := 0.0
+	var tot_car := 0.0
+	var tot_bus := 0.0
+	var tot_metro := 0.0
+	var tot_commute_weighted := 0.0
+
+	for rp in raw_pairs:
+		var zi: Dictionary = zones[int(rp["i"])]
+		var zj: Dictionary = zones[int(rp["j"])]
+		var trips: float = total_emp * float(rp["w"]) / maxf(1e-6, weight_sum)
+		if trips < 2.0:
+			continue
+		var dist: float = float(rp["dist"])
+		var toll_won: float = float(zi["toll"]) + float(zj["toll"])
+		var t_car_min: float = (dist * 1.24 / maxf(3.0, road_speed_mps)) / 60.0 + 3.5
+		var t_bus_min: float = (dist * 1.32 / 6.2) / 60.0 + 8.0
+		var t_metro_min: float = (dist * 1.15 / 13.8) / 60.0 + 7.5
+
+		# Multinomial Logit utilities
+		var u_car := -0.060 * t_car_min - 0.00038 * toll_won
+		var has_bus := (float(zi["bus"]) > 0.10 or float(zj["bus"]) > 0.10) and not sim.bus_lines.is_empty()
+		var has_metro := (float(zi["metro"]) > 0.12 and float(zj["metro"]) > 0.12) and not sim.metro_lines.is_empty()
+		var u_bus := (-0.050 * t_bus_min - 0.30 * fare - 0.45) if has_bus else -99.0
+		var u_metro := (-0.038 * t_metro_min - 0.32 * fare - 0.15) if has_metro else -99.0
+
+		var m_u := maxf(u_car, maxf(u_bus, u_metro))
+		var e_car := exp(u_car - m_u)
+		var e_bus := exp(u_bus - m_u) if has_bus else 0.0
+		var e_metro := exp(u_metro - m_u) if has_metro else 0.0
+		var denom := maxf(1e-6, e_car + e_bus + e_metro)
+		var p_car := e_car / denom
+		var p_bus := e_bus / denom
+		var p_metro := e_metro / denom
+		var avg_min := p_car * t_car_min + p_bus * t_bus_min + p_metro * t_metro_min
+
+		tot_trips += trips
+		tot_car += trips * p_car
+		tot_bus += trips * p_bus
+		tot_metro += trips * p_metro
+		tot_commute_weighted += trips * avg_min
+
+		if int(rp["i"]) != int(rp["j"]):
+			flows.append({
+				"from_id": zi["id"], "to_id": zj["id"],
+				"from_name": zi["name"], "to_name": zj["name"],
+				"from_pos": zi["pos"], "to_pos": zj["pos"],
+				"from_nid": zi["nid"], "to_nid": zj["nid"],
+				"total": int(round(trips)),
+				"car": int(round(trips * p_car)),
+				"bus": int(round(trips * p_bus)),
+				"metro": int(round(trips * p_metro)),
+				"car_share": p_car,
+				"transit_share": p_bus + p_metro,
+				"commute_min": snappedf(avg_min, 0.1)
+			})
+
+	flows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["total"]) > int(b["total"]))
+
+	# Link assignment & BPR V/C computation for top OD pairs
+	var seg_vol: Dictionary = {}
+	var assigned := 0
+	for fl in flows:
+		if assigned >= max_assigned_pairs:
+			break
+		var n0: int = int(fl["from_nid"])
+		var n1: int = int(fl["to_nid"])
+		if n0 < 0 or n1 < 0 or n0 == n1:
+			continue
+		var car_v: float = float(fl["car"])
+		if car_v <= 0.0:
+			continue
+		var rt := sim.roads.find_route(n0, n1, "car")
+		assigned += 1
+		if bool(rt.get("found", false)):
+			var segs: Array = rt["segments"]
+			for sid in segs:
+				seg_vol[int(sid)] = float(seg_vol.get(int(sid), 0.0)) + car_v * 0.25   # peak-hour factor
+
+	var seg_vc: Dictionary = {}
+	var bottlenecks: Array = []
+	var congested_cnt := 0
+	var max_vc := 0.0
+
+	for sid_v in sim.roads.segments.keys():
+		var sid: int = int(sid_v)
+		var seg: Dictionary = sim.roads.segments[sid]
+		var sp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
+		var peak_cap: float = maxf(60.0, float(sp["capacity"]) * 14.0 * (1.30 if int(seg.get("oneway", 0)) != 0 else 1.0))
+		var vol: float = float(seg_vol.get(sid, 0.0)) + float(seg.get("traffic", 0.0)) * 22.0
+		var vc: float = vol / peak_cap
+		var closed := bool(seg.get("closed", false))
+		if closed:
+			vc = maxf(vc, 1.5)
+		if vc <= 0.02 and not closed:
+			continue
+		seg_vc[sid] = vc
+		if vc >= 0.85:
+			congested_cnt += 1
+		if vc > max_vc:
+			max_vc = vc
+		var mid: Vector3 = sim.roads.sample_pos(seg, 0.5)
+		var rname := str(seg.get("name", ""))
+		if rname == "":
+			rname = "%s #%d" % [str(sp["name"]), sid]
+		bottlenecks.append({
+			"sid": sid,
+			"name": rname,
+			"vc": snappedf(vc, 0.02),
+			"bpr_mul": snappedf(1.0 + 0.15 * pow(minf(vc, 2.5), 4.0), 0.02),
+			"volume": int(round(vol)),
+			"capacity": int(round(peak_cap)),
+			"pos": mid,
+			"congestion": float(seg.get("congestion", 0.0)),
+			"closed": closed
+		})
+
+	bottlenecks.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["vc"]) > float(b["vc"]))
+	if bottlenecks.size() > 10:
+		bottlenecks.resize(10)
+
+	var denom_tot := maxf(1.0, tot_trips)
+	return {
+		"zones": zones,
+		"flows": flows,
+		"bottlenecks": bottlenecks,
+		"seg_vc": seg_vc,
+		"summary": {
+			"total_commuters": int(round(tot_trips)),
+			"car_share": snappedf(tot_car / denom_tot, 0.001),
+			"bus_share": snappedf(tot_bus / denom_tot, 0.001),
+			"metro_share": snappedf(tot_metro / denom_tot, 0.001),
+			"avg_commute_min": snappedf(tot_commute_weighted / denom_tot, 0.1),
+			"congested_links": congested_cnt,
+			"max_vc": snappedf(max_vc, 0.02)
+		}
+	}
+
+static func _build_zones(sim: CitySimulation) -> Array:
+	var out: Array = []
+	# Prefer named Districts when at least 2 active districts exist
+	var use_districts := sim.districts.list.size() >= 2
+	if use_districts:
+		var by_d: Dictionary = {}
+		for d in sim.districts.list:
+			var did: int = int(d["id"])
+			by_d[did] = {"id": did, "name": str(d["name"]), "pop": 0, "jobs": 0, "sx": 0.0, "sz": 0.0, "w": 0.0,
+				"metro": 0.0, "bus": 0.0, "toll": sim.districts.ordinance(did, "congestion_toll")}
+		for b in sim.buildings:
+			if b["status"] != "active":
+				continue
+			var did: int = int(b.get("did", 0))
+			if not by_d.has(did):
+				continue
+			var z: Dictionary = by_d[did]
+			var r: int = int(b.get("residents", 0))
+			var j: int = int(b.get("jobs", 0))
+			var wt := maxf(1.0, float(r + j))
+			z["pop"] = int(z["pop"]) + r
+			z["jobs"] = int(z["jobs"]) + j
+			z["sx"] = float(z["sx"]) + (b["pos"] as Vector3).x * wt
+			z["sz"] = float(z["sz"]) + (b["pos"] as Vector3).z * wt
+			z["w"] = float(z["w"]) + wt
+			z["metro"] = float(z["metro"]) + minf(1.0, sim.sample_map("metro", b["pos"])) * wt
+			z["bus"] = float(z["bus"]) + minf(1.0, sim.sample_map("bus", b["pos"])) * wt
+		for did in by_d.keys():
+			var z: Dictionary = by_d[did]
+			if int(z["pop"]) + int(z["jobs"]) <= 0:
+				continue
+			var wt := maxf(1.0, float(z["w"]))
+			var px := float(z["sx"]) / wt
+			var pz := float(z["sz"]) / wt
+			var pos := Vector3(px, TerrainField.sample_height(px, pz), pz)
+			var nn := sim.roads.find_nearest_node(pos, 260.0)
+			out.append({
+				"id": int(z["id"]), "name": str(z["name"]), "pos": pos,
+				"pop": int(z["pop"]), "jobs": int(z["jobs"]),
+				"metro": float(z["metro"]) / wt, "bus": float(z["bus"]) / wt,
+				"toll": float(z["toll"]), "nid": int(nn.get("id", -1))
+			})
+		if out.size() >= 2:
+			return out
+
+	# Fallback: automatic 3x3 spatial sectors covering the developed city footprint
+	out.clear()
+	var min_x := INF; var max_x := -INF; var min_z := INF; var max_z := -INF
+	for b in sim.buildings:
+		if b["status"] != "active":
+			continue
+		var p: Vector3 = b["pos"]
+		min_x = minf(min_x, p.x); max_x = maxf(max_x, p.x)
+		min_z = minf(min_z, p.z); max_z = maxf(max_z, p.z)
+	if min_x == INF:
+		return out
+	var span_x := maxf(120.0, max_x - min_x + 1.0)
+	var span_z := maxf(120.0, max_z - min_z + 1.0)
+	var buckets: Dictionary = {}
+	for b in sim.buildings:
+		if b["status"] != "active":
+			continue
+		var r: int = int(b.get("residents", 0))
+		var j: int = int(b.get("jobs", 0))
+		if r + j <= 0:
+			continue
+		var p: Vector3 = b["pos"]
+		var gx := clampi(int(floor((p.x - min_x) / span_x * 3.0)), 0, 2)
+		var gz := clampi(int(floor((p.z - min_z) / span_z * 3.0)), 0, 2)
+		var idx := gz * 3 + gx
+		if not buckets.has(idx):
+			buckets[idx] = {"pop": 0, "jobs": 0, "sx": 0.0, "sz": 0.0, "w": 0.0, "metro": 0.0, "bus": 0.0, "toll": 0.0}
+		var bk: Dictionary = buckets[idx]
+		var wt := float(r + j)
+		bk["pop"] = int(bk["pop"]) + r
+		bk["jobs"] = int(bk["jobs"]) + j
+		bk["sx"] = float(bk["sx"]) + p.x * wt
+		bk["sz"] = float(bk["sz"]) + p.z * wt
+		bk["w"] = float(bk["w"]) + wt
+		bk["metro"] = float(bk["metro"]) + minf(1.0, sim.sample_map("metro", p)) * wt
+		bk["bus"] = float(bk["bus"]) + minf(1.0, sim.sample_map("bus", p)) * wt
+		var did: int = int(b.get("did", 0))
+		if did > 0:
+			bk["toll"] = maxf(float(bk["toll"]), sim.districts.ordinance(did, "congestion_toll"))
+	for idx in buckets.keys():
+		var bk: Dictionary = buckets[idx]
+		var wt := maxf(1.0, float(bk["w"]))
+		var px := float(bk["sx"]) / wt
+		var pz := float(bk["sz"]) / wt
+		var pos := Vector3(px, TerrainField.sample_height(px, pz), pz)
+		var nn := sim.roads.find_nearest_node(pos, 260.0)
+		out.append({
+			"id": 100 + int(idx), "name": SECTOR_NAMES[int(idx)], "pos": pos,
+			"pop": int(bk["pop"]), "jobs": int(bk["jobs"]),
+			"metro": float(bk["metro"]) / wt, "bus": float(bk["bus"]) / wt,
+			"toll": float(bk["toll"]), "nid": int(nn.get("id", -1))
+		})
+	return out
+
+# ---------------------------------------------------------------------------
+# Multi-modal Isochrone Accessibility Analysis (walk / transit / car)
+# ---------------------------------------------------------------------------
+static func compute_isochrone(sim: CitySimulation, origin: Vector3, mode: String = "transit", minutes: float = 30.0) -> Dictionary:
+	var max_sec := maxf(60.0, minutes * 60.0)
+	var start_node := sim.roads.find_nearest_node(origin, 280.0)
+	if start_node.is_empty():
+		return {
+			"ok": false, "origin": origin, "mode": mode, "minutes": minutes,
+			"error": "선택 지점 반경 280m 안에 도로가 없습니다"
+		}
+	var start_id: int = int(start_node["id"])
+	var walk_to_road := Vector2(origin.x - (start_node["pos"] as Vector3).x, origin.z - (start_node["pos"] as Vector3).z).length() / 1.35
+
+	# Build optional transit shortcut adjacency (metro + bus) when mode == "transit"
+	var transit_edges: Dictionary = {}   # nid -> Array[{to, dt}]
+	if mode == "transit":
+		_add_transit_edges(sim, transit_edges)
+
+	var dist_sec: Dictionary = {start_id: walk_to_road}
+	var open_nodes: Array[int] = [start_id]
+	var visited: Dictionary = {}
+	var reached_segs: Dictionary = {}
+
+	var iters := 0
+	while not open_nodes.is_empty() and iters < 3500:
+		iters += 1
+		var bi := 0
+		var cur := open_nodes[0]
+		var best_t: float = float(dist_sec[cur])
+		for i in range(1, open_nodes.size()):
+			var cid := open_nodes[i]
+			var ct: float = float(dist_sec[cid])
+			if ct < best_t:
+				best_t = ct
+				cur = cid
+				bi = i
+		open_nodes.remove_at(bi)
+		if visited.has(cur) or best_t > max_sec:
+			continue
+		visited[cur] = true
+
+		# Road edges
+		for sid_v in sim.roads.nodes[cur]["segments"]:
+			var sid: int = int(sid_v)
+			if not sim.roads.segments.has(sid):
+				continue
+			var seg: Dictionary = sim.roads.segments[sid]
+			var nb: int = int(seg["end_id"]) if int(seg["start_id"]) == cur else int(seg["start_id"])
+			if not sim.roads.nodes.has(nb):
+				continue
+			var forward := int(seg["start_id"]) == cur
+			var spd := 1.35
+			if mode == "car":
+				if not RoadNetwork.can_travel(seg, forward) or not RoadNetwork.vehicle_allowed(seg, "car"):
+					continue
+				var sp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
+				var cg: float = float(seg.get("congestion", 0.0))
+				spd = maxf(2.8, float(sp["speed"]) / (1.0 + cg * 1.45))
+			elif mode == "walk" or mode == "transit":
+				if bool(seg.get("closed", false)):
+					continue
+				var sp2: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
+				if not bool(sp2.get("sidewalks", false)):
+					continue
+				spd = 1.35
+			var dt := float(seg["length"]) / spd
+			var nt := best_t + dt
+			if nt <= max_sec:
+				reached_segs[sid] = true
+				if not dist_sec.has(nb) or nt < float(dist_sec[nb]):
+					dist_sec[nb] = nt
+					if not visited.has(nb):
+						open_nodes.append(nb)
+
+		# Transit hop edges (metro stations & bus stops)
+		if transit_edges.has(cur):
+			for te in transit_edges[cur]:
+				var nb2: int = int(te["to"])
+				var nt2: float = best_t + float(te["dt"])
+				if nt2 <= max_sec and (not dist_sec.has(nb2) or nt2 < float(dist_sec[nb2])):
+					dist_sec[nb2] = nt2
+					if not visited.has(nb2):
+						open_nodes.append(nb2)
+
+	# Compute reached buildings & socio-economic impact
+	var reached_pos: Array[Vector2] = []
+	for nid in dist_sec.keys():
+		if float(dist_sec[nid]) <= max_sec and sim.roads.nodes.has(nid):
+			var p: Vector3 = sim.roads.nodes[nid]["pos"]
+			reached_pos.append(Vector2(p.x, p.z))
+
+	# Spatial hash of reached road nodes (64m cells) for O(N) building lookup
+	var cell_set: Dictionary = {}
+	for rp in reached_pos:
+		var cx := int(floor(rp.x / 64.0))
+		var cz := int(floor(rp.y / 64.0))
+		for dx in range(-1, 2):
+			for dz in range(-1, 2):
+				cell_set[Vector2i(cx + dx, cz + dz)] = true
+
+	var reach_pop := 0
+	var reach_jobs := 0
+	var reach_schools := 0
+	var reach_hospitals := 0
+	var reach_parks := 0
+	var reach_stations := 0
+	for b in sim.buildings:
+		if b["status"] != "active":
+			continue
+		var bp: Vector3 = b["pos"]
+		var ck := Vector2i(int(floor(bp.x / 64.0)), int(floor(bp.z / 64.0)))
+		if not cell_set.has(ck):
+			continue
+		reach_pop += int(b.get("residents", 0))
+		reach_jobs += int(b.get("jobs", 0))
+		var bt: String = str(b["type"])
+		if bt == "school" or bt == "university":
+			reach_schools += 1
+		elif bt == "hospital" or bt == "clinic":
+			reach_hospitals += 1
+		elif CitySimulation.cat_of(bt) == "park":
+			reach_parks += 1
+		elif bt == "metro_station":
+			reach_stations += 1
+
+	# Build 36-sector radial hull polygon around origin for smooth 3D rendering
+	const SECTORS := 36
+	var sector_r := PackedFloat32Array()
+	sector_r.resize(SECTORS)
+	for s in range(SECTORS):
+		sector_r[s] = 45.0
+	var o2 := Vector2(origin.x, origin.z)
+	var max_reach_m := 45.0
+	for rp in reached_pos:
+		var d := rp - o2
+		var r := d.length() + 45.0
+		if r > max_reach_m:
+			max_reach_m = r
+		var ang := fposmod(atan2(d.y, d.x), TAU)
+		var si := clampi(int(floor(ang / TAU * float(SECTORS))), 0, SECTORS - 1)
+		if r > sector_r[si]:
+			sector_r[si] = r
+	# Smooth sectors slightly so the polygon looks clean
+	var poly: Array[Vector3] = []
+	for s in range(SECTORS):
+		var r_s := (sector_r[(s + SECTORS - 1) % SECTORS] * 0.25 + sector_r[s] * 0.5 + sector_r[(s + 1) % SECTORS] * 0.25)
+		var ang := (float(s) + 0.5) / float(SECTORS) * TAU
+		var wx := origin.x + cos(ang) * r_s
+		var wz := origin.z + sin(ang) * r_s
+		poly.append(Vector3(wx, TerrainField.sample_height(wx, wz) + 1.2, wz))
+
+	var tot_pop := maxi(1, int(sim.state.get("population", 0)))
+	var tot_jobs := maxi(1, int(sim.state.get("total_jobs", 0)))
+	return {
+		"ok": true,
+		"origin": Vector3(origin.x, TerrainField.sample_height(origin.x, origin.z), origin.z),
+		"mode": mode,
+		"minutes": minutes,
+		"reached_nodes": reached_pos.size(),
+		"reached_segments": reached_segs.keys(),
+		"polygon": poly,
+		"max_radius_m": int(round(max_reach_m)),
+		"population": reach_pop,
+		"pop_share": snappedf(float(reach_pop) / float(tot_pop), 0.001),
+		"jobs": reach_jobs,
+		"jobs_share": snappedf(float(reach_jobs) / float(tot_jobs), 0.001),
+		"schools": reach_schools,
+		"hospitals": reach_hospitals,
+		"parks": reach_parks,
+		"stations": reach_stations
+	}
+
+static func _add_transit_edges(sim: CitySimulation, out: Dictionary) -> void:
+	# Metro line station-to-station hops (48 km/h = 13.3 m/s + 60s boarding/dwell)
+	for line in sim.metro_lines:
+		var st_ids: Array = line.get("stations", [])
+		var nids: Array[int] = []
+		var pos_list: Array[Vector3] = []
+		for bid in st_ids:
+			var b := sim.get_building(int(bid))
+			if b.is_empty():
+				continue
+			var nn := sim.roads.find_nearest_node(b["pos"], 180.0)
+			if not nn.is_empty():
+				nids.append(int(nn["id"]))
+				pos_list.append(b["pos"])
+		for i in range(nids.size() - 1):
+			var a := nids[i]; var c := nids[i + 1]
+			if a == c:
+				continue
+			var dt := pos_list[i].distance_to(pos_list[i + 1]) / 13.3 + 55.0
+			if not out.has(a): out[a] = []
+			if not out.has(c): out[c] = []
+			(out[a] as Array).append({"to": c, "dt": dt})
+			(out[c] as Array).append({"to": a, "dt": dt})
+	# Bus line stop-to-stop hops (22 km/h = 6.1 m/s + 75s wait/dwell)
+	for line in sim.bus_lines:
+		var stops: Array = line.get("stops", [])
+		var nids: Array[int] = []
+		var pos_list: Array[Vector3] = []
+		for st in stops:
+			var sp: Vector3 = st["pos"] if st is Dictionary and st.has("pos") else Vector3.ZERO
+			if sp == Vector3.ZERO:
+				continue
+			var nn := sim.roads.find_nearest_node(sp, 140.0)
+			if not nn.is_empty():
+				nids.append(int(nn["id"]))
+				pos_list.append(sp)
+		for i in range(nids.size() - 1):
+			var a := nids[i]; var c := nids[i + 1]
+			if a == c:
+				continue
+			var dt := pos_list[i].distance_to(pos_list[i + 1]) / 6.1 + 75.0
+			if not out.has(a): out[a] = []
+			if not out.has(c): out[c] = []
+			(out[a] as Array).append({"to": c, "dt": dt})
+			(out[c] as Array).append({"to": a, "dt": dt})

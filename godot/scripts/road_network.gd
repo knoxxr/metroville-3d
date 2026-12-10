@@ -854,8 +854,20 @@ const SIGNAL_DELAY := 4.0     # expected wait used by route planning
 
 # oneway: 0 two-way, 1 only start→end, -1 only end→start
 static func can_travel(seg: Dictionary, from_start: bool) -> bool:
+	if bool(seg.get("closed", false)):
+		return false
 	var ow: int = int(seg.get("oneway", 0))
 	return ow == 0 or (ow == 1 and from_start) or (ow == -1 and not from_start)
+
+func set_segment_closed(sid: int, closed: bool) -> void:
+	if segments.has(sid):
+		if closed:
+			segments[sid]["closed"] = true
+		else:
+			segments[sid].erase("closed")
+
+func is_segment_closed(sid: int) -> bool:
+	return segments.has(sid) and bool(segments[sid].get("closed", false))
 
 func set_oneway(sid: int, ow: int) -> void:
 	if segments.has(sid):

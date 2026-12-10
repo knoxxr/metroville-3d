@@ -121,6 +121,22 @@ static func definitions() -> Array:
 		{"kind": {"type": "string", "enum": ["power", "water"]}, "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}, "description": "[[x,y],[x,y],...] 2개 이상"}}, ["kind", "points"]))
 	defs.append(_fn("set_game_speed", "게임 속도: 0 일시정지 · 1 보통 · 2 빠르게 · 3 매우 빠르게", {"speed": {"type": "integer", "enum": [0, 1, 2, 3]}}, ["speed"]))
 	defs.append(_fn("move_camera", "카메라를 좌표로 이동해 사용자에게 보여 줌.", _merge(_xy(), {"distance": {"type": "number", "description": "카메라 거리 m (80~3000, 기본 450)"}}), ["x", "y"]))
+	# City Simulator Lab tools (What-If, 4-step transport OD/V/C, Isochrone, Stress Tests, Reports)
+	defs.append(_fn("baseline_snapshot", "What-If 정책 실험용 기준선(Baseline) 스냅샷을 저장하거나 기준선으로 복원합니다.",
+		{"action": {"type": "string", "enum": ["capture", "restore"]}, "label": {"type": "string", "description": "기준선 이름 (선택)"}}, ["action"]))
+	defs.append(_fn("step_simulation", "결정론적 시드로 시뮬레이션을 지정 일수만큼 고속 진행하고 기준선 대비 변화량(Δ)을 반환합니다.",
+		{"days": {"type": "integer", "description": "진행 일수 (1~365)"}, "seed": {"type": "integer", "description": "결정론적 난수 시드 (선택)"}}, ["days"]))
+	defs.append(_fn("compare_baseline", "현재 도시 상태를 기준선(Baseline)과 A/B 비교하고 지표별 변화량과 요인 분해를 반환합니다.", {}))
+	defs.append(_fn("get_od_matrix", "4단계 거시 교통모형: 지구(권역) 간 OD 통행 행렬, 승용차/버스/지하철 분담률, 평균 통근시간을 계산합니다.",
+		{"limit": {"type": "integer", "description": "상위 OD 통행쌍 개수 (기본 12)"}}))
+	defs.append(_fn("get_bottlenecks", "BPR 링크 혼잡도(V/C) 기준 도로 병목 구간 Top 10과 좌표를 반환합니다.", {}))
+	defs.append(_fn("analyze_isochrone", "지정 좌표에서 도보/대중교통/차량으로 N분 내 도달 가능한 인구·일자리·학교·병원·공원·지하철역을 분석합니다.",
+		_merge(_xy("분석 기준점"), {"mode": {"type": "string", "enum": ["walk", "transit", "car"]}, "minutes": {"type": "number", "description": "도달 시간(분, 기본 30)"}}), ["x", "y"]))
+	defs.append(_fn("inject_shock", "복원력 스트레스 테스트용 충격 시나리오를 주입하거나 해제합니다.",
+		{"kind": {"type": "string", "enum": ["extreme_rain", "heatwave", "road_closure", "power_outage", "aging_shock", "clear"]},
+			"days": {"type": "integer", "description": "충격 지속 일수 (기본 14)"}}, ["kind"]))
+	defs.append(_fn("export_report", "시뮬레이션 시계열(csv), 공간 데이터(geojson), A/B 비교 보고서(html)를 파일로 내보냅니다.",
+		{"format": {"type": "string", "enum": ["csv", "geojson", "html"]}, "path": {"type": "string", "description": "저장 경로 (비우면 기본 백업 폴더)"}}, ["format"]))
 	return defs
 
 static func _merge(a: Dictionary, b: Dictionary) -> Dictionary:
@@ -165,11 +181,28 @@ static func describe(name: String, args: Dictionary) -> String:
 		"build_utility_line": return "%s 설치 · %d개 지점" % ["송전선" if str(args.get("kind", "")) == "power" else "상수도관", _pts(args.get("points", [])).size()]
 		"bank_loan": return "은행 대출 %s: %s" % ["받기" if str(args.get("action", "take")) == "take" else "조기 상환", str(args.get("loan", ""))]
 		"move_camera": return "카메라 이동" + at
+		"baseline_snapshot": return "시뮬레이터 기준선 %s" % ("고정" if str(args.get("action", "capture")) == "capture" else "복원")
+		"step_simulation": return "고속 시뮬레이션 +%d일" % int(_num(args, "days", 30.0))
+		"compare_baseline": return "기준선 대비 A/B 비교"
+		"get_od_matrix": return "OD 통행 행렬 분석"
+		"get_bottlenecks": return "도로 병목 Top 10 분석"
+		"analyze_isochrone": return "등시선 도달권 분석" + at
+		"inject_shock": return "스트레스 충격: %s" % str(args.get("kind", ""))
+		"export_report": return "시뮬레이션 리포트 내보내기 (%s)" % str(args.get("format", "html"))
 	return name
 
 # ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
+var _local_lab: SimLab
+
+func _lab() -> SimLab:
+	if main != null and main.get("sim_lab") != null:
+		return main.sim_lab
+	if _local_lab == null:
+		_local_lab = SimLab.new()
+	return _local_lab
+
 func execute(name: String, args: Dictionary) -> Dictionary:
 	_last_error = ""
 	var out: Dictionary
@@ -195,6 +228,14 @@ func execute(name: String, args: Dictionary) -> Dictionary:
 		"manage_district": out = manage_district(args)
 		"build_utility_line": out = build_utility_line(args)
 		"move_camera": out = move_camera(args)
+		"baseline_snapshot": out = tool_baseline_snapshot(args)
+		"step_simulation": out = tool_step_simulation(args)
+		"compare_baseline": out = tool_compare_baseline()
+		"get_od_matrix": out = tool_get_od_matrix(args)
+		"get_bottlenecks": out = tool_get_bottlenecks()
+		"analyze_isochrone": out = tool_analyze_isochrone(args)
+		"inject_shock": out = tool_inject_shock(args)
+		"export_report": out = tool_export_report(args)
 		_: out = {"ok": false, "error": "알 수 없는 도구: " + name}
 	sim.end_batch()
 	if not out.has("money"):
@@ -981,3 +1022,121 @@ func move_camera(args: Dictionary) -> Dictionary:
 	_focus(c, clampf(_num(args, "distance", 450.0), 80.0, 3000.0))
 	follow_camera = was
 	return {"ok": true, "summary": "카메라 이동"}
+
+# ---------------------------------------------------------------------------
+# City Simulator Lab MCP / AI Tools
+# ---------------------------------------------------------------------------
+func tool_baseline_snapshot(args: Dictionary) -> Dictionary:
+	var act := str(args.get("action", "capture"))
+	var lab := _lab()
+	if act == "capture":
+		var lbl := str(args.get("label", "기준선 (Day %d)" % int(sim.state["day"])))
+		var b := lab.capture_baseline(sim, lbl)
+		if main != null and main.has_method("_refresh_sim_panel"):
+			main._refresh_sim_panel()
+		return {"ok": true, "day": int(sim.state["day"]), "kpis": b["kpis"], "summary": "기준선 고정 완료 (Day %d)" % int(sim.state["day"])}
+	elif act == "restore":
+		var err := lab.restore_baseline(sim)
+		if err != "" and err != "OK_TERRAIN":
+			return {"ok": false, "error": err}
+		if main != null and main.get("renderer") != null:
+			main.renderer.rebuild_world(sim)
+		if main != null and main.has_method("_refresh_sim_panel"):
+			main._refresh_sim_panel()
+		return {"ok": true, "day": int(sim.state["day"]), "summary": "기준선 복원 완료 (Day %d)" % int(sim.state["day"])}
+	return {"ok": false, "error": "action은 capture 또는 restore여야 합니다"}
+
+func tool_step_simulation(args: Dictionary) -> Dictionary:
+	var days := clampi(int(_num(args, "days", 30.0)), 1, 365)
+	var det_seed := int(_num(args, "seed", -1.0))
+	var lab := _lab()
+	if not lab.has_baseline():
+		lab.capture_baseline(sim, "자동 기준선 (Day %d)" % int(sim.state["day"]))
+	var cmp := lab.fast_forward(sim, days, det_seed)
+	if main != null and main.get("renderer") != null:
+		main.renderer.rebuild_world(sim)
+	if main != null and main.has_method("_refresh_sim_panel"):
+		main._refresh_sim_panel()
+	return {"ok": true, "days": days, "comparison": cmp, "summary": "+%d일 시뮬레이션 완료 (현재 Day %d)" % [days, int(sim.state["day"])]}
+
+func tool_compare_baseline() -> Dictionary:
+	var lab := _lab()
+	var cmp := lab.compare_with_baseline(sim)
+	var exp_m := SimLab.explain_metrics(sim)
+	return {"ok": true, "comparison": cmp, "explain": exp_m, "summary": "기준선 대비 A/B 비교 완료"}
+
+func tool_get_od_matrix(args: Dictionary) -> Dictionary:
+	var limit := clampi(int(_num(args, "limit", 12.0)), 1, 48)
+	var od := TransportAnalytics.compute_od_and_vc(sim, 36)
+	_lab().last_od = od
+	var top_flows: Array = []
+	var fls: Array = od.get("flows", [])
+	for i in range(mini(limit, fls.size())):
+		var f: Dictionary = fls[i]
+		top_flows.append({
+			"from": f["from_name"], "to": f["to_name"], "total": f["total"],
+			"car": f["car"], "bus": f["bus"], "metro": f["metro"], "commute_min": f["commute_min"]
+		})
+	return {"ok": true, "summary_stats": od.get("summary", {}), "flows": top_flows, "summary": "OD 통행 분석 완료 (%d쌍)" % top_flows.size()}
+
+func tool_get_bottlenecks() -> Dictionary:
+	var od := TransportAnalytics.compute_od_and_vc(sim, 36)
+	_lab().last_od = od
+	var bns: Array = []
+	for bn in od.get("bottlenecks", []):
+		var loc := to_local(bn["pos"])
+		bns.append({
+			"sid": bn["sid"], "name": bn["name"], "vc": bn["vc"], "bpr_mul": bn["bpr_mul"],
+			"volume": bn["volume"], "capacity": bn["capacity"], "closed": bn["closed"], "x": loc[0], "y": loc[1]
+		})
+	return {"ok": true, "bottlenecks": bns, "summary": "도로 병목 Top %d 추출 완료" % bns.size()}
+
+func tool_analyze_isochrone(args: Dictionary) -> Dictionary:
+	var p := to_world(_num(args, "x", 0.0), _num(args, "y", 0.0))
+	var mode := str(args.get("mode", "transit"))
+	var mins := clampf(_num(args, "minutes", 30.0), 5.0, 60.0)
+	var iso := TransportAnalytics.compute_isochrone(sim, p, mode, mins)
+	if not bool(iso.get("ok", false)):
+		return {"ok": false, "error": str(iso.get("error", "등시선 분석 실패"))}
+	_lab().last_iso = iso
+	if main != null and main.get("renderer") != null:
+		main.renderer.set_isochrone_overlay(iso)
+	return {
+		"ok": true, "mode": mode, "minutes": mins, "max_radius_m": iso["max_radius_m"],
+		"population": iso["population"], "pop_share": iso["pop_share"],
+		"jobs": iso["jobs"], "jobs_share": iso["jobs_share"],
+		"schools": iso["schools"], "hospitals": iso["hospitals"], "parks": iso["parks"], "stations": iso["stations"],
+		"summary": "%s %d분 도달권: 인구 %d명(%.1f%%) · 일자리 %d개" % [mode, int(mins), int(iso["population"]), float(iso["pop_share"]) * 100.0, int(iso["jobs"])]
+	}
+
+func tool_inject_shock(args: Dictionary) -> Dictionary:
+	var kind := str(args.get("kind", "heatwave"))
+	var days := clampi(int(_num(args, "days", 14.0)), 3, 180)
+	var lab := _lab()
+	if kind == "clear":
+		lab.clear_shocks(sim)
+		if main != null and main.has_method("_refresh_sim_panel"):
+			main._refresh_sim_panel()
+		return {"ok": true, "report": SimLab.resilience_report(sim), "summary": "모든 스트레스 테스트 충격 해제"}
+	var res := lab.inject_shock(sim, kind, days)
+	if not bool(res.get("ok", false)):
+		return res
+	if main != null and main.has_method("_refresh_sim_panel"):
+		main._refresh_sim_panel()
+	return {"ok": true, "kind": kind, "report": res["report"], "summary": str(res["message"])}
+
+func tool_export_report(args: Dictionary) -> Dictionary:
+	var fmt := str(args.get("format", "html"))
+	var p := str(args.get("path", ""))
+	var lab := _lab()
+	var res: Dictionary = {}
+	match fmt:
+		"csv": res = lab.export_csv(sim, p)
+		"geojson": res = lab.export_geojson(sim, p)
+		"html": res = lab.export_html_report(sim, p)
+		_: return {"ok": false, "error": "format은 csv, geojson, html 중 하나여야 합니다"}
+	if not bool(res.get("ok", false)):
+		return res
+	res["summary"] = "%s 리포트 저장: %s" % [fmt.to_upper(), str(res["path"])]
+	return res
+

@@ -332,6 +332,17 @@ func _reset_state() -> void:
 		"upkeep_transit": 0,
 		"milestone": 0,
 		"unlock_all": false,
+		"transit_fare": 1.0,
+		"sim_seed": 42,
+		"uhi_delta": 0.0,
+		"heatwave_days": 0,
+		"outage_bid": -1,
+		"outage_days": 0,
+		"closed_road_sid": -1,
+		"closed_road_days": 0,
+		"aging_shock_days": 0,
+		"income_toll": 0,
+		"resilience_score": 100.0,
 		"pop_history": [] as Array[int],
 		"money_history": [] as Array[int],
 		"event_pos": Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER),
@@ -1060,7 +1071,16 @@ func _apply_level_stats(b: Dictionary) -> void:
 	var hm: float = b["hmul"] if b["zoned"] else 1.0
 	var h_lvl: float = (spec["base_h"] + float(lvl - 1) * spec["step_h"]) * hm
 	var fm: float = float(b.get("far_mult", 1.0))
+	var did: int = int(b.get("did", 0))
+	if did > 0:
+		var ord_far: float = districts.ordinance(did, "far_cap")
+		if absf(ord_far - 5.0) > 0.01:
+			fm *= clampf(ord_far / 5.0, 0.35, 1.65)
 	var h_cap := far_height_cap(b["type"], fm)
+	if did > 0:
+		var ord_h: float = districts.ordinance(did, "height_cap")
+		if ord_h >= 15.0:
+			h_cap = minf(h_cap, ord_h)
 	# Floor area beyond the FAR limit is not allowed: capped buildings hold proportionally fewer people
 	var cap_mul := 1.0
 	if h_lvl > h_cap:
@@ -1656,8 +1676,14 @@ func _target_level(b: Dictionary, lv: float) -> int:
 			var e: float = state["edu_well"] + state["edu_high"]
 			t = 1 + int(e > 0.30) + int(e > 0.48)
 	var did: int = int(b.get("did", 0))
-	if did > 0 and (districts.policy_on(did, "height") or districts.policy_on(did, "heritage")):
-		mx = mini(mx, 2)   # 경관지구 / 역사문화지구: no high-rise
+	if did > 0:
+		if districts.policy_on(did, "height") or districts.policy_on(did, "heritage"):
+			mx = mini(mx, 2)   # 경관지구 / 역사문화지구: no high-rise
+		var ord_far: float = districts.ordinance(did, "far_cap")
+		if ord_far < 2.2:
+			mx = mini(mx, 2)
+		elif ord_far >= 6.5 and t < mx:
+			t += 1
 	return clampi(t, 1, mx)
 
 # Explains why a mid/high-rise building cannot upgrade yet due to city population / economic scale
@@ -2806,6 +2832,14 @@ func _house_price(b: Dictionary, lv: float, sq: float, is_old: bool) -> float:
 		p *= 1.25
 	elif b["type"] == "res_low":
 		p *= 0.8
+	var did: int = int(b.get("did", 0))
+	if did > 0:
+		var ph: float = districts.ordinance(did, "public_housing")
+		if ph > 0.0:
+			p *= 1.0 - ph * 0.44   # up to -22% housing price pressure at 50% public housing
+		var pm: float = districts.ordinance(did, "price_mult")
+		if absf(pm - 1.0) > 0.001:
+			p *= pm
 	return p * float(state["market"]) * (1.05 if policy("redevelop_ease") else 1.0)
 
 func _update_environment(tick_dt: float) -> void:
@@ -2956,7 +2990,12 @@ func redevelop_candidates(pos: Vector3, radius: float) -> Array:
 			continue
 		if Vector2(b["pos"].x - pos.x, b["pos"].z - pos.z).length() > radius:
 			continue
-		if building_age(b) >= old_days():
+		var did: int = int(b.get("did", 0))
+		var req_days: int = old_days()
+		if did > 0:
+			var ord_age: float = districts.ordinance(did, "redev_age")
+			req_days = maxi(1, int(round(float(req_days) * ord_age / 30.0)))
+		if building_age(b) >= req_days:
 			out.append(b)
 	return out
 
@@ -3160,6 +3199,7 @@ func step_frame(delta: float, speed_mult: float) -> void:
 		mh.append(state["treasury"])
 		if mh.size() > 40: mh.pop_front()
 		_on_new_day()
+		_tick_shocks_day()
 	sig_clock += dt
 	_update_vehicles(dt)
 	fleet.update(self, dt)
@@ -3223,13 +3263,20 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var eff_pow := budget_eff("power")
 	var eff_wat := budget_eff("water")
 	var eff_gar := budget_eff("garbage")
+	var out_bid: int = int(state.get("outage_bid", -1)) if int(state.get("outage_days", 0)) > 0 else -1
+	var park_n := 0
+	var bld_n := 0
 	for b in buildings:
 		if b["status"] == "building" or b["status"] == "planned" or b.get("decor", false):
 			continue
+		bld_n += 1
+		if cat_of(str(b["type"])) == "park":
+			park_n += 1
 		if int(b.get("uv", -1)) != uv:
 			util.assign(self, b)
 		var sp: Dictionary = BUILDING_SPECS[b["type"]]
-		var on: float = 0.0 if (b["status"] == "abandoned" or b["status"] == "burning" or b["status"] == "flooded") else 1.0
+		var is_out := (out_bid >= 0 and int(b["id"]) == out_bid)
+		var on: float = 0.0 if (is_out or b["status"] == "abandoned" or b["status"] == "burning" or b["status"] == "flooded") else 1.0
 		if sp.has("gar") and on > 0.0 and (not sp.has("gar_store") or float(b["fill_amt"]) < float(sp["gar_store"])):
 			gar_cap += sp["gar"] * us * eff_gar
 		if sp.has("sew") and on > 0.0:
@@ -3242,7 +3289,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		var lvm := on * occ * (1.0 + 0.25 * float(b["level"] - 1))
 		if sp["pow"] > 0.0:
 			var pe: float = eff_pow if not sp.has("gar") else 1.0
-			p_prod += sp["pow"] * us * pe
+			p_prod += sp["pow"] * on * us * pe
 			pg_prod[pg] = float(pg_prod.get(pg, 0.0)) + float(sp["pow"]) * on * us * pe
 		else:
 			p_use += -sp["pow"] * lvm
@@ -3256,6 +3303,16 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			wg_use[wg] = float(wg_use.get(wg, 0.0)) + wu
 			if float(b["sd"]) > util.sewer_reach():
 				sew_out += wu
+	# Urban Heat Island (도시열섬 °C): rises with impervious density, cooled by parks, trees & greenbelt
+	var green_ratio: float = clampf((float(park_n) * 4.0 + float(planted_trees.size()) * 0.08) / maxf(12.0, float(bld_n)), 0.0, 1.0)
+	var uhi: float = clampf(0.6 + minf(float(bld_n) / 900.0, 2.2) + minf(float(roads.segments.size()) / 800.0, 1.4) - green_ratio * 2.1 - (0.7 if policy("greenbelt") else 0.0), 0.2, 5.2)
+	if int(state.get("heatwave_days", 0)) > 0:
+		uhi += 1.6
+		var heat_mul := 1.0 + 0.20 + uhi * 0.035   # +25%..+38% cooling electricity peak
+		p_use *= heat_mul
+		for g in pg_use.keys():
+			pg_use[g] = float(pg_use[g]) * heat_mul
+	state["uhi_delta"] = snappedf(uhi, 0.1)
 	state["power_prod"] = p_prod
 	state["power_use"] = p_use
 	state["water_prod"] = w_prod
@@ -3664,13 +3721,27 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["avg_land_value"] = lv_sum / float(lv_n) if lv_n > 0 else 0.0
 
 	# Public transit: mode share from residents within walking distance of stations & stops
-	var share := clampf(MAX_TRANSIT_SHARE * float(acc["transit_pop"]) / float(pop) * budget_reach("transit"), 0.0, MAX_TRANSIT_SHARE) if pop > 0 else 0.0
+	var fare_mul := clampf(float(state.get("transit_fare", 1.0)), 0.5, 2.0)
+	var fare_elas := clampf(1.0 + (1.0 - fare_mul) * 0.25, 0.72, 1.18)
+	var toll_boost := 0.0
+	var toll_rev := 0
+	for d in districts.list:
+		var did: int = int(d["id"])
+		var toll_w: float = districts.ordinance(did, "congestion_toll")
+		if toll_w > 0.0:
+			var ds: Dictionary = district_stats.get(did, {})
+			var d_jobs: int = int(ds.get("jobs", 0))
+			if d_jobs > 0:
+				toll_boost += minf(0.08, (toll_w / 5000.0) * 0.06 * float(d_jobs) / maxf(200.0, float(jobs)))
+				toll_rev += int(float(d_jobs) * (1.0 - float(state.get("transit_share", 0.2))) * (toll_w / 1000.0) * 0.65)
+	var share := clampf(MAX_TRANSIT_SHARE * float(acc["transit_pop"]) / float(pop) * budget_reach("transit") * fare_elas + toll_boost, 0.0, MAX_TRANSIT_SHARE) if pop > 0 else 0.0
 	if policy("transit_free") and share > 0.0:
 		share = minf(0.75, share + 0.12)
 	var riders := int(float(emp) * share * 2.0 + float(pop - workforce) * share * 0.6)
 	state["transit_share"] = share
 	state["transit_riders"] = riders
-	state["income_transit"] = int(float(riders) * FARE * (0.5 if policy("transit_free") else 1.0))
+	state["income_transit"] = int(float(riders) * FARE * fare_mul * (0.5 if policy("transit_free") else 1.0))
+	state["income_toll"] = toll_rev
 	state["upkeep_transit"] = transit_upkeep()
 	_distribute_riders(riders)
 
@@ -3686,7 +3757,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["income_ind"] = inc_i
 	state["income_off"] = inc_o
 	state["income_tourism"] = _tourism_income()
-	state["daily_income"] = inc_r + inc_c + inc_i + inc_o + int(state["income_transit"]) + int(state["income_tourism"])
+	state["daily_income"] = inc_r + inc_c + inc_i + inc_o + int(state["income_transit"]) + int(state["income_tourism"]) + toll_rev
 	state["upkeep_roads"] = road_upkeep
 	state["upkeep_services"] = svc_upkeep
 	state["upkeep_import"] = import_cost
@@ -3703,6 +3774,13 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["upkeep_loans"] = loan_up
 	state["daily_upkeep"] = road_upkeep + svc_upkeep + import_cost + int(state["upkeep_transit"]) + pol_up + loan_up
 	state["daily_net"] = state["daily_income"] - state["daily_upkeep"]
+	# Composite City Resilience Score (0..100): infrastructure headroom + climate/UHI + traffic + fiscal balance
+	var pow_m := clampf(p_prod / maxf(1.0, p_use) - 0.85, 0.0, 0.45) / 0.45 if p_use > 0.01 else 1.0
+	var wat_m := clampf(w_prod / maxf(1.0, w_use) - 0.85, 0.0, 0.45) / 0.45 if w_use > 0.01 else 1.0
+	var uhi_m := clampf(1.0 - (float(state.get("uhi_delta", 1.0)) - 0.8) / 4.5, 0.0, 1.0)
+	var fl_m := clampf(1.0 - float(state.get("flood_hits", 0)) * 0.06, 0.0, 1.0)
+	var fisc_m := 1.0 if int(state["daily_net"]) >= 0 else clampf(1.0 + float(state["daily_net"]) / 20000.0, 0.2, 1.0)
+	state["resilience_score"] = snappedf(clampf((pow_m * 24.0 + wat_m * 18.0 + uhi_m * 18.0 + fl_m * 16.0 + float(state["traffic_flow"]) * 12.0 + fisc_m * 12.0), 0.0, 100.0), 0.1)
 
 	var total_segs := roads.segments.size()
 	var active_sids: Dictionary = {}
@@ -4895,4 +4973,54 @@ func bulldoze_quay_near(pos: Vector3, r: float = 16.0) -> bool:
 			return true
 	return false
 
+# ---------------------------------------------------------------------------
+# City Simulator: ordinances, fare, deterministic seed & stress-test shocks
+# ---------------------------------------------------------------------------
+func set_sim_seed(seed_val: int) -> void:
+	state["sim_seed"] = seed_val
+	rng.seed = seed_val
 
+func set_transit_fare(mult: float) -> void:
+	state["transit_fare"] = clampf(mult, 0.5, 2.0)
+	_instant_tick()
+
+func set_district_ordinance(id: int, k: String, val: float) -> bool:
+	if not districts.set_ordinance(id, k, val):
+		return false
+	if k == "far_cap" or k == "height_cap":
+		for b in buildings:
+			if int(b.get("did", 0)) == id and b["zoned"] and not b.has("h_real"):
+				var old_h: float = float(b["h"])
+				_apply_level_stats(b)
+				if absf(float(b["h"]) - old_h) > 0.4:
+					building_updated.emit(b)
+	_district_changed()
+	return true
+
+func _tick_shocks_day() -> void:
+	if int(state.get("heatwave_days", 0)) > 0:
+		state["heatwave_days"] = int(state["heatwave_days"]) - 1
+		if int(state["heatwave_days"]) == 0:
+			push_news("[기후] 폭염·열섬 경보가 해제되었습니다.", Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER), -1, "info")
+	if int(state.get("outage_days", 0)) > 0:
+		state["outage_days"] = int(state["outage_days"]) - 1
+		if int(state["outage_days"]) == 0:
+			state["outage_bid"] = -1
+			push_news("[전력] 고장 발전소 복구가 완료되었습니다.", Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER), -1, "info")
+	if int(state.get("closed_road_days", 0)) > 0:
+		state["closed_road_days"] = int(state["closed_road_days"]) - 1
+		if int(state["closed_road_days"]) == 0:
+			var sid: int = int(state.get("closed_road_sid", -1))
+			if sid >= 0:
+				roads.set_segment_closed(sid, false)
+			state["closed_road_sid"] = -1
+			roads_changed.emit()
+			push_news("[교통] 통제되었던 간선도로가 재개통되었습니다.", Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER), -1, "info")
+	if int(state.get("aging_shock_days", 0)) > 0:
+		state["aging_shock_days"] = int(state["aging_shock_days"]) - 1
+		state["fertility"] = minf(float(state.get("fertility", 0.65)), 0.52)
+		var nw: float = float(state.get("n_work", 0.0))
+		var no: float = float(state.get("n_old", 0.0))
+		var shift: float = nw * 0.0022
+		state["n_work"] = maxf(0.0, nw - shift)
+		state["n_old"] = no + shift

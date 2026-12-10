@@ -7,7 +7,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 74
+const EXPECTED_CHECKS := 79
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -40,6 +40,7 @@ func _init() -> void:
 	road_craft_and_ux()
 	stage4_landscape_and_variety()
 	signs_and_city_scale()
+	city_simulator_lab()
 	ai_tools()
 	uiwang_map()
 	newyork_map()
@@ -828,3 +829,89 @@ func backup_and_restore() -> void:
 		and s3.buildings.size() == sim.buildings.size() and str(s3.state["city_name"]) == "백업도시"
 		and int(ex3.get("light", -1)) == 2 and not bool(bad_file.get("ok", true)),
 		"b=%d" % s3.buildings.size())
+
+# City Simulator Lab (Stages 1-4): What-If, OD/V/C, Isochrone, Ordinances/Calibration, Shocks & MCP
+func city_simulator_lab() -> void:
+	var sim := demo()
+	sim.state["unlock_all"] = true
+	run_days(sim, 1)
+	var lab := SimLab.new()
+
+	# 1) What-If baseline capture, deterministic fast-forward, A/B compare, reports & revert
+	var day0: int = int(sim.state["day"])
+	lab.capture_baseline(sim, "CI 기준선")
+	sim.set_policy("transit_free", true)
+	var cmp := lab.fast_forward(sim, 8, 777)
+	var exp_m := SimLab.explain_metrics(sim)
+	var csv_r := lab.export_csv(sim, "/tmp/mv_ci_sim.csv")
+	var gj_r := lab.export_geojson(sim, "/tmp/mv_ci_sim.geojson")
+	var html_r := lab.export_html_report(sim, "/tmp/mv_ci_sim.html")
+	var rev_err := lab.restore_baseline(sim)
+	var rep_ok := bool(csv_r.get("ok", false)) and bool(gj_r.get("ok", false)) and bool(html_r.get("ok", false)) \
+		and FileAccess.file_exists("/tmp/mv_ci_sim.csv") and FileAccess.file_exists("/tmp/mv_ci_sim.geojson") and FileAccess.file_exists("/tmp/mv_ci_sim.html")
+	for p in ["/tmp/mv_ci_sim.csv", "/tmp/mv_ci_sim.geojson", "/tmp/mv_ci_sim.html"]:
+		if FileAccess.file_exists(p):
+			DirAccess.remove_absolute(p)
+	SaveSystem.delete(SimLab.BASELINE_SLOT)
+	check("simlab.whatif_and_reports",
+		bool(cmp.get("has_baseline", false)) and (cmp["rows"] as Array).size() >= 10
+		and (exp_m["house_price"]["factors"] as Array).size() >= 4
+		and rep_ok and (rev_err == "" or rev_err == "OK_TERRAIN") and int(sim.state["day"]) == day0,
+		"day=%d->%d->%d" % [day0, int(cmp["day_after"]), int(sim.state["day"])])
+
+	# 2) 4-Step Transport OD Matrix, Logit Mode Choice & BPR Link V/C Bottlenecks
+	var od := TransportAnalytics.compute_od_and_vc(sim, 36)
+	var osum: Dictionary = od.get("summary", {})
+	var share_sum := float(osum.get("car_share", 0.0)) + float(osum.get("bus_share", 0.0)) + float(osum.get("metro_share", 0.0))
+	check("simlab.od_and_bottlenecks",
+		(od["zones"] as Array).size() >= 2 and (od["flows"] as Array).size() >= 2
+		and absf(share_sum - 1.0) < 0.03 and float(osum.get("avg_commute_min", 0.0)) > 2.0
+		and (od["bottlenecks"] as Array).size() >= 1,
+		"zones=%d flows=%d commute=%.1fm bn=%d" % [(od["zones"] as Array).size(), (od["flows"] as Array).size(), float(osum.get("avg_commute_min", 0.0)), (od["bottlenecks"] as Array).size()])
+
+	# 3) Multi-Modal Isochrone Accessibility Analysis (Walk 10m vs Transit 30m)
+	var center := Vector3(TerrainField.WORLD_CENTER - 160.0, 24.0, TerrainField.WORLD_CENTER)
+	var iso_w := TransportAnalytics.compute_isochrone(sim, center, "walk", 10.0)
+	var iso_t := TransportAnalytics.compute_isochrone(sim, center, "transit", 30.0)
+	check("simlab.isochrone",
+		bool(iso_w.get("ok", false)) and bool(iso_t.get("ok", false))
+		and int(iso_t["population"]) >= int(iso_w["population"]) and int(iso_t["population"]) > 0
+		and (iso_t["polygon"] as Array).size() == 36,
+		"walk=%d transit=%d" % [int(iso_w.get("population", 0)), int(iso_t.get("population", 0))])
+
+	# 4) District Urban Planning Ordinances & CSV Public-Data Calibration
+	var did := sim.create_district(center, 260.0, "조례동")
+	sim.run_tick(0.0)
+	var hp_before: float = float(sim.state["house_price"])
+	var cal := SimLab.apply_calibration_csv(sim, "district,far_cap,height_cap,congestion_toll,public_housing,price_mult\n조례동,3.0,36,2000,0.4,0.85\n")
+	var d_round := Districts.new()
+	d_round.from_dict(sim.districts.to_dict())
+	var hp_after: float = float(sim.state["house_price"])
+	check("simlab.ordinances_and_calibration",
+		did > 0 and bool(cal.get("ok", false)) and int(cal.get("updated_districts", 0)) == 1
+		and is_equal_approx(d_round.ordinance(did, "far_cap"), 3.0)
+		and is_equal_approx(d_round.ordinance(did, "height_cap"), 36.0)
+		and int(d_round.ordinance(did, "congestion_toll")) == 2000
+		and hp_after < hp_before,
+		"hp=%.0f->%.0f toll_rev=%d" % [hp_before, hp_after, int(sim.state.get("income_toll", 0))])
+
+	# 5) Resilience Shocks (Heatwave + Road Closure + Power Outage) & MCP Simulator Tools
+	var pow_before: float = float(sim.state["power_use"])
+	var tools := CityAITools.new(sim, null)
+	var sh_heat: Dictionary = tools.execute("inject_shock", {"kind": "heatwave", "days": 7})
+	var pow_heat: float = float(sim.state["power_use"])
+	var sh_road: Dictionary = tools.execute("inject_shock", {"kind": "road_closure", "days": 7})
+	var closed_sid: int = int(sim.state.get("closed_road_sid", -1))
+	var road_closed_ok := closed_sid >= 0 and sim.roads.is_segment_closed(closed_sid)
+	var mcp_od: Dictionary = tools.execute("get_od_matrix", {"limit": 5})
+	var mcp_bn: Dictionary = tools.execute("get_bottlenecks", {})
+	var mcp_iso: Dictionary = tools.execute("analyze_isochrone", {"x": -160, "y": 0, "mode": "transit", "minutes": 30})
+	tools.execute("inject_shock", {"kind": "clear"})
+	var reopened_ok := closed_sid >= 0 and not sim.roads.is_segment_closed(closed_sid)
+	check("simlab.shocks_and_mcp",
+		bool(sh_heat.get("ok", false)) and pow_heat > pow_before * 1.15
+		and bool(sh_road.get("ok", false)) and road_closed_ok and reopened_ok
+		and bool(mcp_od.get("ok", false)) and bool(mcp_bn.get("ok", false)) and bool(mcp_iso.get("ok", false))
+		and CityAITools.definitions().size() >= 27,
+		"pow=%.0f->%.0f tools=%d" % [pow_before, pow_heat, CityAITools.definitions().size()])
+

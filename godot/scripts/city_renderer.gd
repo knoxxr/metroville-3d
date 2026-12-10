@@ -4161,3 +4161,170 @@ func pick_vehicle(sim: CitySimulation, ray_origin: Vector3, ray_dir: Vector3, ma
 				best_t = proj
 				best = v
 	return best
+
+# ---------------------------------------------------------------------------
+# City Simulator 3D Overlays: Diff Heatmap, OD Desire Lines & Isochrone
+# ---------------------------------------------------------------------------
+var _od_mi: MeshInstance3D
+var _iso_mi: MeshInstance3D
+
+func _sim_overlay_mat(alpha: float = 0.85, no_depth: bool = false) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.vertex_color_use_as_albedo = true
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.no_depth_test = no_depth
+	m.albedo_color = Color(1, 1, 1, alpha)
+	return m
+
+func clear_sim_overlays(sim: CitySimulation = null) -> void:
+	if _od_mi != null:
+		_od_mi.visible = false
+	if _iso_mi != null:
+		_iso_mi.visible = false
+	if terrain_mat != null and _info_mode == "none":
+		terrain_mat.set_shader_parameter("overlay_strength", 0.0)
+	elif sim != null and _info_mode != "none":
+		set_infoview(_info_mode, sim)
+
+func set_diff_overlay(diff_data: Dictionary) -> void:
+	if terrain_mat == null or _overlay_img == null:
+		return
+	var cells: Dictionary = diff_data.get("cells", {})
+	if cells.is_empty():
+		if _info_mode == "none":
+			terrain_mat.set_shader_parameter("overlay_strength", 0.0)
+		return
+	var res := CitySimulation.MAP_RES
+	_overlay_img.fill(Color(0, 0, 0, 0))
+	for g_v in cells.keys():
+		var g: Vector2i = g_v
+		var v: float = clampf(float(cells[g_v]), -1.0, 1.0)
+		var mag := absf(v)
+		var base_c := Color(0.16, 0.88, 0.44) if v > 0.0 else Color(0.96, 0.24, 0.22)
+		for dx in range(-1, 2):
+			for dz in range(-1, 2):
+				var nx := g.x + dx
+				var nz := g.y + dz
+				if nx < 0 or nx >= res or nz < 0 or nz >= res:
+					continue
+				var fall := 1.0 if (dx == 0 and dz == 0) else 0.55
+				var col := Color(base_c.r, base_c.g, base_c.b, clampf(mag * 0.88 * fall, 0.14, 0.86))
+				var old := _overlay_img.get_pixel(nx, nz)
+				if col.a > old.a:
+					_overlay_img.set_pixel(nx, nz, col)
+	_overlay_tex.update(_overlay_img)
+	terrain_mat.set_shader_parameter("overlay_tex", _overlay_tex)
+	terrain_mat.set_shader_parameter("overlay_strength", 1.0)
+
+func set_od_overlay(od_result: Dictionary) -> void:
+	if _od_mi == null:
+		_od_mi = MeshInstance3D.new()
+		_od_mi.name = "SimODDesireLines"
+		_od_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(_od_mi)
+	var flows: Array = od_result.get("flows", [])
+	if flows.is_empty():
+		_od_mi.visible = false
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var max_n := mini(24, flows.size())
+	var top_vol := maxf(1.0, float((flows[0] as Dictionary).get("total", 1)))
+	for i in range(max_n):
+		var fl: Dictionary = flows[i]
+		var a: Vector3 = fl["from_pos"]
+		var b: Vector3 = fl["to_pos"]
+		var dist := Vector2(b.x - a.x, b.z - a.z).length()
+		if dist < 40.0:
+			continue
+		var frac := clampf(float(fl["total"]) / top_vol, 0.15, 1.0)
+		var tr_sh: float = clampf(float(fl.get("transit_share", 0.0)), 0.0, 1.0)
+		# Color: amber-orange (car-heavy) -> vibrant cyan-emerald (transit-heavy)
+		var col := Color(0.98, 0.44, 0.16, 0.90).lerp(Color(0.14, 0.88, 0.96, 0.92), tr_sh)
+		var hw := 3.5 + frac * 11.0
+		var apex := 32.0 + minf(dist * 0.22, 180.0) + frac * 28.0
+		var dir2 := Vector2(b.x - a.x, b.z - a.z).normalized()
+		var right := Vector3(-dir2.y, 0.0, dir2.x) * hw
+		var steps := 14
+		var prev := Vector3.ZERO
+		for s in range(steps + 1):
+			var t := float(s) / float(steps)
+			var p := a.lerp(b, t)
+			p.y = maxf(p.y, TerrainField.sample_height(p.x, p.z)) + 8.0 + 4.0 * t * (1.0 - t) * apex
+			if s > 0:
+				st.set_color(col)
+				st.add_vertex(prev - right); st.add_vertex(p - right); st.add_vertex(prev + right)
+				st.add_vertex(prev + right); st.add_vertex(p - right); st.add_vertex(p + right)
+			prev = p
+	# Zone centroid discs
+	for z in od_result.get("zones", []):
+		var zp: Vector3 = z["pos"]
+		var cy := TerrainField.sample_height(zp.x, zp.z) + 10.0
+		var r := 18.0 + clampf(float(int(z["pop"]) + int(z["jobs"])) / 4000.0, 0.0, 26.0)
+		var c := Color(0.28, 0.84, 1.0, 0.95)
+		st.set_color(c)
+		for k in range(12):
+			var a0 := float(k) / 12.0 * TAU
+			var a1 := float(k + 1) / 12.0 * TAU
+			st.add_vertex(Vector3(zp.x, cy, zp.z))
+			st.add_vertex(Vector3(zp.x + cos(a0) * r, cy, zp.z + sin(a0) * r))
+			st.add_vertex(Vector3(zp.x + cos(a1) * r, cy, zp.z + sin(a1) * r))
+	_od_mi.mesh = st.commit()
+	_od_mi.material_override = _sim_overlay_mat(0.92, false)
+	_od_mi.visible = true
+
+func set_isochrone_overlay(iso: Dictionary) -> void:
+	if _iso_mi == null:
+		_iso_mi = MeshInstance3D.new()
+		_iso_mi.name = "SimIsochroneOverlay"
+		_iso_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(_iso_mi)
+	if not bool(iso.get("ok", false)):
+		_iso_mi.visible = false
+		return
+	var poly: Array = iso.get("polygon", [])
+	var origin: Vector3 = iso["origin"]
+	if poly.size() < 3:
+		_iso_mi.visible = false
+		return
+	var mode := str(iso.get("mode", "transit"))
+	var base_c := Color(0.18, 0.88, 0.56) if mode == "walk" else (Color(0.20, 0.72, 1.0) if mode == "transit" else Color(1.0, 0.66, 0.20))
+	var fill_c := Color(base_c.r, base_c.g, base_c.b, 0.30)
+	var edge_c := Color(base_c.r, base_c.g, base_c.b, 0.95)
+	var center := Vector3(origin.x, origin.y + 3.2, origin.z)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var n := poly.size()
+	for i in range(n):
+		var p0: Vector3 = poly[i]
+		var p1: Vector3 = poly[(i + 1) % n]
+		p0.y = maxf(p0.y, TerrainField.sample_height(p0.x, p0.z) + 2.6)
+		p1.y = maxf(p1.y, TerrainField.sample_height(p1.x, p1.z) + 2.6)
+		# Translucent coverage fan
+		st.set_color(fill_c)
+		st.add_vertex(center); st.add_vertex(p0); st.add_vertex(p1)
+		# Bright perimeter ribbon
+		var d := Vector3(p1.x - p0.x, 0.0, p1.z - p0.z)
+		var l := d.length()
+		if l > 0.2:
+			var rn := Vector3(-d.z / l, 0.0, d.x / l) * 3.8
+			var q0 := p0 + Vector3(0, 1.0, 0)
+			var q1 := p1 + Vector3(0, 1.0, 0)
+			st.set_color(edge_c)
+			st.add_vertex(q0 - rn); st.add_vertex(q1 - rn); st.add_vertex(q0 + rn)
+			st.add_vertex(q0 + rn); st.add_vertex(q1 - rn); st.add_vertex(q1 + rn)
+	# Vertical beacon spire at clicked origin
+	var top := center + Vector3(0, 88.0, 0)
+	for k in range(4):
+		var a0 := float(k) * PI * 0.5
+		var a1 := float(k + 1) * PI * 0.5
+		var b0 := center + Vector3(cos(a0) * 6.0, 0, sin(a0) * 6.0)
+		var b1 := center + Vector3(cos(a1) * 6.0, 0, sin(a1) * 6.0)
+		st.set_color(Color(1.0, 0.96, 0.45, 0.95))
+		st.add_vertex(b0); st.add_vertex(b1); st.add_vertex(top)
+	_iso_mi.mesh = st.commit()
+	_iso_mi.material_override = _sim_overlay_mat(0.95, false)
+	_iso_mi.visible = true
+

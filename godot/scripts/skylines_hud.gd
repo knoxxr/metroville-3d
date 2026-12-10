@@ -41,6 +41,15 @@ signal backup_file_export_requested
 signal backup_file_import_requested(path: String)
 signal backup_code_copy_requested
 signal backup_code_import_requested(code: String)
+signal sim_baseline_capture_requested
+signal sim_baseline_restore_requested
+signal sim_fast_forward_requested(days: int)
+signal sim_diff_overlay_requested(metric: String)
+signal sim_od_toggle_requested(on: bool)
+signal sim_isochrone_tool_requested(mode: String, minutes: float)
+signal sim_shock_requested(kind: String)
+signal sim_export_report_requested(fmt: String)
+signal sim_focus_pos_requested(pos: Vector3)
 var audio: GameAudio
 var _audio_sliders := {}
 var _audio_mute: CheckButton
@@ -55,6 +64,25 @@ var _backup_code_edit: TextEdit
 var _backup_status: Label
 var _backup_file_list: VBoxContainer
 var _backup_dir_lbl: Label
+var _sim_panel: PanelContainer
+var _sim_tab_btns: Array[Button] = []
+var _sim_tabs: Array[Control] = []
+var _sim_tab_idx: int = 0
+var _sim_base_lbl: Label
+var _sim_ab_box: VBoxContainer
+var _sim_diff_btns := {}
+var _sim_od_btn: Button
+var _sim_od_summary: Label
+var _sim_bn_box: VBoxContainer
+var _sim_iso_lbl: Label
+var _sim_iso_btns := {}
+var _sim_fare_slider: HSlider
+var _sim_fare_lbl: Label
+var _sim_explain_box: VBoxContainer
+var _sim_res_lbl: Label
+var _sim_shock_status: Label
+var _dist_ord_sliders := {}
+var _dist_ord_labels := {}
 
 # Menu sliders follow the loaded audio settings
 func sync_audio() -> void:
@@ -588,6 +616,7 @@ func _build_ui() -> void:
 	_build_tutorial_panel()
 	_build_menu_panel()
 	_build_backup_modal()
+	_build_sim_panel()
 	_build_inspector()
 	_build_touch_bar()
 
@@ -636,6 +665,9 @@ func _build_top_left() -> void:
 	var b_ai := _icon_btn("chat", Vector2(44, 44), "AI 도시계획 비서 · EXAONE·Claude·GPT·Gemini (T)", Color(0.32, 0.20, 0.55))
 	b_ai.pressed.connect(func(): ai_chat_toggled.emit())
 	hb.add_child(_reg(b_ai))
+	var b_sim := _icon_btn("level", Vector2(44, 44), "도시 시뮬레이터 · What-If · 교통OD · 등시선 · 스트레스 테스트 (F6)", Color(0.08, 0.46, 0.56))
+	b_sim.pressed.connect(func(): _toggle_panel(_sim_panel))
+	hb.add_child(_reg(b_sim))
 	_btn_undo = _icon_btn("undo", Vector2(44, 44), "실행 취소 (Ctrl+Z)", Color(0.30, 0.34, 0.40))
 	_btn_undo.focus_mode = Control.FOCUS_NONE
 	_btn_undo.pressed.connect(func(): undo_requested.emit())
@@ -1769,8 +1801,9 @@ func _build_menu_panel() -> void:
 	b_demo.pressed.connect(func(): _menu_panel.visible = false; demo_requested.emit())
 	vb.add_child(b_demo)
 	# real cities: actual terrain and urban structure (city simulator)
-	for rid in RealCities.LIST.keys():
-		var rc: Dictionary = RealCities.LIST[rid]
+	var all_rc := RealCities.all_cities()
+	for rid in all_rc.keys():
+		var rc: Dictionary = all_rc[rid]
 		var b_rc := Button.new(); b_rc.text = str(rc["menu"]); b_rc.custom_minimum_size = Vector2(220, 36)
 		b_rc.tooltip_text = str(rc["tip"])
 		_style_btn(b_rc, Color(0.10, 0.30, 0.48))
@@ -1938,7 +1971,7 @@ func toast(text: String) -> void:
 
 func _toggle_panel(p: Control) -> void:
 	var show := not p.visible
-	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _backup_modal]:
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _backup_modal, _sim_panel]:
 		if other != null:
 			other.visible = false
 	p.visible = show
@@ -1954,6 +1987,8 @@ func _toggle_panel(p: Control) -> void:
 		_refresh_milestones()
 	if p == _menu_panel and show:
 		refresh_save_slots()
+	if p == _sim_panel and show:
+		_fit_panel(_sim_panel, get_viewport().get_visible_rect().size)
 
 func toggle_infoview_panel() -> void:
 	_toggle_panel(_iv_panel)
@@ -1972,6 +2007,9 @@ func toggle_policy_panel() -> void:
 
 func toggle_transit_panel() -> void:
 	_toggle_panel(_transit_panel)
+
+func toggle_sim_panel() -> void:
+	_toggle_panel(_sim_panel)
 
 func is_econ_open() -> bool:
 	return _econ_panel.visible
@@ -1997,12 +2035,17 @@ var _dist_syncing: bool = false
 func _build_district_panel() -> void:
 	_dist_panel = _panel()
 	_dist_panel.anchor_left = 0.0; _dist_panel.anchor_top = 0.0
-	_dist_panel.offset_left = 14; _dist_panel.offset_top = 70; _dist_panel.offset_right = 404; _dist_panel.offset_bottom = 640
+	_dist_panel.offset_left = 14; _dist_panel.offset_top = 70; _dist_panel.offset_right = 414; _dist_panel.offset_bottom = 640
 	_dist_panel.visible = false
 	_root.add_child(_reg(_dist_panel))
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(376, 540)
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_dist_panel.add_child(sc)
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 5)
-	_dist_panel.add_child(vb)
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(vb)
 	var head := HBoxContainer.new()
 	vb.add_child(head)
 	head.add_child(_label("지구", 15, Color(0.85, 0.75, 1.0)))
@@ -2028,7 +2071,7 @@ func _build_district_panel() -> void:
 		cb.text = "%s — %s" % [p["name"], p["desc"]]
 		cb.add_theme_font_size_override("font_size", 12)
 		cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		cb.custom_minimum_size = Vector2(360, 0)
+		cb.custom_minimum_size = Vector2(356, 0)
 		cb.focus_mode = Control.FOCUS_NONE
 		var pk: String = k
 		cb.toggled.connect(func(on):
@@ -2036,6 +2079,37 @@ func _build_district_panel() -> void:
 				_sim.set_district_policy(_dist_id, pk, on))
 		vb.add_child(cb)
 		_dist_checks[k] = cb
+	vb.add_child(_label("도시계획 조례 (용적률 · 고도 · 혼잡통행료 · 재건축 · 공공임대)", 13, Color(0.58, 0.94, 0.78)))
+	for ospec in [
+		["far_cap", "용적률 상한", 100.0, 800.0, 50.0, 500.0],
+		["height_cap", "고도 제한", 0.0, 120.0, 15.0, 0.0],
+		["congestion_toll", "혼잡통행료", 0.0, 5000.0, 500.0, 0.0],
+		["redev_age", "재건축 연한", 20.0, 40.0, 2.0, 30.0],
+		["public_housing", "공공임대 비율", 0.0, 50.0, 5.0, 0.0]
+	]:
+		var oh := HBoxContainer.new()
+		oh.add_theme_constant_override("separation", 6)
+		vb.add_child(oh)
+		var ol := _label(str(ospec[1]), 11, TEXT_DIM)
+		ol.custom_minimum_size.x = 84
+		oh.add_child(ol)
+		var sl := HSlider.new()
+		sl.min_value = float(ospec[2]); sl.max_value = float(ospec[3]); sl.step = float(ospec[4]); sl.value = float(ospec[5])
+		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL; sl.custom_minimum_size = Vector2(0, 22); sl.focus_mode = Control.FOCUS_NONE
+		oh.add_child(sl)
+		var vl := _label("", 11)
+		vl.custom_minimum_size.x = 62
+		vl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		oh.add_child(vl)
+		var ok: String = str(ospec[0])
+		sl.value_changed.connect(func(v: float):
+			_fmt_ord_label(ok, v, vl)
+			if not _dist_syncing and _sim != null and _dist_id > 0:
+				var sv := v / 100.0 if (ok == "far_cap" or ok == "public_housing") else v
+				_sim.set_district_ordinance(_dist_id, ok, sv)
+		)
+		_dist_ord_sliders[ok] = sl
+		_dist_ord_labels[ok] = vl
 	vb.add_child(_label("산업 특화 (지구 안 준공업 지역)", 13, Color(0.70, 0.88, 1.0)))
 	_dist_spec = OptionButton.new()
 	_dist_spec.focus_mode = Control.FOCUS_NONE
@@ -2050,8 +2124,16 @@ func _build_district_panel() -> void:
 	vb.add_child(_dist_spec)
 	_dist_preview = _label("", 12, TEXT_DIM)
 	_dist_preview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_dist_preview.custom_minimum_size = Vector2(360, 0)
+	_dist_preview.custom_minimum_size = Vector2(356, 0)
 	vb.add_child(_dist_preview)
+
+static func _fmt_ord_label(k: String, v: float, lbl: Label) -> void:
+	match k:
+		"far_cap": lbl.text = "%d%%" % int(round(v))
+		"height_cap": lbl.text = "무제한" if v < 10.0 else "%dm" % int(round(v))
+		"congestion_toll": lbl.text = "무료" if v < 1.0 else "₩%s" % _fmt_num(int(round(v)))
+		"redev_age": lbl.text = "%d년" % int(round(v))
+		"public_housing": lbl.text = "%d%%" % int(round(v))
 
 static func _signed(v: int) -> String:
 	return ("+" if v > 0 else "") + _fmt_num(v)
@@ -2073,6 +2155,11 @@ func _sync_district() -> void:
 		_dist_name.text = d["name"]
 	for k in _dist_checks.keys():
 		(_dist_checks[k] as CheckBox).button_pressed = (d["policies"] as Dictionary).has(k)
+	for ok in _dist_ord_sliders.keys():
+		var raw: float = _sim.districts.ordinance(_dist_id, ok)
+		var ui_v: float = raw * 100.0 if (ok == "far_cap" or ok == "public_housing") else raw
+		(_dist_ord_sliders[ok] as HSlider).value = ui_v
+		_fmt_ord_label(ok, ui_v, _dist_ord_labels[ok] as Label)
 	for i in range(_dist_spec.item_count):
 		if str(_dist_spec.get_item_metadata(i)) == str(d["spec"]):
 			_dist_spec.select(i)
@@ -2254,7 +2341,7 @@ func hide_tutorial() -> void:
 
 func close_panels() -> bool:
 	var any := false
-	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _result_panel, _ms_popup, _backup_modal]:
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _result_panel, _ms_popup, _backup_modal, _sim_panel]:
 		if other != null and other.visible:
 			any = true
 		if other != null:
@@ -3001,3 +3088,391 @@ func refresh_backup_files() -> void:
 		_style_btn(br, Color(0.14, 0.44, 0.64))
 		br.pressed.connect(func(): backup_file_import_requested.emit(fpath))
 		row.add_child(br)
+
+# ---------------------------------------------------------------------------
+# City Simulator Lab Panel (What-If / Transport OD & Isochrone / Explainable / Stress Tests)
+# ---------------------------------------------------------------------------
+func _build_sim_panel() -> void:
+	_sim_panel = _panel(Color(0.06, 0.09, 0.14, 0.95), 12, 12)
+	_sim_panel.anchor_left = 0.0; _sim_panel.anchor_top = 0.0
+	_sim_panel.offset_left = 14; _sim_panel.offset_top = 64; _sim_panel.offset_right = 510; _sim_panel.offset_bottom = 616
+	_sim_panel.visible = false
+	_root.add_child(_reg(_sim_panel))
+
+	var root_vb := VBoxContainer.new()
+	root_vb.add_theme_constant_override("separation", 6)
+	_sim_panel.add_child(root_vb)
+
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 8)
+	root_vb.add_child(head)
+	var title := _label("도시 시뮬레이터 실험실 (F6)", 16, Color(0.45, 0.90, 1.0))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var b_close := _icon_btn("bulldoze", Vector2(26, 26), "닫기", Color(0.5, 0.16, 0.18))
+	b_close.pressed.connect(func(): _sim_panel.visible = false)
+	head.add_child(b_close)
+
+	# 4 Tabs
+	var th := HBoxContainer.new()
+	th.add_theme_constant_override("separation", 4)
+	root_vb.add_child(th)
+	var tab_names := ["What-If 비교", "교통 · 입지", "조례 · 요인", "스트레스"]
+	for ti in range(tab_names.size()):
+		var tb := Button.new()
+		tb.text = tab_names[ti]
+		tb.custom_minimum_size = Vector2(0, 30)
+		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tb.focus_mode = Control.FOCUS_NONE
+		_style_btn(tb, ACCENT if ti == 0 else BTN_BG, 6)
+		var idx := ti
+		tb.pressed.connect(func(): select_sim_tab(idx))
+		th.add_child(tb)
+		_sim_tab_btns.append(tb)
+
+	var sc := ScrollContainer.new()
+	sc.custom_minimum_size = Vector2(468, 444)
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	root_vb.add_child(sc)
+	var content_holder := VBoxContainer.new()
+	content_holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.add_child(content_holder)
+
+	# --- Tab 0: What-If A/B Comparison, Fast-Forward, Diff Overlay & Reports ---
+	var t0 := VBoxContainer.new()
+	t0.add_theme_constant_override("separation", 6)
+	t0.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content_holder.add_child(t0)
+	_sim_tabs.append(t0)
+
+	_sim_base_lbl = _label("기준선(Baseline)을 고정한 뒤 정책·인프라를 변경하고 고속 시뮬레이션으로 순효과(Δ)를 비교하세요.", 11, TEXT_DIM)
+	_sim_base_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sim_base_lbl.custom_minimum_size.x = 450
+	t0.add_child(_sim_base_lbl)
+
+	var r_base := HBoxContainer.new()
+	r_base.add_theme_constant_override("separation", 5)
+	t0.add_child(r_base)
+	var b_cap := Button.new(); b_cap.text = "기준선 고정"; b_cap.custom_minimum_size = Vector2(0, 30)
+	b_cap.size_flags_horizontal = Control.SIZE_EXPAND_FILL; b_cap.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_cap, Color(0.08, 0.44, 0.34))
+	b_cap.pressed.connect(func(): sim_baseline_capture_requested.emit())
+	r_base.add_child(b_cap)
+	var b_rev := Button.new(); b_rev.text = "기준선 복원"; b_rev.custom_minimum_size = Vector2(0, 30)
+	b_rev.size_flags_horizontal = Control.SIZE_EXPAND_FILL; b_rev.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_rev, Color(0.42, 0.28, 0.10))
+	b_rev.pressed.connect(func(): sim_baseline_restore_requested.emit())
+	r_base.add_child(b_rev)
+
+	var r_ff := HBoxContainer.new()
+	r_ff.add_theme_constant_override("separation", 5)
+	t0.add_child(r_ff)
+	r_ff.add_child(_label("고속 진행:", 11, Color(0.70, 0.88, 1.0)))
+	for pair in [[30, "+30일"], [90, "+90일"], [180, "+6개월"], [365, "+1년"]]:
+		var bf := Button.new(); bf.text = str(pair[1]); bf.custom_minimum_size = Vector2(0, 28)
+		bf.size_flags_horizontal = Control.SIZE_EXPAND_FILL; bf.focus_mode = Control.FOCUS_NONE
+		_style_btn(bf, Color(0.14, 0.34, 0.54))
+		var dd: int = int(pair[0])
+		bf.pressed.connect(func(): sim_fast_forward_requested.emit(dd))
+		r_ff.add_child(bf)
+
+	t0.add_child(_label("지도 차이(Diff) 오버레이 (초록=개선 · 빨강=악화)", 11, Color(0.70, 0.88, 1.0)))
+	var r_diff := HBoxContainer.new()
+	r_diff.add_theme_constant_override("separation", 4)
+	t0.add_child(r_diff)
+	for dp in [["", "끄기"], ["lv", "지가"], ["price", "집값"], ["traffic", "혼잡"], ["poll", "오염"]]:
+		var db := Button.new(); db.text = str(dp[1]); db.custom_minimum_size = Vector2(0, 26)
+		db.size_flags_horizontal = Control.SIZE_EXPAND_FILL; db.focus_mode = Control.FOCUS_NONE
+		var dk: String = str(dp[0])
+		_style_btn(db, ACCENT if dk == "" else BTN_BG)
+		db.pressed.connect(func(): sim_diff_overlay_requested.emit(dk))
+		r_diff.add_child(db)
+		_sim_diff_btns[dk] = db
+
+	t0.add_child(_label("기준선 대비 지표 변화 (A/B 비교)", 12, Color(0.58, 0.94, 0.78)))
+	_sim_ab_box = VBoxContainer.new()
+	_sim_ab_box.add_theme_constant_override("separation", 3)
+	t0.add_child(_sim_ab_box)
+
+	t0.add_child(HSeparator.new())
+	var r_exp := HBoxContainer.new()
+	r_exp.add_theme_constant_override("separation", 5)
+	t0.add_child(r_exp)
+	for ep in [["csv", "CSV 시계열"], ["geojson", "GeoJSON 공간"], ["html", "HTML 리포트"]]:
+		var eb := Button.new(); eb.text = str(ep[1]); eb.custom_minimum_size = Vector2(0, 28)
+		eb.size_flags_horizontal = Control.SIZE_EXPAND_FILL; eb.focus_mode = Control.FOCUS_NONE
+		_style_btn(eb, Color(0.18, 0.26, 0.38))
+		var ef: String = str(ep[0])
+		eb.pressed.connect(func(): sim_export_report_requested.emit(ef))
+		r_exp.add_child(eb)
+
+	# --- Tab 1: Transport OD Matrix, V/C Bottlenecks & Isochrone ---
+	var t1 := VBoxContainer.new()
+	t1.add_theme_constant_override("separation", 6)
+	t1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	t1.visible = false
+	content_holder.add_child(t1)
+	_sim_tabs.append(t1)
+
+	var od_top := HBoxContainer.new()
+	od_top.add_theme_constant_override("separation", 6)
+	t1.add_child(od_top)
+	var od_lbl := _label("4단계 거시 교통모형 · OD 통행 & BPR 혼잡(V/C)", 12, Color(0.70, 0.88, 1.0))
+	od_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	od_top.add_child(od_lbl)
+	_sim_od_btn = Button.new(); _sim_od_btn.text = "3D 욕구선 OFF"; _sim_od_btn.custom_minimum_size = Vector2(118, 28)
+	_sim_od_btn.focus_mode = Control.FOCUS_NONE
+	_style_btn(_sim_od_btn, BTN_BG)
+	_sim_od_btn.pressed.connect(func():
+		var on := not bool(_sim_od_btn.get_meta("on", false))
+		sim_od_toggle_requested.emit(on)
+	)
+	od_top.add_child(_sim_od_btn)
+
+	_sim_od_summary = _label("분석 대기 중…", 11, Color(0.86, 0.94, 1.0))
+	_sim_od_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sim_od_summary.custom_minimum_size.x = 450
+	t1.add_child(_sim_od_summary)
+
+	t1.add_child(_label("도로 혼잡 병목 Top 10 (클릭 시 이동)", 12, Color(1.0, 0.74, 0.45)))
+	_sim_bn_box = VBoxContainer.new()
+	_sim_bn_box.add_theme_constant_override("separation", 3)
+	t1.add_child(_sim_bn_box)
+
+	t1.add_child(HSeparator.new())
+	t1.add_child(_label("도달권 등시선 (Isochrone) 분석 — 버튼 선택 후 지도 클릭", 12, Color(0.58, 0.94, 0.78)))
+	var r_iso := HBoxContainer.new()
+	r_iso.add_theme_constant_override("separation", 4)
+	t1.add_child(r_iso)
+	for ip in [["walk", 10.0, "도보 10분"], ["transit", 30.0, "대중교통 30분"], ["car", 30.0, "차량 30분"], ["", 0.0, "해제"]]:
+		var ib := Button.new(); ib.text = str(ip[2]); ib.custom_minimum_size = Vector2(0, 28)
+		ib.size_flags_horizontal = Control.SIZE_EXPAND_FILL; ib.focus_mode = Control.FOCUS_NONE
+		var im: String = str(ip[0]); var imin: float = float(ip[1])
+		_style_btn(ib, BTN_BG)
+		ib.pressed.connect(func(): sim_isochrone_tool_requested.emit(im, imin))
+		r_iso.add_child(ib)
+		_sim_iso_btns[im] = ib
+	_sim_iso_lbl = _label("위 수단을 선택한 뒤 지도에서 역·병원·학교 후보지를 클릭하면 도달권과 수혜 인구가 표시됩니다.", 11, TEXT_DIM)
+	_sim_iso_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sim_iso_lbl.custom_minimum_size.x = 450
+	t1.add_child(_sim_iso_lbl)
+
+	# --- Tab 2: Citywide Fare & Explainable Metric Decomposition ---
+	var t2 := VBoxContainer.new()
+	t2.add_theme_constant_override("separation", 6)
+	t2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	t2.visible = false
+	content_holder.add_child(t2)
+	_sim_tabs.append(t2)
+
+	t2.add_child(_label("도시 교통 요금 & 지구별 조례 안내", 12, Color(0.70, 0.88, 1.0)))
+	var fh := HBoxContainer.new()
+	fh.add_theme_constant_override("separation", 6)
+	t2.add_child(fh)
+	fh.add_child(_label("대중교통 요금", 11, TEXT_DIM))
+	_sim_fare_slider = HSlider.new()
+	_sim_fare_slider.min_value = 50; _sim_fare_slider.max_value = 200; _sim_fare_slider.step = 10; _sim_fare_slider.value = 100
+	_sim_fare_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL; _sim_fare_slider.custom_minimum_size = Vector2(0, 24)
+	_sim_fare_slider.focus_mode = Control.FOCUS_NONE
+	fh.add_child(_sim_fare_slider)
+	_sim_fare_lbl = _label("100%", 11)
+	_sim_fare_lbl.custom_minimum_size.x = 46
+	_sim_fare_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	fh.add_child(_sim_fare_lbl)
+	_sim_fare_slider.value_changed.connect(func(v: float):
+		_sim_fare_lbl.text = "%d%%" % int(round(v))
+		if _sim != null:
+			_sim.set_transit_fare(v / 100.0)
+	)
+	var ord_tip := _label("※ 지구(동)별 용적률 상한·고도 제한·혼잡통행료·재건축 연한·공공임대 비율은 지구 도구로 동을 클릭해 개별 조절할 수 있습니다.", 11, TEXT_DIM)
+	ord_tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ord_tip.custom_minimum_size.x = 450
+	t2.add_child(ord_tip)
+	t2.add_child(HSeparator.new())
+	t2.add_child(_label("지표별 인과관계 요인 분해 (Explainable Simulation)", 12, Color(0.58, 0.94, 0.78)))
+	_sim_explain_box = VBoxContainer.new()
+	_sim_explain_box.add_theme_constant_override("separation", 6)
+	t2.add_child(_sim_explain_box)
+
+	# --- Tab 3: Resilience Stress Test (Shock Injector) ---
+	var t3 := VBoxContainer.new()
+	t3.add_theme_constant_override("separation", 6)
+	t3.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	t3.visible = false
+	content_holder.add_child(t3)
+	_sim_tabs.append(t3)
+
+	_sim_res_lbl = _label("도시 복원력 등급: A (100.0점)", 14, Color(0.50, 0.95, 0.65))
+	t3.add_child(_sim_res_lbl)
+	_sim_shock_status = _label("활성 충격 없음 (정상 운영 중)", 11, TEXT_DIM)
+	_sim_shock_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sim_shock_status.custom_minimum_size.x = 450
+	t3.add_child(_sim_shock_status)
+	t3.add_child(HSeparator.new())
+	t3.add_child(_label("충격 시나리오 주입 (Shock Injector)", 12, Color(1.0, 0.72, 0.45)))
+	for sp in [
+		["extreme_rain", "100년 빈도 집중호우 (+3.4m 홍수 · 배수펌프 검증)", Color(0.14, 0.34, 0.56)],
+		["heatwave", "극한 폭염 · 도시열섬 14일 (냉방 전력 피크 +25~38%)", Color(0.52, 0.24, 0.12)],
+		["road_closure", "최대 병목 간선도로 14일 전면 통제 (우회 교통량 검증)", Color(0.46, 0.30, 0.10)],
+		["power_outage", "주력 발전소 10일 고장 (전력망 예비율 · 연쇄 정전 검증)", Color(0.48, 0.16, 0.24)],
+		["aging_shock", "초저출산(0.52명) · 급속 고령화 90일 (노동력·세수 검증)", Color(0.32, 0.22, 0.48)]
+	]:
+		var sb := Button.new(); sb.text = str(sp[1]); sb.custom_minimum_size = Vector2(0, 34)
+		sb.alignment = HORIZONTAL_ALIGNMENT_LEFT; sb.focus_mode = Control.FOCUS_NONE
+		_style_btn(sb, sp[2])
+		var sk: String = str(sp[0])
+		sb.pressed.connect(func(): sim_shock_requested.emit(sk))
+		t3.add_child(sb)
+	var b_clr := Button.new(); b_clr.text = "모든 충격 해제 · 정상 복구"; b_clr.custom_minimum_size = Vector2(0, 32)
+	b_clr.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_clr, Color(0.10, 0.40, 0.30))
+	b_clr.pressed.connect(func(): sim_shock_requested.emit("clear"))
+	t3.add_child(b_clr)
+
+func select_sim_tab(idx: int) -> void:
+	_sim_tab_idx = clampi(idx, 0, _sim_tabs.size() - 1)
+	for i in range(_sim_tabs.size()):
+		_sim_tabs[i].visible = (i == _sim_tab_idx)
+		_style_btn(_sim_tab_btns[i], ACCENT if i == _sim_tab_idx else BTN_BG, 6)
+
+func set_sim_diff_active(metric: String) -> void:
+	for k in _sim_diff_btns.keys():
+		_style_btn(_sim_diff_btns[k], ACCENT if str(k) == metric else BTN_BG)
+
+func set_sim_od_active(on: bool) -> void:
+	if _sim_od_btn == null:
+		return
+	_sim_od_btn.set_meta("on", on)
+	_sim_od_btn.text = "3D 욕구선 ON" if on else "3D 욕구선 OFF"
+	_style_btn(_sim_od_btn, ACCENT if on else BTN_BG)
+
+func set_sim_iso_active(mode: String) -> void:
+	for k in _sim_iso_btns.keys():
+		_style_btn(_sim_iso_btns[k], ACCENT if (str(k) == mode and mode != "") else BTN_BG)
+
+func show_isochrone_result(iso: Dictionary) -> void:
+	if _sim_iso_lbl == null:
+		return
+	if not bool(iso.get("ok", false)):
+		_sim_iso_lbl.text = str(iso.get("error", "등시선 분석 실패"))
+		return
+	var m_txt := "도보" if str(iso["mode"]) == "walk" else ("대중교통" if str(iso["mode"]) == "transit" else "차량")
+	_sim_iso_lbl.text = "[%s %d분 도달권 · 최대 반경 %dm]\n• 도달 인구: %s명 (전체 %.1f%%) · 일자리: %s개 (%.1f%%)\n• 도달 시설: 학교 %d · 병원 %d · 공원 %d · 지하철역 %d" % [
+		m_txt, int(iso["minutes"]), int(iso["max_radius_m"]),
+		_fmt_num(int(iso["population"])), float(iso["pop_share"]) * 100.0,
+		_fmt_num(int(iso["jobs"])), float(iso["jobs_share"]) * 100.0,
+		int(iso["schools"]), int(iso["hospitals"]), int(iso["parks"]), int(iso["stations"])
+	]
+
+func update_sim_panel(cmp: Dictionary, od: Dictionary, explain: Dictionary, res: Dictionary) -> void:
+	if _sim_panel == null:
+		return
+	# Tab 0: What-If A/B table
+	if bool(cmp.get("has_baseline", false)):
+		_sim_base_lbl.text = "기준선 Day %d → 현재 Day %d (동일 시드 %d · 정책/인프라 개입 순효과 비교)" % [
+			int(cmp["day_before"]), int(cmp["day_after"]), int(_sim.state.get("sim_seed", 42)) if _sim != null else 42
+		]
+	else:
+		_sim_base_lbl.text = "기준선 미설정 — '기준선 고정'을 누른 뒤 정책·도로·철도를 바꾸고 '+30일/+90일' 고속 진행으로 효과를 비교하세요."
+	for ch in _sim_ab_box.get_children():
+		_sim_ab_box.remove_child(ch); ch.queue_free()
+	for r_v in cmp.get("rows", []):
+		var r: Dictionary = r_v
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		_sim_ab_box.add_child(row)
+		var l_name := _label(str(r["label"]), 11, TEXT_DIM)
+		l_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(l_name)
+		var unit := str(r["unit"])
+		var b_s := ("%s%s" % [_fmt_num(int(round(float(r["before"])))), unit]) if unit in ["명", "개", "₩", "만"] else ("%.1f%s" % [float(r["before"]), unit])
+		var a_s := ("%s%s" % [_fmt_num(int(round(float(r["after"])))), unit]) if unit in ["명", "개", "₩", "만"] else ("%.1f%s" % [float(r["after"]), unit])
+		var l_ba := _label("%s → %s" % [b_s, a_s], 11, Color(0.88, 0.93, 0.98))
+		l_ba.custom_minimum_size.x = 175
+		l_ba.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		row.add_child(l_ba)
+		var dv := float(r["delta"])
+		var d_col := TEXT_DIM
+		if str(r["status"]) == "good": d_col = Color(0.35, 0.94, 0.58)
+		elif str(r["status"]) == "bad": d_col = Color(1.0, 0.45, 0.42)
+		var d_str := "0" if absf(dv) < 0.05 else ("%+.0f" % dv if unit in ["명", "개", "₩", "만"] else "%+.1f" % dv)
+		var l_d := _label(d_str, 11, d_col)
+		l_d.custom_minimum_size.x = 76
+		l_d.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		row.add_child(l_d)
+
+	# Tab 1: OD summary + Top 10 bottlenecks
+	var osum: Dictionary = od.get("summary", {})
+	_sim_od_summary.text = "통근 수요 %s명 · 승용차 %.1f%% · 버스 %.1f%% · 지하철 %.1f%%\n평균 통근 %.1f분 · 최대 혼잡 V/C %.2f · 혼잡 구간 %d개" % [
+		_fmt_num(int(osum.get("total_commuters", 0))),
+		float(osum.get("car_share", 0.0)) * 100.0, float(osum.get("bus_share", 0.0)) * 100.0, float(osum.get("metro_share", 0.0)) * 100.0,
+		float(osum.get("avg_commute_min", 0.0)), float(osum.get("max_vc", 0.0)), int(osum.get("congested_links", 0))
+	]
+	for ch in _sim_bn_box.get_children():
+		_sim_bn_box.remove_child(ch); ch.queue_free()
+	var bns: Array = od.get("bottlenecks", [])
+	if bns.is_empty():
+		_sim_bn_box.add_child(_label("혼잡 병목 구간 없음", 11, TEXT_DIM))
+	else:
+		for i in range(mini(8, bns.size())):
+			var bn: Dictionary = bns[i]
+			var vc := float(bn["vc"])
+			var col := Color(0.50, 0.14, 0.14) if (vc >= 1.0 or bool(bn.get("closed", false))) else (Color(0.42, 0.28, 0.10) if vc >= 0.7 else BTN_BG)
+			var b := Button.new()
+			b.text = "%d. %s · V/C %.2f (%d/%d%s)" % [
+				i + 1, str(bn["name"]), vc, int(bn["volume"]), int(bn["capacity"]),
+				" · 통제" if bool(bn.get("closed", false)) else ""
+			]
+			b.alignment = HORIZONTAL_ALIGNMENT_LEFT; b.custom_minimum_size = Vector2(0, 26); b.focus_mode = Control.FOCUS_NONE
+			_style_btn(b, col)
+			var pos: Vector3 = bn["pos"]
+			b.pressed.connect(func(): sim_focus_pos_requested.emit(pos))
+			_sim_bn_box.add_child(b)
+
+	# Tab 2: Explainable factors + fare sync
+	if _sim != null and _sim_fare_slider != null:
+		var fv := float(_sim.state.get("transit_fare", 1.0)) * 100.0
+		if absf(_sim_fare_slider.value - fv) > 0.5:
+			_sim_fare_slider.set_value_no_signal(fv)
+		_sim_fare_lbl.text = "%d%%" % int(round(fv))
+	for ch in _sim_explain_box.get_children():
+		_sim_explain_box.remove_child(ch); ch.queue_free()
+	for grp in [
+		["집값 구성 요인 (현재 %s만/평)" % _fmt_num(int(explain.get("house_price", {}).get("value", 0))), explain.get("house_price", {}).get("factors", [])],
+		["행복도 구성 요인 (현재 %.1f%%)" % float(explain.get("happiness", {}).get("value", 0.0)), explain.get("happiness", {}).get("factors", [])],
+		["도시 복원력 요인 (현재 %.1f점)" % float(explain.get("resilience", {}).get("value", 0.0)), explain.get("resilience", {}).get("factors", [])]
+	]:
+		var card := _panel(Color(0.10, 0.14, 0.20, 0.86), 8, 8)
+		_sim_explain_box.add_child(card)
+		var cvb := VBoxContainer.new()
+		cvb.add_theme_constant_override("separation", 3)
+		card.add_child(cvb)
+		cvb.add_child(_label(str(grp[0]), 12, Color(0.74, 0.90, 1.0)))
+		for fv in grp[1]:
+			var f: Dictionary = fv
+			var fh := HBoxContainer.new()
+			fh.add_theme_constant_override("separation", 6)
+			cvb.add_child(fh)
+			var fl := _label("%s (%s)" % [str(f["label"]), str(f["text"])], 11, TEXT_DIM)
+			fl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			fh.add_child(fl)
+			var v := float(f["val"])
+			var vc := Color(0.35, 0.94, 0.58) if v > 0.5 else (Color(1.0, 0.45, 0.42) if v < -0.5 else TEXT_DIM)
+			var vl := _label("%+.1f" % v, 11, vc)
+			vl.custom_minimum_size.x = 52
+			vl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+			fh.add_child(vl)
+
+	# Tab 3: Resilience summary
+	var score := float(res.get("score", 100.0))
+	var rcol := Color(0.40, 0.94, 0.58) if score >= 80.0 else (Color(0.98, 0.80, 0.35) if score >= 60.0 else Color(1.0, 0.44, 0.40))
+	_sim_res_lbl.text = "도시 복원력 등급: %s (%.1f / 100점)" % [str(res.get("grade", "A")), score]
+	_sim_res_lbl.add_theme_color_override("font_color", rcol)
+	var acts: Array = res.get("active_shocks", [])
+	_sim_shock_status.text = ("활성 충격: " + " · ".join(acts)) if not acts.is_empty() else "활성 충격 없음 (정상 운영 중 · 전력 %s · 수도 %s · UHI +%.1f°C)" % [
+		"안정" if bool(res.get("power_ok", true)) else "부족",
+		"안정" if bool(res.get("water_ok", true)) else "부족",
+		float(res.get("uhi_delta", 0.0))
+	]
+

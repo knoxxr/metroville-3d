@@ -29,11 +29,28 @@ const LIST := {
 			"Joe DiMaggio Highway"]},
 }
 
+static var _custom_cache: Dictionary = {}
+static var _custom_loaded := false
+
+static func all_cities() -> Dictionary:
+	if not _custom_loaded:
+		_custom_loaded = true
+		var cp := "res://data/maps/custom_cities.json"
+		if FileAccess.file_exists(cp):
+			var parsed = JSON.parse_string(FileAccess.get_file_as_string(cp))
+			if parsed is Dictionary:
+				_custom_cache = parsed
+	var out := LIST.duplicate()
+	for k in _custom_cache.keys():
+		if not out.has(k) and _custom_cache[k] is Dictionary:
+			out[k] = _custom_cache[k]
+	return out
+
 static func is_real(id: String = "") -> bool:
-	return LIST.has(TerrainField.map_id if id == "" else id)
+	return all_cities().has(TerrainField.map_id if id == "" else id)
 
 static func cfg() -> Dictionary:
-	return LIST.get(TerrainField.map_id, {})
+	return all_cities().get(TerrainField.map_id, {})
 
 # The city as built from the map data, saved once (tools/bake_real_cities.gd) so a big city opens in a fraction of
 # the build time. Missing or unreadable → the city is built from the data.
@@ -42,12 +59,21 @@ static func baked_path(id: String = "") -> String:
 
 static var build_fresh := false     # the bake tool and tests build from the data
 
+static func _apply_map_calibration(sim: CitySimulation) -> void:
+	var cal_path := "res://data/maps/%s_calibration.json" % TerrainField.map_id
+	if not FileAccess.file_exists(cal_path):
+		return
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(cal_path))
+	if parsed is Dictionary:
+		SimLab.apply_calibration(sim, parsed)
+
 # Builds the current map's city (or loads its baked snapshot)
 static func build(sim: CitySimulation) -> void:
 	if not build_fresh and FileAccess.file_exists(baked_path()):
 		var extra := {}
 		var err := SaveSystem.load_into(sim, baked_path(), extra)
 		if err == "" or err == "OK_TERRAIN":
+			_apply_map_calibration(sim)
 			sim._spawn_initial_vehicles(200)
 			sim.world_changed.emit()
 			return
@@ -62,6 +88,58 @@ static func build_from_data(sim: CitySimulation) -> void:
 			NewYorkMap.build(sim)
 		"seoul":
 			SeoulMap.build(sim)
+		_:
+			# Generic custom real-world city imported via tools/geo/import_city.py
+			var c := cfg()
+			if not c.is_empty():
+				_build_custom_osm_city(sim, c)
+	_apply_map_calibration(sim)
+
+static func _build_custom_osm_city(sim: CitySimulation, c: Dictionary) -> void:
+	sim._clear_all()
+	sim._reset_state()
+	sim.state["mode"] = TerrainField.map_id
+	sim.state["city_name"] = str(c.get("name", TerrainField.map_id))
+	sim.state["unlock_all"] = true
+	sim.state["treasury"] = 500000000
+	sim.state["svc_scale"] = 2.0
+	sim.state["util_scale"] = 3.0
+	sim.begin_batch()
+	var tools := CityAITools.new(sim, null)
+	if not OsmCity.available():
+		sim.end_batch()
+		sim.world_changed.emit()
+		return
+	for tx in range(CitySimulation.TILES_N):
+		for tz in range(CitySimulation.TILES_N):
+			sim.owned_tiles[Vector2i(tx, tz)] = true
+	OsmCity.build_roads(sim, tools, 140.0)
+	sim._rebuild_all_zones()
+	OsmCity.place_towers(sim, 60.0)
+	OsmCity.place_complexes(sim, 18000.0)
+	OsmCity.zone_from_landuse(sim, func(kind: String, arterial: bool, _x: float, _y: float, h: float) -> int:
+		match kind:
+			"commercial", "retail": return ZoneGrid.Zone.COM_HIGH if arterial else ZoneGrid.Zone.COM_LOW
+			"industrial": return ZoneGrid.Zone.IND
+			"apartments": return ZoneGrid.Zone.COM_LOW if arterial else ZoneGrid.Zone.NONE
+			"residential": return ZoneGrid.Zone.MIXED if arterial else (ZoneGrid.Zone.RES_HIGH if h > 0.65 else ZoneGrid.Zone.RES_MID)
+		return ZoneGrid.Zone.NONE
+	)
+	var log_arr: Array = []
+	for f in OsmCity.amenities(true):
+		facility(sim, tools, f, log_arr)
+	for rt in OsmCity.subway_routes():
+		var pts: Array = []
+		for st in rt[1]:
+			pts.append([st[0], st[1]])
+		run(tools, "build_metro_line", {"stations": pts}, log_arr)
+	sim._recompute_maps()
+	for _pass in range(2):
+		sim._grow_all_instant()
+	sim.end_batch()
+	sim.run_tick(0.0)
+	sim._spawn_initial_vehicles(160)
+	sim.world_changed.emit()
 
 static func to_world(x: float, y: float) -> Vector2:
 	return Vector2(TerrainField.WORLD_CENTER + x, TerrainField.WORLD_CENTER - y)

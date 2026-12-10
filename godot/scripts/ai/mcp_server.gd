@@ -14,7 +14,7 @@ const SETTINGS_PATH := "user://settings.cfg"
 const DEFAULT_PORT := 8770
 const PROTOCOL_VERSIONS := ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]   # handshake-era revisions (newer clients fall back to initialize)
 const MAX_REQUEST := 4 * 1024 * 1024
-const READ_ONLY := ["get_city_status", "inspect_area"]
+const READ_ONLY := ["get_city_status", "inspect_area", "compare_baseline", "get_od_matrix", "get_bottlenecks", "analyze_isochrone"]
 const DESTRUCTIVE := ["bulldoze"]
 
 var enabled: bool = false

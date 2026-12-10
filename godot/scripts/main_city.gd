@@ -93,6 +93,11 @@ var _booting: bool = true
 var _load_gen: int = 0
 var _backup_file_dialog: FileDialog
 var _backup_dialog_mode: String = ""
+var sim_lab: SimLab
+var _sim_diff_metric: String = ""
+var _sim_od_on: bool = false
+var _iso_mode: String = ""
+var _iso_minutes: float = 30.0
 # MV_PROFILE=1: per-section frame cost report every 5 s (--speed=N also sets the sim speed for profiling)
 var _prof: bool = OS.has_environment("MV_PROFILE")
 var _prof_acc: Dictionary = {}
@@ -139,6 +144,7 @@ func _ready() -> void:
 	hud = SkylinesHUD.new()
 	add_child(hud)
 	hud.setup(sim)
+	sim_lab = SimLab.new()
 	# AI city-planning assistant (EXAONE / Claude / GPT / Gemini): agent + chat panel
 	ai_agent = CityAIAgent.new()
 	add_child(ai_agent)
@@ -250,6 +256,20 @@ func _ready() -> void:
 	hud.backup_file_import_requested.connect(_on_backup_file_import)
 	hud.backup_code_copy_requested.connect(_on_backup_code_copy)
 	hud.backup_code_import_requested.connect(_on_backup_code_import)
+	hud.sim_baseline_capture_requested.connect(_on_sim_baseline_capture)
+	hud.sim_baseline_restore_requested.connect(_on_sim_baseline_restore)
+	hud.sim_fast_forward_requested.connect(_on_sim_fast_forward)
+	hud.sim_diff_overlay_requested.connect(_on_sim_diff_overlay)
+	hud.sim_od_toggle_requested.connect(_on_sim_od_toggle)
+	hud.sim_isochrone_tool_requested.connect(_on_sim_iso_tool)
+	hud.sim_shock_requested.connect(_on_sim_shock)
+	hud.sim_export_report_requested.connect(_on_sim_export_report)
+	hud.sim_focus_pos_requested.connect(func(p: Vector3): _stop_follow(false); cam.focus_on(p, 260.0))
+	if hud._sim_panel != null:
+		hud._sim_panel.visibility_changed.connect(func():
+			if hud._sim_panel.visible:
+				_refresh_sim_panel()
+		)
 	hud.map_mode_toggled.connect(func(): _set_map_mode(not _map_mode))
 	hud.scenario_requested.connect(_start_scenario)
 	hud.tutorial_requested.connect(_start_tutorial)
@@ -1388,6 +1408,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F2: hud.toggle_milestone_panel()
 			KEY_F3: hud.toggle_stats_panel()
 			KEY_F4: hud.toggle_transit_panel()
+			KEY_F6: hud.toggle_sim_panel()
 			KEY_P: hud.toggle_policy_panel()
 			KEY_T: ai_panel.toggle(not ai_panel.visible)
 			KEY_L: _cycle_lighting()
@@ -1442,6 +1463,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			undo.commit()
 			_after_undoable()
 			if _tool == "inspect" and cam.left_drag_moved_px < 8.0:
+				if _iso_mode != "":
+					var ih := _raycast_ground(mb.position)
+					if ih["hit"]:
+						_run_isochrone_at(ih["pos"])
+					return
 				var from := cam.project_ray_origin(mb.position)
 				var dir := cam.project_ray_normal(mb.position)
 				var veh := renderer.pick_vehicle(sim, from, dir)
@@ -2178,6 +2204,140 @@ func _on_backup_code_import(code: String) -> void:
 	audio.play("milestone")
 
 # ---------------------------------------------------------------------------
+# City Simulator Lab (What-If / OD & Isochrone / Shocks / Reports)
+# ---------------------------------------------------------------------------
+func _refresh_sim_panel() -> void:
+	if sim_lab == null or hud == null:
+		return
+	var cmp := sim_lab.compare_with_baseline(sim)
+	var od := sim_lab.last_od
+	var exp_m := SimLab.explain_metrics(sim)
+	var res := SimLab.resilience_report(sim)
+	hud.update_sim_panel(cmp, od, exp_m, res)
+	if _sim_od_on:
+		renderer.set_od_overlay(od)
+	if _sim_diff_metric != "" and sim_lab.has_baseline():
+		renderer.set_diff_overlay(sim_lab.diff_grid(sim, _sim_diff_metric))
+
+func _on_sim_baseline_capture() -> void:
+	sim_lab.capture_baseline(sim, "기준선 (Day %d)" % int(sim.state["day"]), _save_extra())
+	hud.toast("기준선(Baseline) 고정 완료 — 이제 정책·인프라를 바꾸고 고속 진행으로 효과를 비교하세요")
+	audio.play("coin")
+	_refresh_sim_panel()
+
+func _on_sim_baseline_restore() -> void:
+	if not sim_lab.has_baseline():
+		hud.toast("먼저 '기준선 고정'을 눌러 스냅샷을 저장하세요")
+		audio.play("error")
+		return
+	var extra := {}
+	var err := sim_lab.restore_baseline(sim, extra)
+	if err != "" and err != "OK_TERRAIN":
+		hud.toast(err)
+		audio.play("error")
+		return
+	_sim_diff_metric = ""
+	hud.set_sim_diff_active("")
+	renderer.clear_sim_overlays(sim)
+	renderer.rebuild_world(sim)
+	hud.toast("기준선(Day %d) 상태로 복원 완료" % int(sim.state["day"]))
+	audio.play("milestone")
+	_refresh_sim_panel()
+
+func _on_sim_fast_forward(days: int) -> void:
+	if not sim_lab.has_baseline():
+		sim_lab.capture_baseline(sim, "자동 기준선 (Day %d)" % int(sim.state["day"]), _save_extra())
+	_busy = true
+	sim_lab.fast_forward(sim, days, int(sim.state.get("sim_seed", 42)))
+	_busy = false
+	renderer.rebuild_world(sim)
+	hud.toast("+%d일 고속 시뮬레이션 완료 (현재 Day %d)" % [days, int(sim.state["day"])])
+	audio.play("milestone")
+	_refresh_sim_panel()
+
+func _on_sim_diff_overlay(metric: String) -> void:
+	_sim_diff_metric = metric
+	hud.set_sim_diff_active(metric)
+	if metric == "":
+		renderer.clear_sim_overlays(sim)
+		if _sim_od_on:
+			renderer.set_od_overlay(sim_lab.last_od)
+		return
+	if not sim_lab.has_baseline():
+		hud.toast("지도 차이(Diff) 오버레이를 보려면 먼저 '기준선 고정' 후 고속 진행하세요")
+		_sim_diff_metric = ""
+		hud.set_sim_diff_active("")
+		return
+	var dg := sim_lab.diff_grid(sim, metric)
+	renderer.set_diff_overlay(dg)
+	hud.toast("지도 차이 오버레이 표시: %s (초록=개선 · 빨강=악화)" % metric)
+
+func _on_sim_od_toggle(on: bool) -> void:
+	_sim_od_on = on
+	hud.set_sim_od_active(on)
+	if on:
+		sim_lab.last_od = TransportAnalytics.compute_od_and_vc(sim, 36)
+		renderer.set_od_overlay(sim_lab.last_od)
+		hud.toast("3D OD 통행 욕구선 표시 (주황=승용차 중심 · 시안=대중교통 중심)")
+	else:
+		renderer.set_od_overlay({})
+	_refresh_sim_panel()
+
+func _on_sim_iso_tool(mode: String, minutes: float) -> void:
+	_iso_mode = mode
+	_iso_minutes = minutes
+	hud.set_sim_iso_active(mode)
+	if mode == "":
+		renderer.set_isochrone_overlay({})
+		hud.toast("등시선 분석 해제")
+		return
+	hud.reset_tools()
+	var m_txt := "도보" if mode == "walk" else ("대중교통" if mode == "transit" else "차량")
+	hud.toast("%s %d분 등시선 분석 활성화 — 지도에서 기준 지점을 클릭하세요" % [m_txt, int(minutes)])
+
+func _run_isochrone_at(pos: Vector3) -> void:
+	var iso := TransportAnalytics.compute_isochrone(sim, pos, _iso_mode, _iso_minutes)
+	sim_lab.last_iso = iso
+	renderer.set_isochrone_overlay(iso)
+	hud.show_isochrone_result(iso)
+	if bool(iso.get("ok", false)):
+		audio.play("click")
+	else:
+		hud.toast(str(iso.get("error", "등시선 분석 실패")))
+		audio.play("error")
+
+func _on_sim_shock(kind: String) -> void:
+	if kind == "clear":
+		sim_lab.clear_shocks(sim)
+		hud.toast("모든 스트레스 테스트 충격이 해제되었습니다")
+		audio.play("coin")
+		_refresh_sim_panel()
+		return
+	var res := sim_lab.inject_shock(sim, kind)
+	if not bool(res.get("ok", false)):
+		hud.toast(str(res.get("error", "충격 주입 실패")))
+		audio.play("error")
+		return
+	hud.toast(str(res["message"]))
+	if res.has("focus"):
+		cam.focus_on(res["focus"], 360.0)
+	audio.play("error")
+	_refresh_sim_panel()
+
+func _on_sim_export_report(fmt: String) -> void:
+	var res: Dictionary = {}
+	match fmt:
+		"csv": res = sim_lab.export_csv(sim)
+		"geojson": res = sim_lab.export_geojson(sim)
+		"html": res = sim_lab.export_html_report(sim)
+	if bool(res.get("ok", false)):
+		hud.toast("리포트 저장 완료: %s" % str(res["path"]))
+		audio.play("coin")
+	else:
+		hud.toast(str(res.get("error", "리포트 내보내기 실패")))
+		audio.play("error")
+
+# ---------------------------------------------------------------------------
 # Graphics quality presets (engine feature toggles) & reflection probe
 # ---------------------------------------------------------------------------
 func _setup_reflection_probe() -> void:
@@ -2649,6 +2809,41 @@ func _parse_cli_screenshot_args() -> void:
 				_speed_mult = 0.0
 			"--preset=backup":
 				hud.show_backup_modal()
+				_speed_mult = 0.0
+			"--preset=sim_whatif":
+				sim_lab.capture_baseline(sim, "기준선", _save_extra())
+				sim.set_policy("transit_free", true)
+				sim.set_policy("dust", true)
+				_busy = true
+				sim_lab.fast_forward(sim, 30, 42)
+				_busy = false
+				renderer.rebuild_world(sim)
+				hud.toggle_sim_panel()
+				hud.select_sim_tab(0)
+				_on_sim_diff_overlay("lv")
+				_refresh_sim_panel()
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 100.0, 24.0, TerrainField.WORLD_CENTER)
+				cam.yaw_deg = 25.0; cam.pitch_deg = 48.0; cam.distance = 860.0
+				_speed_mult = 0.0
+			"--preset=sim_od":
+				hud.toggle_sim_panel()
+				hud.select_sim_tab(1)
+				_on_sim_od_toggle(true)
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 140.0, 24.0, TerrainField.WORLD_CENTER)
+				cam.yaw_deg = 28.0; cam.pitch_deg = 46.0; cam.distance = 980.0
+				_speed_mult = 0.0
+			"--preset=sim_isochrone":
+				hud.toggle_sim_panel()
+				hud.select_sim_tab(1)
+				_on_sim_iso_tool("transit", 30.0)
+				_run_isochrone_at(Vector3(TerrainField.WORLD_CENTER - 180.0, 24.0, TerrainField.WORLD_CENTER - 40.0))
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 180.0, 24.0, TerrainField.WORLD_CENTER - 40.0)
+				cam.yaw_deg = 24.0; cam.pitch_deg = 52.0; cam.distance = 1150.0
+				_speed_mult = 0.0
+			"--preset=sim_shock":
+				hud.toggle_sim_panel()
+				hud.select_sim_tab(3)
+				_on_sim_shock("heatwave")
 				_speed_mult = 0.0
 			"--preset=budget":
 				sim.set_budget("power", 0.8)
