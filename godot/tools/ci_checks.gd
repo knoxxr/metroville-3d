@@ -7,7 +7,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 79
+const EXPECTED_CHECKS := 81
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -635,6 +635,28 @@ func seoul_map() -> void:
 	check("seoul.city", pop > 1500000 and complexes > 500 and towers > 500, "pop=%d complexes=%d towers=%d" % [pop, complexes, towers])
 	check("seoul.transit_districts", sim.metro_lines.size() >= 8 and sim.districts.list.size() >= 10,
 		"lines=%d districts=%d" % [sim.metro_lines.size(), sim.districts.list.size()])
+	# Mobile mega-city simulator benchmark on 4.5M Seoul: binary baseline + macro fast-forward + OD cache + Min-Heap isochrone
+	var slab := SimLab.new()
+	var d0 := int(sim.state["day"])
+	var t_b0 := Time.get_ticks_msec()
+	slab.capture_baseline(sim, "서울 기준선")
+	var base_ms := Time.get_ticks_msec() - t_b0
+	var t_ff0 := Time.get_ticks_msec()
+	var scmp := slab.fast_forward(sim, 10, 1394)
+	var ff_ms := Time.get_ticks_msec() - t_ff0
+	var t_c0 := Time.get_ticks_msec()
+	var od_cached := TransportAnalytics.compute_od_and_vc(sim)
+	var od_ms := Time.get_ticks_msec() - t_c0
+	var t_iso0 := Time.get_ticks_msec()
+	var s_iso := TransportAnalytics.compute_isochrone(sim, Vector3(gwanghwamun.x, 24.0, gwanghwamun.y), "transit", 30.0)
+	var iso_ms := Time.get_ticks_msec() - t_iso0
+	var rerr := slab.restore_baseline(sim)
+	SimLab.delete_baseline()
+	check("simlab.mobile_seoul_fast_sim",
+		bool(scmp.get("has_baseline", false)) and int(scmp["day_after"]) == d0 + 10
+		and (rerr == "" or rerr == "OK_TERRAIN") and int(sim.state["day"]) == d0
+		and od_ms < 25 and bool(s_iso.get("ok", false)) and int(s_iso["population"]) > 10000 and not od_cached.is_empty(),
+		"base=%dms ff10d=%dms od_cache=%dms iso=%dms(pop=%d)" % [base_ms, ff_ms, od_ms, iso_ms, int(s_iso.get("population", 0))])
 	TerrainField.set_map("default")
 
 # Stage 4: terraforming + road/building protection, tree brush, waterfront quays, new power & park variety
@@ -852,7 +874,7 @@ func city_simulator_lab() -> void:
 	for p in ["/tmp/mv_ci_sim.csv", "/tmp/mv_ci_sim.geojson", "/tmp/mv_ci_sim.html"]:
 		if FileAccess.file_exists(p):
 			DirAccess.remove_absolute(p)
-	SaveSystem.delete(SimLab.BASELINE_SLOT)
+	SimLab.delete_baseline()
 	check("simlab.whatif_and_reports",
 		bool(cmp.get("has_baseline", false)) and (cmp["rows"] as Array).size() >= 10
 		and (exp_m["house_price"]["factors"] as Array).size() >= 4
@@ -914,4 +936,18 @@ func city_simulator_lab() -> void:
 		and bool(mcp_od.get("ok", false)) and bool(mcp_bn.get("ok", false)) and bool(mcp_iso.get("ok", false))
 		and CityAITools.definitions().size() >= 27,
 		"pow=%.0f->%.0f tools=%d" % [pow_before, pow_heat, CityAITools.definitions().size()])
+
+	# 6) Mobile 2D GIS ultralight mode toggle hides heavy 3D roots cleanly
+	var cr := CityRenderer.new()
+	cr.buildings_root = Node3D.new()
+	cr.bshadow_root = Node3D.new()
+	cr.forest_root = Node3D.new()
+	cr.landscape_root = Node3D.new()
+	cr.set_gis_mode(true)
+	var hid_ok := cr.gis_mode and not cr.buildings_root.visible and not cr.forest_root.visible and not cr.bshadow_root.visible
+	cr.set_gis_mode(false)
+	var vis_ok := not cr.gis_mode and cr.buildings_root.visible and cr.forest_root.visible and cr.bshadow_root.visible
+	for n in [cr.buildings_root, cr.bshadow_root, cr.forest_root, cr.landscape_root, cr]:
+		n.free()
+	check("simlab.gis_mode_toggle", hid_ok and vis_ok, "hidden=%s restored=%s" % [str(hid_ok), str(vis_ok)])
 

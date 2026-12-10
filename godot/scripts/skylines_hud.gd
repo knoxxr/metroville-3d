@@ -50,6 +50,8 @@ signal sim_isochrone_tool_requested(mode: String, minutes: float)
 signal sim_shock_requested(kind: String)
 signal sim_export_report_requested(fmt: String)
 signal sim_focus_pos_requested(pos: Vector3)
+signal sim_gis_mode_toggled(on: bool)
+signal sim_fast_forward_cancel_requested
 var audio: GameAudio
 var _audio_sliders := {}
 var _audio_mute: CheckButton
@@ -81,6 +83,13 @@ var _sim_fare_lbl: Label
 var _sim_explain_box: VBoxContainer
 var _sim_res_lbl: Label
 var _sim_shock_status: Label
+var _sim_gis_btn: Button
+var _sim_mini_bar: PanelContainer
+var _sim_mini_lbl: Label
+var _sim_mini_gis_btn: Button
+var _sim_prog_box: HBoxContainer
+var _sim_prog_bar: ProgressBar
+var _sim_prog_lbl: Label
 var _dist_ord_sliders := {}
 var _dist_ord_labels := {}
 
@@ -1971,7 +1980,7 @@ func toast(text: String) -> void:
 
 func _toggle_panel(p: Control) -> void:
 	var show := not p.visible
-	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _backup_modal, _sim_panel]:
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _backup_modal, _sim_panel, _sim_mini_bar]:
 		if other != null:
 			other.visible = false
 	p.visible = show
@@ -2341,7 +2350,7 @@ func hide_tutorial() -> void:
 
 func close_panels() -> bool:
 	var any := false
-	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _result_panel, _ms_popup, _backup_modal, _sim_panel]:
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _result_panel, _ms_popup, _backup_modal, _sim_panel, _sim_mini_bar]:
 		if other != null and other.visible:
 			any = true
 		if other != null:
@@ -3104,13 +3113,32 @@ func _build_sim_panel() -> void:
 	_sim_panel.add_child(root_vb)
 
 	var head := HBoxContainer.new()
-	head.add_theme_constant_override("separation", 8)
+	head.add_theme_constant_override("separation", 6)
 	root_vb.add_child(head)
-	var title := _label("도시 시뮬레이터 실험실 (F6)", 16, Color(0.45, 0.90, 1.0))
+	var title := _label("도시 시뮬레이터 실험실 (F6)", 15, Color(0.45, 0.90, 1.0))
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(title)
+	_sim_gis_btn = Button.new()
+	_sim_gis_btn.text = "2D GIS"
+	_sim_gis_btn.tooltip_text = "초경량 2D GIS 분석 뷰 (모바일 대도시 최적화 · 3D 건물/차량 숨김)"
+	_sim_gis_btn.custom_minimum_size = Vector2(72, 26)
+	_sim_gis_btn.focus_mode = Control.FOCUS_NONE
+	_style_btn(_sim_gis_btn, BTN_BG, 6)
+	_sim_gis_btn.pressed.connect(func():
+		var on := not bool(_sim_gis_btn.get_meta("on", false))
+		sim_gis_mode_toggled.emit(on)
+	)
+	head.add_child(_sim_gis_btn)
+	var b_min := Button.new()
+	b_min.text = "지도"
+	b_min.tooltip_text = "패널을 미니 바로 접어 지도 전체 보기"
+	b_min.custom_minimum_size = Vector2(48, 26)
+	b_min.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_min, Color(0.16, 0.28, 0.42), 6)
+	b_min.pressed.connect(func(): set_sim_minimized(true))
+	head.add_child(b_min)
 	var b_close := _icon_btn("bulldoze", Vector2(26, 26), "닫기", Color(0.5, 0.16, 0.18))
-	b_close.pressed.connect(func(): _sim_panel.visible = false)
+	b_close.pressed.connect(func(): _sim_panel.visible = false; if _sim_mini_bar != null: _sim_mini_bar.visible = false)
 	head.add_child(b_close)
 
 	# 4 Tabs
@@ -3129,6 +3157,25 @@ func _build_sim_panel() -> void:
 		tb.pressed.connect(func(): select_sim_tab(idx))
 		th.add_child(tb)
 		_sim_tab_btns.append(tb)
+
+	# Async fast-forward progress row (prevents mobile ANR & allows mid-run cancel)
+	_sim_prog_box = HBoxContainer.new()
+	_sim_prog_box.add_theme_constant_override("separation", 6)
+	_sim_prog_box.visible = false
+	root_vb.add_child(_sim_prog_box)
+	_sim_prog_lbl = _label("시뮬레이션 중…", 11, Color(0.55, 0.94, 0.78))
+	_sim_prog_lbl.custom_minimum_size.x = 128
+	_sim_prog_box.add_child(_sim_prog_lbl)
+	_sim_prog_bar = ProgressBar.new()
+	_sim_prog_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sim_prog_bar.custom_minimum_size = Vector2(0, 18)
+	_sim_prog_bar.show_percentage = false
+	_sim_prog_box.add_child(_sim_prog_bar)
+	var b_stop := Button.new(); b_stop.text = "중단"; b_stop.custom_minimum_size = Vector2(54, 24)
+	b_stop.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_stop, Color(0.54, 0.18, 0.18), 5)
+	b_stop.pressed.connect(func(): sim_fast_forward_cancel_requested.emit())
+	_sim_prog_box.add_child(b_stop)
 
 	var sc := ScrollContainer.new()
 	sc.custom_minimum_size = Vector2(468, 444)
@@ -3330,11 +3377,78 @@ func _build_sim_panel() -> void:
 	b_clr.pressed.connect(func(): sim_shock_requested.emit("clear"))
 	t3.add_child(b_clr)
 
+	# Floating compact mini-drawer (gives mobile & small screens 100% map visibility during analysis)
+	_sim_mini_bar = _panel(Color(0.06, 0.09, 0.14, 0.92), 10, 8)
+	_sim_mini_bar.anchor_left = 0.0; _sim_mini_bar.anchor_top = 0.0
+	_sim_mini_bar.offset_left = 14; _sim_mini_bar.offset_top = 64; _sim_mini_bar.offset_right = 408; _sim_mini_bar.offset_bottom = 136
+	_sim_mini_bar.visible = false
+	_root.add_child(_reg(_sim_mini_bar))
+	var mvb := VBoxContainer.new()
+	mvb.add_theme_constant_override("separation", 4)
+	_sim_mini_bar.add_child(mvb)
+	var mtop := HBoxContainer.new()
+	mtop.add_theme_constant_override("separation", 6)
+	mvb.add_child(mtop)
+	var mtitle := _label("시뮬레이터 지도 분석", 12, Color(0.45, 0.90, 1.0))
+	mtitle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mtop.add_child(mtitle)
+	_sim_mini_gis_btn = Button.new(); _sim_mini_gis_btn.text = "2D GIS"; _sim_mini_gis_btn.custom_minimum_size = Vector2(68, 24)
+	_sim_mini_gis_btn.focus_mode = Control.FOCUS_NONE
+	_style_btn(_sim_mini_gis_btn, BTN_BG, 5)
+	_sim_mini_gis_btn.pressed.connect(func():
+		var on := not bool(_sim_gis_btn.get_meta("on", false))
+		sim_gis_mode_toggled.emit(on)
+	)
+	mtop.add_child(_sim_mini_gis_btn)
+	var b_exp := Button.new(); b_exp.text = "실험실 열기"; b_exp.custom_minimum_size = Vector2(84, 24)
+	b_exp.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_exp, ACCENT, 5)
+	b_exp.pressed.connect(func(): set_sim_minimized(false))
+	mtop.add_child(b_exp)
+	var b_mx := _icon_btn("bulldoze", Vector2(24, 24), "닫기", Color(0.5, 0.16, 0.18))
+	b_mx.pressed.connect(func(): _sim_mini_bar.visible = false)
+	mtop.add_child(b_mx)
+	_sim_mini_lbl = _label("지도를 터치해 분석하거나 '실험실 열기'로 돌아가세요.", 11, Color(0.86, 0.93, 0.98))
+	_sim_mini_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_sim_mini_lbl.custom_minimum_size.x = 368
+	mvb.add_child(_sim_mini_lbl)
+
 func select_sim_tab(idx: int) -> void:
 	_sim_tab_idx = clampi(idx, 0, _sim_tabs.size() - 1)
 	for i in range(_sim_tabs.size()):
 		_sim_tabs[i].visible = (i == _sim_tab_idx)
 		_style_btn(_sim_tab_btns[i], ACCENT if i == _sim_tab_idx else BTN_BG, 6)
+
+func set_sim_gis_active(on: bool) -> void:
+	if _sim_gis_btn != null:
+		_sim_gis_btn.set_meta("on", on)
+		_sim_gis_btn.text = "2D GIS ON" if on else "2D GIS"
+		_style_btn(_sim_gis_btn, Color(0.08, 0.56, 0.50) if on else BTN_BG, 6)
+	if _sim_mini_gis_btn != null:
+		_sim_mini_gis_btn.text = "2D GIS ON" if on else "2D GIS"
+		_style_btn(_sim_mini_gis_btn, Color(0.08, 0.56, 0.50) if on else BTN_BG, 5)
+
+func set_sim_minimized(min_on: bool, summary: String = "") -> void:
+	if _sim_panel == null or _sim_mini_bar == null:
+		return
+	_sim_panel.visible = not min_on
+	_sim_mini_bar.visible = min_on
+	if summary != "" and _sim_mini_lbl != null:
+		_sim_mini_lbl.text = summary
+	if not min_on:
+		_fit_panel(_sim_panel, get_viewport().get_visible_rect().size)
+
+func set_sim_progress(done: int, total: int) -> void:
+	if _sim_prog_box == null:
+		return
+	var active := total > 0 and done < total
+	_sim_prog_box.visible = active
+	if active:
+		_sim_prog_bar.max_value = float(total)
+		_sim_prog_bar.value = float(done)
+		_sim_prog_lbl.text = "진행 중: %d / %d일" % [done, total]
+		if _sim_mini_bar != null and _sim_mini_bar.visible and _sim_mini_lbl != null:
+			_sim_mini_lbl.text = "고속 시뮬레이션 진행 중: %d / %d일…" % [done, total]
 
 func set_sim_diff_active(metric: String) -> void:
 	for k in _sim_diff_btns.keys():
@@ -3356,6 +3470,8 @@ func show_isochrone_result(iso: Dictionary) -> void:
 		return
 	if not bool(iso.get("ok", false)):
 		_sim_iso_lbl.text = str(iso.get("error", "등시선 분석 실패"))
+		if _sim_mini_lbl != null:
+			_sim_mini_lbl.text = _sim_iso_lbl.text
 		return
 	var m_txt := "도보" if str(iso["mode"]) == "walk" else ("대중교통" if str(iso["mode"]) == "transit" else "차량")
 	_sim_iso_lbl.text = "[%s %d분 도달권 · 최대 반경 %dm]\n• 도달 인구: %s명 (전체 %.1f%%) · 일자리: %s개 (%.1f%%)\n• 도달 시설: 학교 %d · 병원 %d · 공원 %d · 지하철역 %d" % [
@@ -3364,6 +3480,11 @@ func show_isochrone_result(iso: Dictionary) -> void:
 		_fmt_num(int(iso["jobs"])), float(iso["jobs_share"]) * 100.0,
 		int(iso["schools"]), int(iso["hospitals"]), int(iso["parks"]), int(iso["stations"])
 	]
+	if _sim_mini_lbl != null:
+		_sim_mini_lbl.text = "%s %d분 도달권: 인구 %s명(%.0f%%) · 일자리 %s개 · 반경 %dm" % [
+			m_txt, int(iso["minutes"]), _fmt_num(int(iso["population"])), float(iso["pop_share"]) * 100.0,
+			_fmt_num(int(iso["jobs"])), int(iso["max_radius_m"])
+		]
 
 func update_sim_panel(cmp: Dictionary, od: Dictionary, explain: Dictionary, res: Dictionary) -> void:
 	if _sim_panel == null:

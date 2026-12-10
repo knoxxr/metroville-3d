@@ -1029,31 +1029,51 @@ static func vehicle_allowed(seg: Dictionary, mode: String = "car") -> bool:
 		return false
 	return true
 
-# Speed-limit & congestion-weighted A* pathfinding across Bezier road graph
+# Speed-limit & congestion-weighted A* pathfinding across Bezier road graph (binary Min-Heap, O(E log V))
 func find_route(start_id: int, goal_id: int, mode: String = "car") -> Dictionary:
 	if start_id == goal_id or not nodes.has(start_id) or not nodes.has(goal_id):
 		return {"found": false}
 	var goal_pos: Vector3 = nodes[goal_id]["pos"]
-	var open_list: Array[int] = [start_id]
-	var in_open: Dictionary = {start_id: true}
+	var h0: float = nodes[start_id]["pos"].distance_to(goal_pos) / 31.0
+	var heap_n: Array[int] = [start_id]
+	var heap_f: Array[float] = [h0]
 	var closed: Dictionary = {}
 	var came_node: Dictionary = {}
 	var came_seg: Dictionary = {}
 	var g_score: Dictionary = {start_id: 0.0}
-	var f_score: Dictionary = {start_id: nodes[start_id]["pos"].distance_to(goal_pos) / 31.0}
 
 	var iterations := 0
-	while open_list.size() > 0 and iterations < 4000:
+	while not heap_n.is_empty() and iterations < 4000:
+		# Pop min from binary heap
+		var cur_id: int = heap_n[0]
+		var last_i: int = heap_n.size() - 1
+		if last_i > 0:
+			heap_n[0] = heap_n[last_i]
+			heap_f[0] = heap_f[last_i]
+			heap_n.pop_back()
+			heap_f.pop_back()
+			var idx := 0
+			var sz := heap_n.size()
+			while true:
+				var l := idx * 2 + 1
+				var r := l + 1
+				var sm := idx
+				if l < sz and heap_f[l] < heap_f[sm]:
+					sm = l
+				if r < sz and heap_f[r] < heap_f[sm]:
+					sm = r
+				if sm == idx:
+					break
+				var tn := heap_n[idx]; heap_n[idx] = heap_n[sm]; heap_n[sm] = tn
+				var tf := heap_f[idx]; heap_f[idx] = heap_f[sm]; heap_f[sm] = tf
+				idx = sm
+		else:
+			heap_n.pop_back()
+			heap_f.pop_back()
+
+		if closed.has(cur_id):
+			continue
 		iterations += 1
-		var best_idx: int = 0
-		var cur_id: int = open_list[0]
-		var best_f: float = f_score[cur_id]
-		for i in range(1, open_list.size()):
-			var cid: int = open_list[i]
-			if f_score[cid] < best_f:
-				best_f = f_score[cid]
-				cur_id = cid
-				best_idx = i
 
 		if cur_id == goal_id:
 			var r_nodes: Array[int] = [cur_id]
@@ -1067,8 +1087,6 @@ func find_route(start_id: int, goal_id: int, mode: String = "car") -> Dictionary
 			r_segs.reverse()
 			return {"found": true, "nodes": r_nodes, "segments": r_segs, "time": g_score[goal_id]}
 
-		open_list.remove_at(best_idx)
-		in_open.erase(cur_id)
 		closed[cur_id] = true
 
 		for sid in nodes[cur_id]["segments"]:
@@ -1091,10 +1109,19 @@ func find_route(start_id: int, goal_id: int, mode: String = "car") -> Dictionary
 				came_node[nb] = cur_id
 				came_seg[nb] = sid
 				g_score[nb] = tent_g
-				f_score[nb] = tent_g + nodes[nb]["pos"].distance_to(goal_pos) / 31.0
-				if not in_open.has(nb):
-					open_list.append(nb)
-					in_open[nb] = true
+				var nf: float = tent_g + nodes[nb]["pos"].distance_to(goal_pos) / 31.0
+				# Push into binary heap
+				var pi: int = heap_n.size()
+				heap_n.append(nb)
+				heap_f.append(nf)
+				while pi > 0:
+					var par: int = (pi - 1) >> 1
+					if heap_f[pi] < heap_f[par]:
+						var tn := heap_n[pi]; heap_n[pi] = heap_n[par]; heap_n[par] = tn
+						var tf := heap_f[pi]; heap_f[pi] = heap_f[par]; heap_f[par] = tf
+						pi = par
+					else:
+						break
 
 	return {"found": false}
 

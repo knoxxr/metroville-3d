@@ -3217,6 +3217,27 @@ func step_frame(delta: float, speed_mult: float) -> void:
 		_recompute_maps()
 		_maps_tick = _tick_count
 
+# Fast macro-only 1-day step for What-If fast-forward & mobile large-city simulation:
+# skips microscopic vehicle/fleet animation loops and runs pure urban economy/demographics/growth/shocks.
+func step_macro_day(ticks_per_day: int = 2, refresh_maps: bool = false) -> void:
+	var n := maxi(1, ticks_per_day)
+	var step_dt := DAY_SECONDS / float(n)
+	for _i in range(n):
+		run_tick(step_dt)
+	state["day"] += 1
+	state["treasury"] += state["daily_net"]
+	var ph: Array = state["pop_history"]
+	ph.append(state["population"])
+	if ph.size() > 40: ph.pop_front()
+	var mh: Array = state["money_history"]
+	mh.append(state["treasury"])
+	if mh.size() > 40: mh.pop_front()
+	_on_new_day()
+	_tick_shocks_day()
+	if refresh_maps and _maps_dirty:
+		_recompute_maps()
+		_maps_tick = _tick_count
+
 # Player/AI actions refresh the city stats right away; inside a batch (one AI tool call) that happens once at the end
 var _batch_depth: int = 0
 var _batch_tick: bool = false

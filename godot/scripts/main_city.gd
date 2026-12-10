@@ -265,6 +265,8 @@ func _ready() -> void:
 	hud.sim_shock_requested.connect(_on_sim_shock)
 	hud.sim_export_report_requested.connect(_on_sim_export_report)
 	hud.sim_focus_pos_requested.connect(func(p: Vector3): _stop_follow(false); cam.focus_on(p, 260.0))
+	hud.sim_gis_mode_toggled.connect(_on_sim_gis_mode_toggled)
+	hud.sim_fast_forward_cancel_requested.connect(func(): if sim_lab != null: sim_lab.cancel_fast_forward())
 	if hud._sim_panel != null:
 		hud._sim_panel.visibility_changed.connect(func():
 			if hud._sim_panel.visible:
@@ -2226,6 +2228,9 @@ func _on_sim_baseline_capture() -> void:
 	_refresh_sim_panel()
 
 func _on_sim_baseline_restore() -> void:
+	if sim_lab.is_fast_forwarding:
+		hud.toast("고속 시뮬레이션 진행 중입니다 — 먼저 '중단'을 누르세요")
+		return
 	if not sim_lab.has_baseline():
 		hud.toast("먼저 '기준선 고정'을 눌러 스냅샷을 저장하세요")
 		audio.play("error")
@@ -2239,20 +2244,62 @@ func _on_sim_baseline_restore() -> void:
 	_sim_diff_metric = ""
 	hud.set_sim_diff_active("")
 	renderer.clear_sim_overlays(sim)
-	renderer.rebuild_world(sim)
+	if renderer.gis_mode:
+		renderer.set_gis_mode(true, sim)
+	else:
+		_busy = true
+		await renderer.rebuild_world_async(sim, func(_f: float, _t: String): pass)
+		_busy = false
 	hud.toast("기준선(Day %d) 상태로 복원 완료" % int(sim.state["day"]))
 	audio.play("milestone")
 	_refresh_sim_panel()
 
 func _on_sim_fast_forward(days: int) -> void:
+	if sim_lab.is_fast_forwarding:
+		hud.toast("이미 고속 시뮬레이션이 진행 중입니다")
+		return
 	if not sim_lab.has_baseline():
 		sim_lab.capture_baseline(sim, "자동 기준선 (Day %d)" % int(sim.state["day"]), _save_extra())
 	_busy = true
-	sim_lab.fast_forward(sim, days, int(sim.state.get("sim_seed", 42)))
-	_busy = false
-	renderer.rebuild_world(sim)
-	hud.toast("+%d일 고속 시뮬레이션 완료 (현재 Day %d)" % [days, int(sim.state["day"])])
+	hud.set_sim_progress(0, days)
+	var budget_ms := 10 if is_mobile() else 16
+	var res: Dictionary = await sim_lab.fast_forward_async(
+		sim, days, get_tree(), int(sim.state.get("sim_seed", 42)),
+		func(done: int, tot: int): hud.set_sim_progress(done, tot),
+		budget_ms
+	)
+	hud.set_sim_progress(0, 0)
+	if renderer.gis_mode:
+		# 2D GIS ultralight mode skips 3D building mesh rebuild completely!
+		renderer.set_gis_mode(true, sim)
+		_busy = false
+	else:
+		await renderer.rebuild_world_async(sim, func(_f: float, _t: String): pass)
+		_busy = false
+	var done_d: int = int(res.get("days_done", days))
+	var tag := "중단됨 (+%d일 반영)" % done_d if bool(res.get("canceled", false)) else "+%d일 고속 시뮬레이션 완료" % done_d
+	hud.toast("%s (현재 Day %d)" % [tag, int(sim.state["day"])])
 	audio.play("milestone")
+	_refresh_sim_panel()
+
+func _on_sim_gis_mode_toggled(on: bool) -> void:
+	renderer.set_gis_mode(on, sim)
+	hud.set_sim_gis_active(on)
+	if on:
+		sun_light.shadow_enabled = false
+		if cam.pitch_deg < 60.0:
+			cam.pitch_deg = 66.0
+		if cam.distance < 850.0:
+			cam.distance = 1100.0
+		hud.toast("2D GIS 초경량 분석 모드 ON — 3D 건물·차량을 숨겨 대도시 시뮬레이션 성능을 극대화합니다")
+	else:
+		sun_light.shadow_enabled = (not is_mobile()) or _quality >= 1
+		if renderer.pending_builds() > 0 or renderer.buildings_root.get_child_count() == 0:
+			_busy = true
+			await renderer.rebuild_world_async(sim, func(_f: float, _t: String): pass)
+			_busy = false
+		hud.toast("3D 도시 뷰 복귀")
+	audio.play("click")
 	_refresh_sim_panel()
 
 func _on_sim_diff_overlay(metric: String) -> void:
@@ -2271,14 +2318,19 @@ func _on_sim_diff_overlay(metric: String) -> void:
 	var dg := sim_lab.diff_grid(sim, metric)
 	renderer.set_diff_overlay(dg)
 	hud.toast("지도 차이 오버레이 표시: %s (초록=개선 · 빨강=악화)" % metric)
+	if is_mobile():
+		hud.set_sim_minimized(true, "지도 Diff (%s): 초록=개선 · 빨강=악화" % metric)
 
 func _on_sim_od_toggle(on: bool) -> void:
 	_sim_od_on = on
 	hud.set_sim_od_active(on)
 	if on:
-		sim_lab.last_od = TransportAnalytics.compute_od_and_vc(sim, 36)
+		sim_lab.last_od = TransportAnalytics.compute_od_and_vc(sim)
 		renderer.set_od_overlay(sim_lab.last_od)
 		hud.toast("3D OD 통행 욕구선 표시 (주황=승용차 중심 · 시안=대중교통 중심)")
+		if is_mobile():
+			var s: Dictionary = sim_lab.last_od.get("summary", {})
+			hud.set_sim_minimized(true, "OD 욕구선 · 평균 통근 %.1f분 · 최대 V/C %.2f" % [float(s.get("avg_commute_min", 0.0)), float(s.get("max_vc", 0.0))])
 	else:
 		renderer.set_od_overlay({})
 	_refresh_sim_panel()
@@ -2294,6 +2346,8 @@ func _on_sim_iso_tool(mode: String, minutes: float) -> void:
 	hud.reset_tools()
 	var m_txt := "도보" if mode == "walk" else ("대중교통" if mode == "transit" else "차량")
 	hud.toast("%s %d분 등시선 분석 활성화 — 지도에서 기준 지점을 클릭하세요" % [m_txt, int(minutes)])
+	if is_mobile():
+		hud.set_sim_minimized(true, "%s %d분 등시선 — 지도에서 기준 지점을 탭하세요" % [m_txt, int(minutes)])
 
 func _run_isochrone_at(pos: Vector3) -> void:
 	var iso := TransportAnalytics.compute_isochrone(sim, pos, _iso_mode, _iso_minutes)
@@ -2844,6 +2898,15 @@ func _parse_cli_screenshot_args() -> void:
 				hud.toggle_sim_panel()
 				hud.select_sim_tab(3)
 				_on_sim_shock("heatwave")
+				_speed_mult = 0.0
+			"--preset=sim_gis_mobile":
+				_on_sim_gis_mode_toggled(true)
+				_on_sim_od_toggle(true)
+				_on_sim_iso_tool("transit", 30.0)
+				_run_isochrone_at(Vector3(TerrainField.WORLD_CENTER - 160.0, 24.0, TerrainField.WORLD_CENTER - 20.0))
+				hud.set_sim_minimized(true)
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 120.0, 24.0, TerrainField.WORLD_CENTER)
+				cam.yaw_deg = 20.0; cam.pitch_deg = 66.0; cam.distance = 1220.0
 				_speed_mult = 0.0
 			"--preset=budget":
 				sim.set_budget("power", 0.8)

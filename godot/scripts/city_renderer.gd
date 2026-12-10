@@ -1113,6 +1113,8 @@ func queue_building(b: Dictionary) -> void:
 var flush_usec: int = 0   # time spent on queued rebuilds + shadow cells this frame (profiling)
 
 func flush_build_queue(force: bool) -> void:
+	if gis_mode:
+		return
 	if not _schunk_dirty.is_empty():
 		_flush_schunks()
 	if _build_queue.is_empty():
@@ -1772,6 +1774,8 @@ var _veh_last_us: int = 0
 var _veh_frame: int = 0
 
 func sync_vehicles(sim: CitySimulation) -> void:
+	if gis_mode:
+		return
 	_update_signal_lamps(sim)
 	refresh_lines_if_needed(sim)
 	if _veh_mm.is_empty():
@@ -1952,6 +1956,8 @@ func respawn_pedestrians(net: RoadNetwork) -> void:
 			"col": Color(shirt.r, shirt.g, shirt.b, phase), "pants": pants[rng.randi_range(0, pants.size() - 1)], "ph": phase * TAU})
 
 func update_ambient(dt: float, net: RoadNetwork) -> void:
+	if gis_mode:
+		return
 	_anim_t += dt
 	if _rails != null:
 		_rails.update(dt)
@@ -4327,4 +4333,26 @@ func set_isochrone_overlay(iso: Dictionary) -> void:
 	_iso_mi.mesh = st.commit()
 	_iso_mi.material_override = _sim_overlay_mat(0.95, false)
 	_iso_mi.visible = true
+
+var gis_mode: bool = false
+
+func set_gis_mode(on: bool, sim: CitySimulation = null) -> void:
+	gis_mode = on
+	for n in [buildings_root, bshadow_root, forest_root, landscape_root, icons_root, transit_root]:
+		if n != null:
+			n.visible = not on
+	if on:
+		for k in _veh_mm.keys():
+			(_veh_mm[k] as MultiMesh).visible_instance_count = 0
+		if _ped_mm != null:
+			_ped_mm.visible_instance_count = 0
+		if sim != null:
+			set_zones_visible(true, sim)
+			set_traffic_overlay(true, sim)
+			set_transit_overlay(true)
+	else:
+		if sim != null:
+			set_zones_visible(_info_mode == "zoning" or _zones_visible, sim)
+			set_traffic_overlay(_info_mode == "traffic", sim)
+			set_transit_overlay(_info_mode == "transit" or map_mode)
 

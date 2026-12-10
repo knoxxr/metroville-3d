@@ -13,16 +13,46 @@ const SECTOR_NAMES := [
 	"서남권", "남부권", "동남권"
 ]
 
-static func compute_od_and_vc(sim: CitySimulation, max_assigned_pairs: int = 36) -> Dictionary:
+static var _od_cache_sig: String = ""
+static var _od_cache_res: Dictionary = {}
+
+static func invalidate_cache() -> void:
+	_od_cache_sig = ""
+	_od_cache_res = {}
+
+static func od_signature(sim: CitySimulation, max_assigned_pairs: int) -> String:
+	return "%s|%d|%d|%d|%d|%d|%d|%d|%.2f|%d|%d" % [
+		str(sim.state.get("city_name", "")),
+		int(sim.state.get("day", 0)),
+		int(sim.state.get("population", 0)),
+		sim.buildings.size(),
+		sim.roads.segments.size(),
+		sim.roads._next_seg_id,
+		sim.districts.version,
+		int(sim.state.get("closed_road_sid", -1)),
+		float(sim.state.get("transit_fare", 1.0)),
+		1 if sim.policy("transit_free") else 0,
+		max_assigned_pairs
+	]
+
+static func compute_od_and_vc(sim: CitySimulation, max_assigned_pairs: int = -1) -> Dictionary:
+	if max_assigned_pairs <= 0:
+		max_assigned_pairs = 18 if OS.has_feature("mobile") else 36
+	var sig := od_signature(sim, max_assigned_pairs)
+	if sig == _od_cache_sig and not _od_cache_res.is_empty():
+		return _od_cache_res
 	var zones := _build_zones(sim)
 	if zones.size() < 2:
-		return {
+		var empty_res := {
 			"zones": zones, "flows": [], "bottlenecks": [], "seg_vc": {},
 			"summary": {
 				"total_commuters": 0, "car_share": 0.0, "bus_share": 0.0, "metro_share": 0.0,
 				"avg_commute_min": 0.0, "congested_links": 0, "max_vc": 0.0
 			}
 		}
+		_od_cache_sig = sig
+		_od_cache_res = empty_res
+		return empty_res
 
 	var total_emp := maxf(1.0, float(sim.state.get("employed", 0)))
 	if total_emp <= 1.0:
@@ -176,7 +206,7 @@ static func compute_od_and_vc(sim: CitySimulation, max_assigned_pairs: int = 36)
 		bottlenecks.resize(10)
 
 	var denom_tot := maxf(1.0, tot_trips)
-	return {
+	var out_res := {
 		"zones": zones,
 		"flows": flows,
 		"bottlenecks": bottlenecks,
@@ -191,6 +221,9 @@ static func compute_od_and_vc(sim: CitySimulation, max_assigned_pairs: int = 36)
 			"max_vc": snappedf(max_vc, 0.02)
 		}
 	}
+	_od_cache_sig = sig
+	_od_cache_res = out_res
+	return out_res
 
 static func _build_zones(sim: CitySimulation) -> Array:
 	var out: Array = []
@@ -311,27 +344,44 @@ static func compute_isochrone(sim: CitySimulation, origin: Vector3, mode: String
 		_add_transit_edges(sim, transit_edges)
 
 	var dist_sec: Dictionary = {start_id: walk_to_road}
-	var open_nodes: Array[int] = [start_id]
+	var heap_n: Array[int] = [start_id]
+	var heap_t: Array[float] = [walk_to_road]
 	var visited: Dictionary = {}
 	var reached_segs: Dictionary = {}
 
 	var iters := 0
-	while not open_nodes.is_empty() and iters < 3500:
-		iters += 1
-		var bi := 0
-		var cur := open_nodes[0]
-		var best_t: float = float(dist_sec[cur])
-		for i in range(1, open_nodes.size()):
-			var cid := open_nodes[i]
-			var ct: float = float(dist_sec[cid])
-			if ct < best_t:
-				best_t = ct
-				cur = cid
-				bi = i
-		open_nodes.remove_at(bi)
+	while not heap_n.is_empty() and iters < 4500:
+		var cur: int = heap_n[0]
+		var best_t: float = heap_t[0]
+		var last_i: int = heap_n.size() - 1
+		if last_i > 0:
+			heap_n[0] = heap_n[last_i]
+			heap_t[0] = heap_t[last_i]
+			heap_n.pop_back()
+			heap_t.pop_back()
+			var idx := 0
+			var sz := heap_n.size()
+			while true:
+				var l := idx * 2 + 1
+				var r := l + 1
+				var sm := idx
+				if l < sz and heap_t[l] < heap_t[sm]:
+					sm = l
+				if r < sz and heap_t[r] < heap_t[sm]:
+					sm = r
+				if sm == idx:
+					break
+				var tn := heap_n[idx]; heap_n[idx] = heap_n[sm]; heap_n[sm] = tn
+				var tt := heap_t[idx]; heap_t[idx] = heap_t[sm]; heap_t[sm] = tt
+				idx = sm
+		else:
+			heap_n.pop_back()
+			heap_t.pop_back()
+
 		if visited.has(cur) or best_t > max_sec:
 			continue
 		visited[cur] = true
+		iters += 1
 
 		# Road edges
 		for sid_v in sim.roads.nodes[cur]["segments"]:
@@ -364,7 +414,16 @@ static func compute_isochrone(sim: CitySimulation, origin: Vector3, mode: String
 				if not dist_sec.has(nb) or nt < float(dist_sec[nb]):
 					dist_sec[nb] = nt
 					if not visited.has(nb):
-						open_nodes.append(nb)
+						var pi: int = heap_n.size()
+						heap_n.append(nb); heap_t.append(nt)
+						while pi > 0:
+							var par: int = (pi - 1) >> 1
+							if heap_t[pi] < heap_t[par]:
+								var tn := heap_n[pi]; heap_n[pi] = heap_n[par]; heap_n[par] = tn
+								var tt := heap_t[pi]; heap_t[pi] = heap_t[par]; heap_t[par] = tt
+								pi = par
+							else:
+								break
 
 		# Transit hop edges (metro stations & bus stops)
 		if transit_edges.has(cur):
@@ -374,7 +433,16 @@ static func compute_isochrone(sim: CitySimulation, origin: Vector3, mode: String
 				if nt2 <= max_sec and (not dist_sec.has(nb2) or nt2 < float(dist_sec[nb2])):
 					dist_sec[nb2] = nt2
 					if not visited.has(nb2):
-						open_nodes.append(nb2)
+						var pi2: int = heap_n.size()
+						heap_n.append(nb2); heap_t.append(nt2)
+						while pi2 > 0:
+							var par2: int = (pi2 - 1) >> 1
+							if heap_t[pi2] < heap_t[par2]:
+								var tn2 := heap_n[pi2]; heap_n[pi2] = heap_n[par2]; heap_n[par2] = tn2
+								var tt2 := heap_t[pi2]; heap_t[pi2] = heap_t[par2]; heap_t[par2] = tt2
+								pi2 = par2
+							else:
+								break
 
 	# Compute reached buildings & socio-economic impact
 	var reached_pos: Array[Vector2] = []

@@ -11,17 +11,30 @@ extends RefCounted
 #   - Report Exporter (CSV time-series, GeoJSON spatial data, HTML executive report)
 
 const BASELINE_SLOT := "_simlab_baseline"
+const BASELINE_BIN := "user://saves/_simlab_baseline.mvbin"
 
 var baseline: Dictionary = {}        # captured baseline KPIs + sparse spatial maps
 var last_od: Dictionary = {}         # cached TransportAnalytics result
 var last_iso: Dictionary = {}        # cached Isochrone result
 var history_rows: Array = []         # detailed daily log during fast-forward / live run
+var is_fast_forwarding: bool = false
+var _ff_cancel: bool = false
 
 func has_baseline() -> bool:
 	return not baseline.is_empty()
 
-static func snapshot_kpis(sim: CitySimulation, od: Dictionary = {}) -> Dictionary:
-	var od_use := od if not od.is_empty() else TransportAnalytics.compute_od_and_vc(sim, 28)
+func cancel_fast_forward() -> void:
+	_ff_cancel = true
+
+static func delete_baseline() -> void:
+	if FileAccess.file_exists(BASELINE_BIN):
+		DirAccess.remove_absolute(BASELINE_BIN)
+	SaveSystem.delete(BASELINE_SLOT)
+
+static func snapshot_kpis(sim: CitySimulation, od: Dictionary = {}, compute_od: bool = true) -> Dictionary:
+	var od_use: Dictionary = od
+	if od_use.is_empty() and compute_od:
+		od_use = TransportAnalytics.compute_od_and_vc(sim)
 	var sum: Dictionary = od_use.get("summary", {})
 	var coh := maxf(1.0, float(sim.state.get("n_child", 0.0)) + float(sim.state.get("n_work", 0.0)) + float(sim.state.get("n_old", 0.0)))
 	return {
@@ -75,11 +88,42 @@ static func _capture_spatial(sim: CitySimulation, od: Dictionary) -> Dictionary:
 		vc_cells[g] = maxf(float(vc_cells.get(g, 0.0)), float(seg_vc[sid_v]))
 	return {"lv": lv_cells, "poll": poll_cells, "price": price_cells, "traffic": vc_cells}
 
+# Low-RAM binary gzip snapshot (avoids 100MB+ JSON string spikes on mobile mega-cities like Seoul/NY)
+static func _save_binary_baseline(sim: CitySimulation, extra: Dictionary) -> String:
+	DirAccess.make_dir_recursive_absolute(BASELINE_BIN.get_base_dir())
+	var f := FileAccess.open_compressed(BASELINE_BIN, FileAccess.WRITE, FileAccess.COMPRESSION_GZIP)
+	if f == null:
+		return SaveSystem.save(sim, BASELINE_SLOT, extra)
+	var payload := {
+		"map": TerrainField.map_id,
+		"sim": sim.to_dict(),
+		"extra": extra
+	}
+	f.store_var(payload, false)
+	f.close()
+	return ""
+
+static func _load_binary_baseline(sim: CitySimulation, out_extra: Dictionary) -> String:
+	if FileAccess.file_exists(BASELINE_BIN):
+		var f := FileAccess.open_compressed(BASELINE_BIN, FileAccess.READ, FileAccess.COMPRESSION_GZIP)
+		if f != null:
+			var d = f.get_var(false)
+			f.close()
+			if d is Dictionary and d.has("sim"):
+				if str(d.get("map", TerrainField.map_id)) != TerrainField.map_id:
+					return "다른 지도의 기준선입니다 — 현재 도시에서 기준선을 다시 고정하세요"
+				sim.load_dict(d["sim"])
+				out_extra.merge(d.get("extra", {}), true)
+				return ""
+	if FileAccess.file_exists(SaveSystem.path_for(BASELINE_SLOT)):
+		return SaveSystem.load_into(sim, BASELINE_SLOT, out_extra)
+	return "저장된 기준선(Baseline) 스냅샷이 없습니다"
+
 func capture_baseline(sim: CitySimulation, label: String = "기준선", extra: Dictionary = {}) -> Dictionary:
-	last_od = TransportAnalytics.compute_od_and_vc(sim, 36)
-	var kpis := snapshot_kpis(sim, last_od)
+	last_od = TransportAnalytics.compute_od_and_vc(sim)
+	var kpis := snapshot_kpis(sim, last_od, false)
 	var spatial := _capture_spatial(sim, last_od)
-	SaveSystem.save(sim, BASELINE_SLOT, extra)
+	_save_binary_baseline(sim, extra)
 	baseline = {
 		"label": label,
 		"captured_at": int(Time.get_unix_time_from_system()),
@@ -91,32 +135,75 @@ func capture_baseline(sim: CitySimulation, label: String = "기준선", extra: D
 	return baseline
 
 func restore_baseline(sim: CitySimulation, out_extra: Dictionary = {}) -> String:
-	if not FileAccess.file_exists(SaveSystem.path_for(BASELINE_SLOT)):
-		return "저장된 기준선(Baseline) 스냅샷이 없습니다"
-	var err := SaveSystem.load_into(sim, BASELINE_SLOT, out_extra)
+	var err := _load_binary_baseline(sim, out_extra)
 	if err == "" or err == "OK_TERRAIN":
 		sim.set_sim_seed(int(baseline.get("seed", 42)))
-		last_od = TransportAnalytics.compute_od_and_vc(sim, 36)
+		TransportAnalytics.invalidate_cache()
+		last_od = TransportAnalytics.compute_od_and_vc(sim)
 	return err
 
+# Synchronous macro-only fast-forward (used by headless tests & MCP tools)
 func fast_forward(sim: CitySimulation, days: int, det_seed: int = -1) -> Dictionary:
 	days = clampi(days, 1, 730)
 	if det_seed >= 0:
 		sim.set_sim_seed(det_seed)
-	var steps_per_day := 4
-	var step_dt := CitySimulation.DAY_SECONDS / float(steps_per_day)
+	var ticks_per_day := 1 if sim.buildings.size() > 2500 else 2
+	var map_every := 10 if sim.buildings.size() > 2500 else 5
 	var sample_every := maxi(1, days / 24)
 	for d in range(days):
-		for _s in range(steps_per_day):
-			sim.step_frame(step_dt, 1.0)
+		var do_maps := ((d + 1) % map_every == 0) or (d == days - 1)
+		sim.step_macro_day(ticks_per_day, do_maps)
 		if (d + 1) % sample_every == 0 or d == days - 1:
-			var row := snapshot_kpis(sim, TransportAnalytics.compute_od_and_vc(sim, 16) if d == days - 1 else {})
+			var row := snapshot_kpis(sim, {}, false)
 			history_rows.append(row)
 			if history_rows.size() > 120:
 				history_rows.pop_front()
 	sim.run_tick(0.0)
-	last_od = TransportAnalytics.compute_od_and_vc(sim, 36)
+	TransportAnalytics.invalidate_cache()
+	last_od = TransportAnalytics.compute_od_and_vc(sim)
 	return compare_with_baseline(sim)
+
+# ANR-free frame-budgeted async fast-forward for mobile & desktop UI:
+# yields via process_frame whenever elapsed frame time exceeds budget_ms (10ms mobile / 16ms desktop).
+func fast_forward_async(sim: CitySimulation, days: int, tree: SceneTree, det_seed: int = -1, progress_cb: Callable = Callable(), budget_ms: int = 12) -> Dictionary:
+	days = clampi(days, 1, 730)
+	is_fast_forwarding = true
+	_ff_cancel = false
+	if det_seed >= 0:
+		sim.set_sim_seed(det_seed)
+	var ticks_per_day := 1 if sim.buildings.size() > 2000 else 2
+	var map_every := 12 if sim.buildings.size() > 2000 else 6
+	var sample_every := maxi(1, days / 24)
+	var frame_t0 := Time.get_ticks_msec()
+	var done := 0
+	for d in range(days):
+		if _ff_cancel:
+			break
+		var do_maps := ((d + 1) % map_every == 0) or (d == days - 1)
+		sim.step_macro_day(ticks_per_day, do_maps)
+		done = d + 1
+		if done % sample_every == 0 or d == days - 1:
+			var row := snapshot_kpis(sim, {}, false)
+			history_rows.append(row)
+			if history_rows.size() > 120:
+				history_rows.pop_front()
+		if Time.get_ticks_msec() - frame_t0 >= budget_ms:
+			if progress_cb.is_valid():
+				progress_cb.call(done, days)
+			await tree.process_frame
+			frame_t0 = Time.get_ticks_msec()
+	sim.run_tick(0.0)
+	TransportAnalytics.invalidate_cache()
+	last_od = TransportAnalytics.compute_od_and_vc(sim)
+	is_fast_forwarding = false
+	var was_canceled := _ff_cancel
+	_ff_cancel = false
+	if progress_cb.is_valid():
+		progress_cb.call(done, days)
+	var cmp := compare_with_baseline(sim)
+	cmp["days_done"] = done
+	cmp["canceled"] = was_canceled
+	return cmp
 
 # Metric definitions: [key, label, unit, higher_is_better]
 const COMPARE_SPECS := [
