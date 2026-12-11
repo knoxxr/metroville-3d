@@ -307,6 +307,36 @@ func fill_block(pos: Vector3, zone: int) -> Array[int]:
 	version += 1
 	return changed_bids
 
+# Marquee rectangular drag zoning: paints every cell whose center lies within XZ box [a, b]
+func paint_rect(a: Vector3, b: Vector3, zone: int) -> Dictionary:
+	var min_x := minf(a.x, b.x) - 2.0
+	var max_x := maxf(a.x, b.x) + 2.0
+	var min_z := minf(a.z, b.z) - 2.0
+	var max_z := maxf(a.z, b.z) + 2.0
+	var b0 := _bkey(min_x, min_z)
+	var b1 := _bkey(max_x, max_z)
+	var changed_bids: Array[int] = []
+	var count := 0
+	for bx in range(b0.x, b1.x + 1):
+		for bz in range(b0.y, b1.y + 1):
+			var k := Vector2i(bx, bz)
+			if not _buckets.has(k):
+				continue
+			for cid in _buckets[k]:
+				var c: Dictionary = cells[cid]
+				var p: Vector3 = c["pos"]
+				if p.x < min_x or p.x > max_x or p.z < min_z or p.z > max_z:
+					continue
+				if int(c["zone"]) == zone:
+					continue
+				if int(c["bid"]) > 0 and not changed_bids.has(int(c["bid"])):
+					changed_bids.append(int(c["bid"]))
+				set_cell_zone(c, zone)
+				count += 1
+	if count > 0:
+		version += 1
+	return {"evicted": changed_bids, "count": count}
+
 func set_cell_zone(c: Dictionary, z: int) -> void:
 	c["zone"] = z
 	if int(c["row"]) == 0:

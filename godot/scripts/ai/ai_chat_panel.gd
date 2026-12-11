@@ -86,6 +86,7 @@ func setup(p_hud: SkylinesHUD, p_agent: CityAIAgent) -> void:
 	# Settings live in a scroll area that shares the height with the conversation log
 	_settings_box = ScrollContainer.new()
 	_settings_box.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_settings_box.scroll_deadzone = 12
 	_settings_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_settings_box.size_flags_stretch_ratio = 1.3
 	_settings_box.visible = false

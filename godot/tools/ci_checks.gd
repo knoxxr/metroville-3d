@@ -1046,4 +1046,36 @@ func city_simulator_lab() -> void:
 		and bool(t_pk.get("ok", false)) and bool(t_au.get("ok", false)),
 		"tools=%d" % CityAITools.definitions().size())
 
+	# 13) Marquee rectangular drag zoning + undo & Grid road block builder (v1.23.0)
+	var sim_mg := CitySimulation.new()
+	sim_mg.new_city()
+	sim_mg.state["treasury"] = 500000
+	var u_mg := UndoStack.new(sim_mg)
+	var g_a := Vector3(TerrainField.WORLD_CENTER - 300.0, 22.0, TerrainField.WORLD_CENTER + 120.0)
+	var g_b := Vector3(TerrainField.WORLD_CENTER - 140.0, 22.0, TerrainField.WORLD_CENTER + 280.0)
+	var g_plan := sim_mg.plan_road_grid(g_a, g_b, RoadNetwork.RoadType.TWO_LANE, 0)
+	var segs_before := sim_mg.roads.segments.size()
+	var g_res: Dictionary = u_mg.single("격자 블록 도로 건설", (g_plan["rect"] as Rect2).grow(60.0), func(): return sim_mg.build_road_grid(g_a, g_b, RoadNetwork.RoadType.TWO_LANE, 0))
+	var segs_after := sim_mg.roads.segments.size()
+	var cells_after := sim_mg.zones.cells.size()
+	check("roads.grid_block_builder",
+		bool(g_plan["valid"]) and int(g_res.get("built", 0)) >= 8 and segs_after > segs_before + 6 and cells_after > 40,
+		"nx=%d nz=%d built=%d cells=%d" % [int(g_plan["nx"]), int(g_plan["nz"]), int(g_res.get("built", 0)), cells_after])
+
+	var z_cnt: int = int(u_mg.single("용도지역 지정", (g_plan["rect"] as Rect2).grow(8.0), func(): return sim_mg.paint_zone_rect(g_a, g_b, ZoneGrid.Zone.RES_LOW)))
+	var zoned_now := 0
+	for c in sim_mg.zones.cells.values():
+		if int(c["zone"]) == ZoneGrid.Zone.RES_LOW:
+			zoned_now += 1
+	u_mg.undo()
+	var zoned_after_undo := 0
+	for c in sim_mg.zones.cells.values():
+		if int(c["zone"]) == ZoneGrid.Zone.RES_LOW:
+			zoned_after_undo += 1
+	var z_cnt2 := sim_mg.paint_zone_rect(g_a, g_b, ZoneGrid.Zone.COM_LOW)
+	var dz_cnt := sim_mg.paint_zone_rect(g_a, g_b, ZoneGrid.Zone.NONE)
+	check("zones.marquee_rect_and_undo",
+		z_cnt > 20 and zoned_now == z_cnt and zoned_after_undo == 0 and z_cnt2 > 20 and dz_cnt == z_cnt2,
+		"zoned=%d after_undo=%d com=%d dezoned=%d" % [z_cnt, zoned_after_undo, z_cnt2, dz_cnt])
+
 

@@ -5,6 +5,7 @@ signal speed_changed(mult: float)
 signal lighting_cycled
 signal tool_selected(tool_mode: String, sub_id: String)
 signal road_curve_changed(curved: bool)
+signal road_grid_changed(grid: bool)
 signal road_elev_changed(elev: int)
 signal zone_brush_changed(brush: String)
 signal land_brush_changed(size: String)
@@ -27,6 +28,10 @@ signal ai_chat_toggled
 signal ui_size_changed(idx: int)
 signal cancel_requested
 signal rotate_requested
+signal confirm_requested
+signal touch_pan_toggled(pan_mode: bool)
+signal touch_elev_cycled
+signal touch_sample_h_requested
 signal undo_requested
 signal ui_clicked
 signal inspector_closed
@@ -224,16 +229,23 @@ var _active_item: String = ""
 var _item_buttons: Dictionary = {}
 var _opt_buttons: Dictionary = {}
 var _curved: bool = false
+var _grid_road: bool = false
 var _brush: String = "fill"
 var _elev: int = 0
 var _compact: bool = false
 var _ui_size_buttons: Array[Button] = []
-# Touch screens have no right-click, Esc or R key: a floating cancel / rotate pair stands in while a tool is active
+# Touch screens have no right-click, Esc or R key: a contextual right-edge floating bar stands in while a tool is active
 var _touch_ui: bool = false
 var _touch_bar: VBoxContainer
+var _touch_confirm: Button
+var _touch_pan: Button
 var _touch_rotate: Button
+var _touch_elev: Button
+var _touch_sample_h: Button
 var _touch_cancel: Button
+var _touch_pan_mode: bool = false
 var _cur_tool: String = "inspect"
+var _cur_sub: String = ""
 var _top_left: Control
 var _top_right: Control
 var _news_cc: CenterContainer
@@ -518,30 +530,98 @@ func _build_touch_bar() -> void:
 	_touch_ui = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available() or "--mobile" in OS.get_cmdline_user_args()
 	_touch_bar = VBoxContainer.new()
 	_touch_bar.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
-	_touch_bar.offset_left = -76; _touch_bar.offset_right = -14; _touch_bar.offset_top = -70; _touch_bar.offset_bottom = 70
+	_touch_bar.offset_left = -70; _touch_bar.offset_right = -12; _touch_bar.offset_top = -120; _touch_bar.offset_bottom = 60
 	_touch_bar.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	_touch_bar.grow_vertical = Control.GROW_DIRECTION_BOTH
-	_touch_bar.add_theme_constant_override("separation", 10)
+	_touch_bar.add_theme_constant_override("separation", 8)
 	_touch_bar.alignment = BoxContainer.ALIGNMENT_CENTER
 	_touch_bar.visible = false
 	_root.add_child(_reg(_touch_bar))
-	_touch_rotate = _icon_btn("rotate", Vector2(62, 62), "건물 회전 (R)", Color(0.14, 0.30, 0.46, 0.95))
+
+	_touch_confirm = _icon_btn("check", Vector2(54, 54), "배치·노선 확정", Color(0.12, 0.56, 0.30, 0.96))
+	_touch_confirm.focus_mode = Control.FOCUS_NONE
+	_touch_confirm.pressed.connect(func(): confirm_requested.emit())
+	_style_btn(_touch_confirm, Color(0.12, 0.56, 0.30, 0.96), 27)
+	_touch_confirm.visible = false
+	_touch_bar.add_child(_touch_confirm)
+
+	_touch_pan = _icon_btn("pan", Vector2(54, 54), "카메라 이동 / 작업 전환", Color(0.18, 0.24, 0.32, 0.95))
+	_touch_pan.focus_mode = Control.FOCUS_NONE
+	_touch_pan.pressed.connect(func():
+		set_touch_pan_mode(not _touch_pan_mode)
+		touch_pan_toggled.emit(_touch_pan_mode)
+	)
+	_style_btn(_touch_pan, Color(0.18, 0.24, 0.32, 0.95), 27)
+	_touch_bar.add_child(_touch_pan)
+
+	_touch_rotate = _icon_btn("rotate", Vector2(54, 54), "회전 (45°)", Color(0.14, 0.30, 0.46, 0.95))
 	_touch_rotate.focus_mode = Control.FOCUS_NONE
 	_touch_rotate.pressed.connect(func(): rotate_requested.emit())
-	_style_btn(_touch_rotate, Color(0.14, 0.30, 0.46, 0.95), 31)
+	_style_btn(_touch_rotate, Color(0.14, 0.30, 0.46, 0.95), 27)
 	_touch_bar.add_child(_touch_rotate)
-	_touch_cancel = _icon_btn("close", Vector2(62, 62), "취소 (Esc · 우클릭)", Color(0.22, 0.27, 0.34, 0.96))
+
+	_touch_elev = _icon_btn("ground", Vector2(54, 54), "도로 높이 전환 (지상·고가·터널)", Color(0.24, 0.30, 0.42, 0.95))
+	_touch_elev.focus_mode = Control.FOCUS_NONE
+	_touch_elev.pressed.connect(func(): touch_elev_cycled.emit())
+	_style_btn(_touch_elev, Color(0.24, 0.30, 0.42, 0.95), 27)
+	_touch_elev.visible = false
+	_touch_bar.add_child(_touch_elev)
+
+	_touch_sample_h = _icon_btn("sample_h", Vector2(54, 54), "평탄화 기준 고도 선택", Color(0.45, 0.36, 0.14, 0.95))
+	_touch_sample_h.focus_mode = Control.FOCUS_NONE
+	_touch_sample_h.pressed.connect(func(): touch_sample_h_requested.emit())
+	_style_btn(_touch_sample_h, Color(0.45, 0.36, 0.14, 0.95), 27)
+	_touch_sample_h.visible = false
+	_touch_bar.add_child(_touch_sample_h)
+
+	_touch_cancel = _icon_btn("close", Vector2(54, 54), "취소 · 도구 닫기", Color(0.26, 0.22, 0.26, 0.96))
 	_touch_cancel.focus_mode = Control.FOCUS_NONE
 	_touch_cancel.pressed.connect(func(): cancel_requested.emit())
-	_style_btn(_touch_cancel, Color(0.22, 0.27, 0.34, 0.96), 31)
+	_style_btn(_touch_cancel, Color(0.26, 0.22, 0.26, 0.96), 27)
 	_touch_bar.add_child(_touch_cancel)
-	tool_selected.connect(func(mode: String, _sub: String): _cur_tool = mode; _sync_touch_bar())
+
+	tool_selected.connect(func(mode: String, sub_id: String):
+		_cur_tool = mode
+		_cur_sub = sub_id
+		set_touch_pan_mode(false)
+		_sync_touch_bar()
+	)
+
+func set_touch_pan_mode(on: bool) -> void:
+	_touch_pan_mode = on
+	if _touch_pan != null:
+		_style_btn(_touch_pan, ACCENT if on else Color(0.18, 0.24, 0.32, 0.95), 27)
+		_touch_pan.tooltip_text = "작업 모드로 복귀 (현재: 카메라 이동)" if on else "카메라 이동 모드로 전환"
+
+func set_touch_context(can_confirm: bool, confirm_tip: String = "배치 확정", sample_armed: bool = false) -> void:
+	if _touch_bar == null:
+		return
+	_touch_confirm.visible = _touch_ui and _cur_tool != "inspect" and can_confirm
+	_touch_confirm.tooltip_text = confirm_tip
+	if _touch_sample_h != null:
+		_touch_sample_h.visible = _touch_ui and _cur_tool == "terraform" and _cur_sub == "flatten"
+		_style_btn(_touch_sample_h, ACCENT if sample_armed else Color(0.45, 0.36, 0.14, 0.95), 27)
 
 func _sync_touch_bar() -> void:
 	if _touch_bar == null:
 		return
 	_touch_bar.visible = _touch_ui and _cur_tool != "inspect"
-	_touch_rotate.visible = _cur_tool in ["build", "complex"]
+	_touch_rotate.visible = _cur_tool in ["build", "complex", "prefab", "relocate", "newtown"]
+	_touch_elev.visible = _cur_tool == "road"
+	_touch_sample_h.visible = _cur_tool == "terraform" and _cur_sub == "flatten"
+	if _cur_tool == "inspect":
+		_touch_confirm.visible = false
+	_sync_touch_elev_icon()
+
+func _sync_touch_elev_icon() -> void:
+	if _touch_elev == null or _touch_elev.get_child_count() == 0:
+		return
+	var ic := _touch_elev.get_child(0) as UiIcons
+	if ic == null:
+		return
+	var icon_name := "ground" if _elev == 0 else ("elevated" if _elev > 0 else "tunnel")
+	var col := Color(0.92, 0.96, 1.0) if _elev == 0 else (Color(0.55, 0.92, 1.0) if _elev > 0 else Color(1.0, 0.78, 0.40))
+	ic.set_icon(icon_name, col)
 
 # ---------------------------------------------------------------------------
 # Small screens: panels laid out for 1280x720 are shrunk (Control.scale) until they fit the visible area.
@@ -984,7 +1064,7 @@ func _select_category(cat: String) -> void:
 			t_int.pressed.connect(func(): _roads_tab = 1; _select_category("roads"))
 			_tray_opts.add_child(t_int)
 			if _roads_tab == 0:
-				_tray_title.text = "도로 — 클릭으로 시작·끝 지정 (90°/평행 자동 정렬 · Shift 자유각)"
+				_tray_title.text = "도로 — 탭으로 시작·끝 지정 · 우측 버튼: 이동/높이/확정" if _touch_ui else "도로 — 클릭으로 시작·끝 지정 (90°/평행 자동 정렬 · 격자 블록 · Shift 자유각)"
 				_add_road_card("two_lane", RoadNetwork.RoadType.TWO_LANE, "왕복 2차선")
 				_add_road_card("four_lane", RoadNetwork.RoadType.FOUR_LANE, "왕복 4차선")
 				_add_road_card("expressway", RoadNetwork.RoadType.EXPRESSWAY, "도시고속도로")
@@ -992,10 +1072,12 @@ func _select_category(cat: String) -> void:
 				_add_road_card("ramp", RoadNetwork.RoadType.RAMP, "1차선 램프")
 				_add_road_card("bus_lane", RoadNetwork.RoadType.BUS_LANE, "버스전용도로")
 				_add_road_card("pedestrian", RoadNetwork.RoadType.PEDESTRIAN, "보행자 도로")
-				var bs := _opt_button("straight", "straight", "직선 도로", not _curved)
-				bs.pressed.connect(func(): _curved = false; _refresh_opts(); road_curve_changed.emit(false))
-				var bc := _opt_button("curve", "curve", "곡선 도로 (시작 → 곡률점 → 끝)", _curved)
-				bc.pressed.connect(func(): _curved = true; _refresh_opts(); road_curve_changed.emit(true))
+				var bs := _opt_button("straight", "straight", "직선 도로", not _curved and not _grid_road)
+				bs.pressed.connect(func(): _curved = false; _grid_road = false; _refresh_opts(); road_grid_changed.emit(false); road_curve_changed.emit(false))
+				var bc := _opt_button("curve", "curve", "곡선 도로 (시작 → 곡률점 → 끝)", _curved and not _grid_road)
+				bc.pressed.connect(func(): _curved = true; _grid_road = false; _refresh_opts(); road_grid_changed.emit(false); road_curve_changed.emit(true))
+				var bg := _opt_button("grid", "grid", "격자 블록 도로 (2점 드래그·클릭으로 1~5칸 블록 일괄 건설)", _grid_road)
+				bg.pressed.connect(func(): _curved = false; _grid_road = true; _refresh_opts(); road_curve_changed.emit(false); road_grid_changed.emit(true))
 				var eg := _opt_button("elev_0", "ground", "지상 도로", _elev == 0)
 				eg.pressed.connect(func(): set_elev(0); road_elev_changed.emit(0))
 				var ee := _opt_button("elev_1", "elevated", "고가도로 (Page Up) · 건설비 ×%.1f" % RoadNetwork.ELEV_COST_MUL[1], _elev == 1)
@@ -1005,7 +1087,7 @@ func _select_category(cat: String) -> void:
 				_pick_item(_last_road)
 				tool_selected.emit("road", _last_road)
 			else:
-				_tray_title.text = "교차로 프리팹 · 도로 도구 — R 키로 프리팹 회전"
+				_tray_title.text = "교차로 프리팹 · 도로 도구 — 위치 확인 후 ✓ 버튼으로 확정 · 우측 회전 버튼" if _touch_ui else "교차로 프리팹 · 도로 도구 — R 키로 프리팹 회전"
 				_add_prefab_card("roundabout_s", "소형 회전교차로")
 				_add_prefab_card("roundabout_l", "대형 회전교차로")
 				_add_prefab_card("diamond_ic", "다이아몬드 IC")
@@ -1021,7 +1103,7 @@ func _select_category(cat: String) -> void:
 				_pick_item("roundabout_s")
 				tool_selected.emit("prefab", "roundabout_s")
 		"zoning":
-			_tray_title.text = "용도지역 — 도로변 격자를 칠하세요 (우클릭 드래그: 해제) · 아파트 단지는 도로에 붙여 배치"
+			_tray_title.text = "용도지역 — 한 손가락 드래그로 지정 (사각형·채우기·브러시) · 우측 버튼으로 카메라 이동" if _touch_ui else "용도지역 — 드래그로 영역 지정 (사각형·채우기·브러시 · 우클릭: 해제) · 아파트 단지는 도로에 붙여 배치"
 			for z in ZoneGrid.ZONE_ORDER:
 				var info: Dictionary = ZoneGrid.ZONE_INFO[z]
 				var icon: String = ZONE_ICONS.get(z, "res")
@@ -1045,6 +1127,8 @@ func _select_category(cat: String) -> void:
 				var szz: String = sz
 				cc.pressed.connect(func(): _pick_item(ck); tool_selected.emit("complex", szz))
 				_tray_items.add_child(cc)
+			var bm := _opt_button("marquee", "marquee", "사각형 드래그 영역 지정", _brush == "marquee")
+			bm.pressed.connect(func(): _brush = "marquee"; _refresh_opts(); zone_brush_changed.emit("marquee"))
 			var bf := _opt_button("fill", "fill", "블록 채우기 (도로 한쪽 전체)", _brush == "fill")
 			bf.pressed.connect(func(): _brush = "fill"; _refresh_opts(); zone_brush_changed.emit("fill"))
 			var b1 := _opt_button("small", "brush", "작은 브러시", _brush == "small")
@@ -1054,7 +1138,7 @@ func _select_category(cat: String) -> void:
 			_pick_item("zone_1")
 			tool_selected.emit("zone", "1")
 		"transit":
-			_tray_title.text = "대중교통 — 노선 그리기: 클릭으로 역·정류장을 차례로 추가 · 우클릭/Esc로 완성"
+			_tray_title.text = "대중교통 — 탭으로 역·정류장을 추가하고 우측 ✓ 버튼으로 노선 완성" if _touch_ui else "대중교통 — 노선 그리기: 클릭으로 역·정류장을 차례로 추가 · 우클릭/Esc로 완성"
 			var mc := _item_card("metro", "metro", "지하철 노선", "역 ₩%s" % _fmt_num(CitySimulation.BUILDING_SPECS["metro_station"]["cost"]),
 				"지하철 (지하 터널)\n클릭: 새 역 건설 또는 기존 역 선택 → 노선 연장\n선로 ₩%d / 10m · 유지비 ₩%d/10m · 역 유지비 ₩%d/일\n역세권 500m: 지가↑ · 용적률↑ · 교통량↓" % [CitySimulation.METRO_TRACK_COST_10M, int(CitySimulation.METRO_TRACK_UPKEEP_10M), CitySimulation.BUILDING_SPECS["metro_station"]["upkeep"]], Color(0.2, 0.85, 0.45))
 			mc.set_meta("btype", "metro_station")
@@ -1278,12 +1362,13 @@ func _add_land_brush_opts() -> void:
 
 func _refresh_opts() -> void:
 	for k in _opt_buttons.keys():
-		var on: bool = (k == "curve" and _curved) or (k == "straight" and not _curved) or k == _brush or k == "elev_%d" % _elev or k == "land_" + _land_brush
+		var on: bool = (k == "curve" and _curved and not _grid_road) or (k == "straight" and not _curved and not _grid_road) or (k == "grid" and _grid_road) or k == _brush or k == "elev_%d" % _elev or k == "land_" + _land_brush
 		_style_btn(_opt_buttons[k], ACCENT if on else BTN_BG)
 
 func set_elev(e: int) -> void:
 	_elev = e
 	_refresh_opts()
+	_sync_touch_elev_icon()
 
 func _refresh_item_locks() -> void:
 	if _sim == null:
@@ -1811,6 +1896,7 @@ func _build_menu_panel() -> void:
 	_menu_panel.visible = false
 	_root.add_child(_reg(_menu_panel))
 	var sc := ScrollContainer.new()
+	sc.scroll_deadzone = 12
 	sc.custom_minimum_size = Vector2(350, 540)
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_menu_panel.add_child(sc)
@@ -1994,7 +2080,7 @@ func _build_menu_panel() -> void:
 	ver.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ver.custom_minimum_size.x = 320
 	vb.add_child(ver)
-	var help := _label("팁: 지도(M)에서 1km 토지를 매입해 도시를 넓힐 수 있습니다. 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도 · Ctrl+Z 실행 취소\n· B 철거 · I 정보뷰 · R 회전 · F1~F4 예산·등급·통계·노선\n· 차량·도로 클릭: 경로 보기·차량 추적 · Esc: 취소\n\n터치 (휴대폰·태블릿)\n· 한 손가락 드래그: 이동 · 탭: 선택·배치\n· 두 손가락 벌리기/모으기: 확대·축소\n· 두 손가락 함께 끌기: 회전·기울기\n· 오른쪽 ✕ 버튼 / 뒤로 가기: 도구·창 닫기", 12, TEXT_DIM)
+	var help := _label("팁: 지도(M)에서 1km 토지를 매입해 도시를 넓힐 수 있습니다. 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도 · Ctrl+Z 실행 취소\n· B 철거 · I 정보뷰 · R 회전 · F1~F4 예산·등급·통계·노선\n· 차량·도로 클릭: 경로 보기·차량 추적 · Esc: 취소\n\n터치 (휴대폰·태블릿)\n· 한 손가락 드래그: 이동 (도구 선택 시 드래그 칠하기·사각형 지정)\n· 우측 ✥ 버튼: 도구 유지한 채 카메라 이동/작업 즉시 전환\n· 우측 ✓ / ↻ / 높이 버튼: 건물·도로 미리보기 확정·회전·고가/터널\n· 두 손가락 벌리기/모으기: 확대·축소 · 함께 끌기: 회전·기울기\n· 오른쪽 ✕ 버튼 / 뒤로 가기: 도구·창 닫기", 12, TEXT_DIM)
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	help.custom_minimum_size.x = 320
 	vb.add_child(help)
@@ -2091,6 +2177,7 @@ func _build_district_panel() -> void:
 	_dist_panel.visible = false
 	_root.add_child(_reg(_dist_panel))
 	var sc := ScrollContainer.new()
+	sc.scroll_deadzone = 12
 	sc.custom_minimum_size = Vector2(376, 540)
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_dist_panel.add_child(sc)
@@ -2722,6 +2809,7 @@ func _build_transit_panel() -> void:
 	_transit_summary.custom_minimum_size.x = 640
 	vb.add_child(_transit_summary)
 	var sc := ScrollContainer.new()
+	sc.scroll_deadzone = 12
 	sc.custom_minimum_size = Vector2(650, 410)
 	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -2898,6 +2986,7 @@ func _build_milestone_popup() -> void:
 	var sep := HSeparator.new()
 	vb.add_child(sep)
 	var sc := ScrollContainer.new()
+	sc.scroll_deadzone = 12
 	sc.custom_minimum_size = Vector2(490, 260)
 	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vb.add_child(sc)
@@ -3074,6 +3163,7 @@ func _build_backup_modal() -> void:
 	vb.add_child(_backup_dir_lbl)
 
 	var fsc := ScrollContainer.new()
+	fsc.scroll_deadzone = 12
 	fsc.custom_minimum_size = Vector2(500, 140)
 	fsc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	fsc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -3234,6 +3324,7 @@ func _build_sim_panel() -> void:
 	_sim_prog_box.add_child(b_stop)
 
 	var sc := ScrollContainer.new()
+	sc.scroll_deadzone = 12
 	sc.custom_minimum_size = Vector2(490, 446)
 	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED

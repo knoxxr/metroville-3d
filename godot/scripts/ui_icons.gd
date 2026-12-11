@@ -142,6 +142,12 @@ static func draw_icon(ci: CanvasItem, key: String, c: Vector2, r: float, col: Co
 		"fill":
 			ci.draw_rect(Rect2(c + Vector2(-0.85, -0.5) * r, Vector2(1.7, 1.0) * r), col)
 			ci.draw_line(c + Vector2(-0.85, -0.75) * r, c + Vector2(0.85, -0.75) * r, dim, lw)
+		"marquee":
+			var mr := Rect2(c + Vector2(-0.78, -0.62) * r, Vector2(1.56, 1.24) * r)
+			ci.draw_rect(mr, Color(col.r, col.g, col.b, 0.25))
+			ci.draw_rect(mr, col, false, lw * 1.15)
+			for corner in [mr.position, Vector2(mr.end.x, mr.position.y), mr.end, Vector2(mr.position.x, mr.end.y)]:
+				ci.draw_circle(corner, r * 0.14, col)
 		"straight":
 			ci.draw_line(c + Vector2(-0.8, 0.8) * r, c + Vector2(0.8, -0.8) * r, col, lw * 1.4)
 		"curve":
@@ -152,6 +158,24 @@ static func draw_icon(ci: CanvasItem, key: String, c: Vector2, r: float, col: Co
 				var q := p0.lerp(p1, t).lerp(p1.lerp(p2, t), t)
 				pts.append(c + q * r)
 			ci.draw_polyline(pts, col, lw * 1.4)
+		"grid":
+			for k in [-0.72, 0.0, 0.72]:
+				ci.draw_line(c + Vector2(k, -0.78) * r, c + Vector2(k, 0.78) * r, col, lw * 1.15)
+				ci.draw_line(c + Vector2(-0.78, k) * r, c + Vector2(0.78, k) * r, col, lw * 1.15)
+		"pan":
+			ci.draw_line(c + Vector2(-0.75, 0.0) * r, c + Vector2(0.75, 0.0) * r, col, lw * 1.25)
+			ci.draw_line(c + Vector2(0.0, -0.75) * r, c + Vector2(0.0, 0.75) * r, col, lw * 1.25)
+			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.95], [-0.24, -0.58], [0.24, -0.58]]), col)
+			ci.draw_colored_polygon(_p(c, r, [[0.0, 0.95], [-0.24, 0.58], [0.24, 0.58]]), col)
+			ci.draw_colored_polygon(_p(c, r, [[-0.95, 0.0], [-0.58, -0.24], [-0.58, 0.24]]), col)
+			ci.draw_colored_polygon(_p(c, r, [[0.95, 0.0], [0.58, -0.24], [0.58, 0.24]]), col)
+		"check":
+			ci.draw_polyline(_p(c, r, [[-0.68, 0.02], [-0.18, 0.56], [0.74, -0.54]]), col, lw * 1.8)
+		"sample_h":
+			ci.draw_line(c + Vector2(-0.82, 0.55) * r, c + Vector2(0.82, 0.55) * r, dim, lw * 1.2)
+			ci.draw_line(c + Vector2(0.0, -0.78) * r, c + Vector2(0.0, 0.42) * r, col, lw * 1.3)
+			ci.draw_colored_polygon(_p(c, r, [[0.0, 0.52], [-0.28, 0.12], [0.28, 0.12]]), col)
+			ci.draw_circle(c + Vector2(0.0, -0.75) * r, r * 0.18, col)
 		"close":
 			ci.draw_line(c + Vector2(-0.62, -0.62) * r, c + Vector2(0.62, 0.62) * r, col, lw * 1.6)
 			ci.draw_line(c + Vector2(0.62, -0.62) * r, c + Vector2(-0.62, 0.62) * r, col, lw * 1.6)

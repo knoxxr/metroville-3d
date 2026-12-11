@@ -66,6 +66,10 @@ var coverage_ring: MeshInstance3D
 var brush_ring: MeshInstance3D
 var _ring_mat_cov: ShaderMaterial
 var _ring_mat_brush: ShaderMaterial
+var marquee_fill: MeshInstance3D
+var marquee_border: MeshInstance3D
+var _marquee_fill_mat: StandardMaterial3D
+var _marquee_border_mat: StandardMaterial3D
 
 var _world_gen: int = 0
 var _paint_mat: StandardMaterial3D   # road paint inside junctions (guide lines)
@@ -162,6 +166,29 @@ func _ready() -> void:
 	_ring_mat_brush = ShaderMaterial.new(); _ring_mat_brush.shader = ring_sh
 	coverage_ring = _make_ring(_ring_mat_cov)
 	brush_ring = _make_ring(_ring_mat_brush)
+
+	_marquee_fill_mat = StandardMaterial3D.new()
+	_marquee_fill_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_marquee_fill_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_marquee_fill_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_marquee_fill_mat.no_depth_test = false
+	marquee_fill = MeshInstance3D.new()
+	marquee_fill.name = "MarqueeFill"
+	marquee_fill.material_override = _marquee_fill_mat
+	marquee_fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	marquee_fill.visible = false
+	add_child(marquee_fill)
+
+	_marquee_border_mat = StandardMaterial3D.new()
+	_marquee_border_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_marquee_border_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_marquee_border_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	marquee_border = MeshInstance3D.new()
+	marquee_border.name = "MarqueeBorder"
+	marquee_border.material_override = _marquee_border_mat
+	marquee_border.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	marquee_border.visible = false
+	add_child(marquee_border)
 
 	_hover_mat = StandardMaterial3D.new()
 	_hover_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -1391,6 +1418,69 @@ func show_brush(pos: Vector3, radius: float, col: Color) -> void:
 
 func hide_brush() -> void:
 	brush_ring.visible = false
+
+func show_marquee_box(a: Vector3, b: Vector3, col: Color) -> void:
+	var min_x := minf(a.x, b.x)
+	var max_x := maxf(a.x, b.x)
+	var min_z := minf(a.z, b.z)
+	var max_z := maxf(a.z, b.z)
+	if max_x - min_x < 1.5 and max_z - min_z < 1.5:
+		hide_marquee_box()
+		return
+	var nx := clampi(int(ceil((max_x - min_x) / 16.0)), 1, 12)
+	var nz := clampi(int(ceil((max_z - min_z) / 16.0)), 1, 12)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for ix in range(nx):
+		var x0 := lerpf(min_x, max_x, float(ix) / float(nx))
+		var x1 := lerpf(min_x, max_x, float(ix + 1) / float(nx))
+		for iz in range(nz):
+			var z0 := lerpf(min_z, max_z, float(iz) / float(nz))
+			var z1 := lerpf(min_z, max_z, float(iz + 1) / float(nz))
+			var p00 := Vector3(x0, TerrainField.sample_height(x0, z0) + 0.85, z0)
+			var p10 := Vector3(x1, TerrainField.sample_height(x1, z0) + 0.85, z0)
+			var p11 := Vector3(x1, TerrainField.sample_height(x1, z1) + 0.85, z1)
+			var p01 := Vector3(x0, TerrainField.sample_height(x0, z1) + 0.85, z1)
+			st.add_vertex(p00); st.add_vertex(p10); st.add_vertex(p11)
+			st.add_vertex(p00); st.add_vertex(p11); st.add_vertex(p01)
+	marquee_fill.mesh = st.commit()
+	_marquee_fill_mat.albedo_color = Color(col.r, col.g, col.b, 0.24)
+	marquee_fill.visible = true
+
+	# Crisp perimeter border ribbon draped slightly above fill
+	var sb := SurfaceTool.new()
+	sb.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var bw := clampf(minf(max_x - min_x, max_z - min_z) * 0.06, 0.9, 2.2)
+	var edges := [
+		[Vector2(min_x, min_z), Vector2(max_x, min_z), nx],
+		[Vector2(max_x, min_z), Vector2(max_x, max_z), nz],
+		[Vector2(max_x, max_z), Vector2(min_x, max_z), nx],
+		[Vector2(min_x, max_z), Vector2(min_x, min_z), nz],
+	]
+	for e in edges:
+		var e0: Vector2 = e[0]
+		var e1: Vector2 = e[1]
+		var segs: int = int(e[2])
+		var dir := (e1 - e0).normalized()
+		var nrm := Vector2(-dir.y, dir.x) * (bw * 0.5)
+		for k in range(segs):
+			var q0 := e0.lerp(e1, float(k) / float(segs))
+			var q1 := e0.lerp(e1, float(k + 1) / float(segs))
+			var v0 := Vector3(q0.x - nrm.x, TerrainField.sample_height(q0.x - nrm.x, q0.y - nrm.y) + 1.15, q0.y - nrm.y)
+			var v1 := Vector3(q0.x + nrm.x, TerrainField.sample_height(q0.x + nrm.x, q0.y + nrm.y) + 1.15, q0.y + nrm.y)
+			var v2 := Vector3(q1.x + nrm.x, TerrainField.sample_height(q1.x + nrm.x, q1.y + nrm.y) + 1.15, q1.y + nrm.y)
+			var v3 := Vector3(q1.x - nrm.x, TerrainField.sample_height(q1.x - nrm.x, q1.y - nrm.y) + 1.15, q1.y - nrm.y)
+			sb.add_vertex(v0); sb.add_vertex(v1); sb.add_vertex(v2)
+			sb.add_vertex(v0); sb.add_vertex(v2); sb.add_vertex(v3)
+	marquee_border.mesh = sb.commit()
+	_marquee_border_mat.albedo_color = Color(col.r, col.g, col.b, 0.92)
+	marquee_border.visible = true
+
+func hide_marquee_box() -> void:
+	if marquee_fill != null:
+		marquee_fill.visible = false
+	if marquee_border != null:
+		marquee_border.visible = false
 
 func set_hover(sim: CitySimulation, bid: int, seg_id: int) -> void:
 	var target: GeometryInstance3D = null

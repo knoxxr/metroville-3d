@@ -995,6 +995,113 @@ func fill_zone(pos: Vector3, zone: int) -> void:
 			_remove_building(bid, true)
 	zones_changed.emit()
 
+func paint_zone_rect(a: Vector3, b: Vector3, zone: int) -> int:
+	if not is_zone_unlocked(zone):
+		return 0
+	var mid := (a + b) * 0.5
+	if not is_owned(a) and not is_owned(b) and not is_owned(mid):
+		return 0
+	var res := zones.paint_rect(a, b, zone)
+	for bid in res["evicted"]:
+		if _b_index.has(bid) and _b_index[bid]["zoned"]:
+			_remove_building(bid, true)
+	var cnt: int = int(res["count"])
+	if cnt > 0:
+		zones_changed.emit()
+	return cnt
+
+# Grid road block planner (Cities: Skylines 2 style orthogonal grid drag)
+func plan_road_grid(a: Vector3, b: Vector3, road_type: int, elev: int = 0) -> Dictionary:
+	var min_x := minf(a.x, b.x)
+	var max_x := maxf(a.x, b.x)
+	var min_z := minf(a.z, b.z)
+	var max_z := maxf(a.z, b.z)
+	var w := max_x - min_x
+	var d := max_z - min_z
+	if w > 480.0:
+		if b.x >= a.x: max_x = min_x + 480.0
+		else: min_x = max_x - 480.0
+		w = 480.0
+	if d > 480.0:
+		if b.z >= a.z: max_z = min_z + 480.0
+		else: min_z = max_z - 480.0
+		d = 480.0
+	var nx := clampi(int(round(w / 80.0)), 1, 5)
+	var nz := clampi(int(round(d / 80.0)), 1, 5)
+	var segs: Array = []        # [[Vector3, Vector3], ...]
+	var polylines: Array = []   # Array[Array[Vector3]] for prefab preview
+	var total_cost := 0
+	var reason := ""
+	if w < 32.0 or d < 32.0:
+		reason = "최소 32m × 32m 이상 드래그하세요"
+	else:
+		var xs: Array[float] = []
+		var zs: Array[float] = []
+		for ix in range(nx + 1):
+			xs.append(lerpf(min_x, max_x, float(ix) / float(nx)))
+		for iz in range(nz + 1):
+			zs.append(lerpf(min_z, max_z, float(iz) / float(nz)))
+		var half_w := RoadNetwork.half_total_width(road_type)
+		# Horizontal segments (cell by cell so intersections stitch cleanly)
+		for iz in range(nz + 1):
+			var z := zs[iz]
+			var row_pts: Array[Vector3] = []
+			for ix in range(nx):
+				var p0 := Vector3(xs[ix], TerrainField.sample_height(xs[ix], z) + 0.25, z)
+				var p1 := Vector3(xs[ix + 1], TerrainField.sample_height(xs[ix + 1], z) + 0.25, z)
+				segs.append([p0, p1])
+				total_cost += road_cost(p0, p1, road_type, null, elev)
+				if ix == 0:
+					row_pts.append(p0)
+				row_pts.append(p1)
+			polylines.append([row_pts, half_w])
+		# Vertical segments
+		for ix in range(nx + 1):
+			var x := xs[ix]
+			var col_pts: Array[Vector3] = []
+			for iz in range(nz):
+				var p0 := Vector3(x, TerrainField.sample_height(x, zs[iz]) + 0.25, zs[iz])
+				var p1 := Vector3(x, TerrainField.sample_height(x, zs[iz + 1]) + 0.25, zs[iz + 1])
+				segs.append([p0, p1])
+				total_cost += road_cost(p0, p1, road_type, null, elev)
+				if iz == 0:
+					col_pts.append(p0)
+				col_pts.append(p1)
+			polylines.append([col_pts, half_w])
+		if not is_road_unlocked(road_type):
+			reason = "아직 해금되지 않은 도로입니다"
+		elif not is_owned(Vector3(min_x, 0, min_z)) or not is_owned(Vector3(max_x, 0, max_z)):
+			reason = "소유한 토지 안에서만 건설할 수 있습니다"
+		elif int(state["treasury"]) < total_cost:
+			reason = "자금 부족 (₩%d 필요)" % total_cost
+	return {
+		"valid": reason == "" and not segs.is_empty(),
+		"reason": reason,
+		"cost": total_cost,
+		"nx": nx,
+		"nz": nz,
+		"w": w,
+		"d": d,
+		"segs": segs,
+		"polylines": polylines,
+		"rect": Rect2(min_x, min_z, w, d)
+	}
+
+func build_road_grid(a: Vector3, b: Vector3, road_type: int, elev: int = 0) -> Dictionary:
+	var plan := plan_road_grid(a, b, road_type, elev)
+	if not bool(plan["valid"]):
+		if str(plan["reason"]) != "":
+			notify.emit(str(plan["reason"]), "error")
+		return {}
+	var built := 0
+	for pair in plan["segs"]:
+		var res := build_road(pair[0], pair[1], road_type, null, elev)
+		if not res.is_empty():
+			built += 1
+	if built > 0:
+		notify.emit("격자 블록 도로 %d×%d (%d구간) 건설 완료" % [int(plan["nx"]), int(plan["nz"]), built], "info")
+	return {"built": built, "nx": int(plan["nx"]), "nz": int(plan["nz"])}
+
 # ---------------------------------------------------------------------------
 # Buildings
 # ---------------------------------------------------------------------------

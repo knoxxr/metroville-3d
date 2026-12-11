@@ -52,6 +52,7 @@ var _road_type: int = RoadNetwork.RoadType.TWO_LANE
 var _elev: int = 0
 var _line_id: int = -1           # transit line being drawn (metro or bus tool)
 var _curved: bool = false
+var _grid_road: bool = false
 var _brush: String = "fill"
 var _build_yaw: float = 0.0
 var _draw_has_start: bool = false
@@ -60,6 +61,15 @@ var _draw_start: Vector3
 var _draw_mid: Vector3
 var _painting: int = 0          # 0 none, 1 paint, -1 dezone
 var _bulldozing: bool = false
+var _marquee_active: bool = false
+var _marquee_dezone: bool = false
+var _marquee_start := Vector3.INF
+var _marquee_end := Vector3.INF
+var _touch_pan_mode: bool = false
+var _staged_active: bool = false
+var _staged_pos := Vector3.INF
+var _staged_hint_shown: bool = false
+var _sample_h_armed: bool = false
 var _last_paint_pos := Vector3(INF, 0, INF)
 var _mouse_pos := Vector2.ZERO
 var _pointer_is_touch: bool = false
@@ -174,8 +184,13 @@ func _ready() -> void:
 	hud.infoview_changed.connect(_set_infoview)
 	hud.tool_selected.connect(_on_tool_selected)
 	hud.road_curve_changed.connect(func(c): _curved = c; _cancel_draw())
+	hud.road_grid_changed.connect(func(g): _grid_road = g; _cancel_draw())
 	hud.road_elev_changed.connect(func(e): _elev = e)
-	hud.zone_brush_changed.connect(func(b): _brush = b)
+	hud.zone_brush_changed.connect(func(b): _brush = b; _marquee_active = false; renderer.hide_marquee_box())
+	hud.touch_pan_toggled.connect(_on_touch_pan_toggled)
+	hud.confirm_requested.connect(_on_touch_confirm)
+	hud.touch_elev_cycled.connect(_on_touch_elev_cycled)
+	hud.touch_sample_h_requested.connect(_on_touch_sample_h)
 	hud.land_brush_changed.connect(func(sz): _land_brush_r = {"small": 24.0, "med": 48.0, "large": 90.0}.get(sz, 48.0))
 	hud.bulldoze_building_requested.connect(func(bid):
 		var bb := sim.get_building(bid)
@@ -651,6 +666,12 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 	_finish_line()
 	_tool = tool_mode
 	_sub = sub_id
+	_touch_pan_mode = false
+	_staged_active = false
+	_staged_pos = Vector3.INF
+	_staged_hint_shown = false
+	_sample_h_armed = false
+	_marquee_active = false
 	if _tool != "inspect":
 		_stop_follow(false)
 		_clear_route_view()
@@ -667,7 +688,7 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 			"bus_lane": RoadNetwork.RoadType.BUS_LANE,
 			"pedestrian": RoadNetwork.RoadType.PEDESTRIAN
 		}.get(sub_id, RoadNetwork.RoadType.TWO_LANE)
-	cam.allow_left_pan = (_tool == "inspect")
+	cam.allow_left_pan = (_tool == "inspect") or _touch_pan_mode
 	cam.allow_right_orbit = not (_tool == "zone" or _tool == "road" or _tool == "prefab" or _tool == "relocate" or _tool == "quay" or (_tool == "terraform" and _sub == "flatten") or _is_line_tool())
 	renderer.update_road_preview([])
 	renderer.update_road_guides([])
@@ -675,12 +696,114 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 	cam.cancel_drags()
 	renderer.hide_ghost()
 	renderer.hide_brush()
+	renderer.hide_marquee_box()
 	renderer.clear_hover(sim)
 	hud.hide_tooltip()
 	# Zoning grid visible whenever placing roads/zones (like classic city builders)
 	var show_grid := _tool == "zone" or _tool == "road" or _tool == "prefab" or renderer.get_info_mode() == "zoning"
 	renderer.set_zones_visible(show_grid, sim)
 	renderer.set_district_overlay(_tool == "district", sim)
+	_sync_touch_context()
+
+func _is_touch_placement() -> bool:
+	return (_pointer_is_touch or is_mobile()) and (_tool in ["build", "prefab", "complex", "newtown", "relocate"])
+
+func _sync_touch_context() -> void:
+	if hud == null:
+		return
+	var can_ok := false
+	var ok_tip := "배치 확정"
+	if _line_id >= 0:
+		can_ok = true
+		ok_tip = "노선 완성"
+	elif _staged_active:
+		can_ok = true
+		ok_tip = "이 위치에 배치 확정"
+	elif _tool == "road" and _draw_has_start:
+		can_ok = true
+		ok_tip = "도로 건설 확정"
+	hud.set_touch_context(can_ok, ok_tip, _sample_h_armed)
+
+func _on_touch_pan_toggled(on: bool) -> void:
+	_touch_pan_mode = on
+	_end_drag_action()
+	cam.allow_left_pan = (_tool == "inspect") or _touch_pan_mode
+	cam.cancel_drags()
+	if _touch_pan_mode:
+		hud.toast("카메라 이동 모드 — 한 손가락으로 이동 (✥ 다시 눌러 작업 복귀)")
+	else:
+		hud.toast("작업 모드로 복귀")
+
+func _on_touch_elev_cycled() -> void:
+	var order := [0, 1, -1]
+	var idx := order.find(_elev)
+	_elev = order[(idx + 1) % order.size()]
+	hud.set_elev(_elev)
+	hud.toast("도로 높이: %s" % RoadNetwork.ELEV_NAMES[_elev])
+
+func _on_touch_sample_h() -> void:
+	_sample_h_armed = not _sample_h_armed
+	_sync_touch_context()
+	if _sample_h_armed:
+		hud.toast("기준 고도를 가져올 지면을 탭하세요")
+
+func _on_touch_confirm() -> void:
+	if _busy:
+		return
+	if _line_id >= 0:
+		_finish_line()
+		_sync_touch_context()
+		return
+	if _staged_active and _staged_pos.is_finite():
+		_execute_placement(_staged_pos)
+		return
+	if _tool == "road" and _draw_has_start:
+		_road_click()
+		_sync_touch_context()
+
+func _execute_placement(pos: Vector3) -> void:
+	var placed := false
+	match _tool:
+		"prefab":
+			var pk := _sub
+			var py := _build_yaw
+			var psp: Dictionary = CitySimulation.ROAD_PREFABS.get(pk, {})
+			var rad: float = float(psp.get("radius", 60.0)) + 30.0
+			placed = bool(undo.single("%s 건설" % str(psp.get("name", pk)), _rect_at(pos, rad), func(): return sim.place_road_prefab(pk, pos, py)))
+			renderer.update_road_preview([])
+		"build":
+			var bt := _sub
+			var by := _build_yaw
+			var sp: Dictionary = CitySimulation.BUILDING_SPECS[bt]
+			var bres = undo.single("%s 건설" % sp["name"], _rect_at(pos, maxf(float(sp["w"]), float(sp["d"])) + 40.0), func(): return sim.place_service(bt, pos, by), true)
+			placed = (bres is Dictionary and not (bres as Dictionary).is_empty()) or (bres is bool and bool(bres))
+		"relocate":
+			var rbid := _relocate_bid
+			var rb := sim.get_building(rbid)
+			if not rb.is_empty():
+				var by := _build_yaw
+				var sp: Dictionary = CitySimulation.BUILDING_SPECS[rb["type"]]
+				var r_pad := maxf(float(rb["w"]), float(rb["d"])) + 40.0
+				var area := _rect_at(rb["pos"], r_pad).merge(_rect_at(pos, r_pad))
+				var moved: bool = undo.single("%s 이전" % sp["name"], area, func(): return sim.relocate_building(rbid, pos, by), true)
+				placed = moved
+				if moved:
+					hud.reset_tools()
+		"complex":
+			var cz := _sub
+			var cy := _build_yaw
+			var cres = undo.single("아파트 단지 계획", _rect_at(pos, 130.0), func(): return sim.place_complex(cz, pos, cy))
+			placed = (cres is Dictionary and not (cres as Dictionary).is_empty()) or (cres is bool and bool(cres))
+		"newtown":
+			placed = sim.build_new_town(pos, _build_yaw)
+			if placed:
+				renderer.update_road_preview([])
+	if placed:
+		_staged_active = false
+		_staged_pos = Vector3.INF
+		renderer.hide_ghost()
+	_after_undoable()
+	_sync_touch_context()
 
 func _is_line_tool() -> bool:
 	return _tool == "metro" or _tool == "bus"
@@ -695,6 +818,7 @@ func _finish_line() -> void:
 	_line_id = -1
 	renderer.update_road_preview([])
 	renderer.rebuild_transit(sim)
+	_sync_touch_context()
 
 func _line_click(pos: Vector3) -> void:
 	if _tool == "metro":
@@ -718,6 +842,7 @@ func _line_click(pos: Vector3) -> void:
 				sim.bus_delete_line(_line_id)
 				_line_id = -1
 	renderer.rebuild_transit(sim)
+	_sync_touch_context()
 
 func _delete_line_at(pos: Vector3) -> void:
 	var st := sim.find_station_near(pos, 30.0)
@@ -742,6 +867,7 @@ func _update_line_hover() -> void:
 			last = l["stops"][l["stops"].size() - 1]
 	var cursor := _hover_world
 	var tip := ""
+	var touch_mode := _pointer_is_touch or is_mobile()
 	if _tool == "metro":
 		var st := sim.find_station_near(_hover_world)
 		if not st.is_empty():
@@ -759,18 +885,21 @@ func _update_line_hover() -> void:
 		if last != Vector3.INF:
 			var dist := Vector2(last.x - cursor.x, last.z - cursor.z).length()
 			tip += "\n선로 %dm · ₩%s" % [int(dist), SkylinesHUD._fmt_num(sim.metro_track_cost(last, cursor))]
-		hud.show_tooltip("%s\n%s\n클릭: 역 추가 · 우클릭/Esc: 노선 완성" % [head, tip], _mouse_pos)
+		if not touch_mode:
+			hud.show_tooltip("%s\n%s\n클릭: 역 추가 · 우클릭/Esc: 노선 완성" % [head, tip], _mouse_pos)
 	else:
 		var sn := sim.snap_bus_stop(_hover_world)
 		renderer.hide_ghost()
 		if sn.is_empty():
 			renderer.show_snap_marker(Vector3.ZERO, false)
-			hud.show_tooltip("보도가 있는 도로 위를 클릭해 정류장을 추가하세요", _mouse_pos)
+			if not touch_mode:
+				hud.show_tooltip("보도가 있는 도로 위를 클릭해 정류장을 추가하세요", _mouse_pos)
 		else:
 			cursor = sn["road_pos"]
 			renderer.show_snap_marker(sn["pos"], true)
 			var head := ("%s · 정류장 %d곳" % [l["name"], (l["stops"] as Array).size()]) if not l.is_empty() else "새 버스 노선"
-			hud.show_tooltip("%s\n클릭: 정류장 추가 · 우클릭/Esc: 노선 완성 (순환 운행)" % head, _mouse_pos)
+			if not touch_mode:
+				hud.show_tooltip("%s\n클릭: 정류장 추가 · 우클릭/Esc: 노선 완성 (순환 운행)" % head, _mouse_pos)
 	if last != Vector3.INF and cursor != Vector3.INF:
 		var pts: Array[Vector3] = []
 		for i in range(12):
@@ -789,6 +918,10 @@ func _cancel_draw() -> void:
 	_draw_has_mid = false
 	_painting = 0
 	_bulldozing = false
+	_marquee_active = false
+	_staged_active = false
+	_staged_pos = Vector3.INF
+	_sample_h_armed = false
 	if undo != null and undo.is_open():
 		undo.commit()
 		_after_undoable()
@@ -796,6 +929,8 @@ func _cancel_draw() -> void:
 		renderer.update_road_preview([])
 		renderer.update_road_guides([])
 		renderer.show_snap_marker(Vector3.ZERO, false)
+		renderer.hide_marquee_box()
+	_sync_touch_context()
 
 func _process(delta: float) -> void:
 	if TerrainField.tex_dirty:
@@ -1058,35 +1193,64 @@ func _update_hover() -> void:
 			tip += "\n소유 %d / 최대 %d칸 · 고도 %dm" % [sim.owned_tiles.size(), sim.max_tiles(), int(TerrainField.sample_height(mh["pos"].x, mh["pos"].z))]
 			hud.show_tooltip(tip, _mouse_pos)
 		return
-	if over_ui:
-		_hover_valid = false
+	if _touch_pan_mode and _tool != "inspect":
 		renderer.hide_ghost()
 		renderer.hide_brush()
-		if _tool != "inspect":
-			hud.hide_tooltip()
+		renderer.hide_marquee_box()
+		hud.hide_tooltip()
 		return
-	var hit := _raycast_ground(_mouse_pos)
-	_hover_valid = hit["hit"]
-	if not _hover_valid:
-		return
-	_hover_world = hit["pos"]
+	if _staged_active and _tool in ["build", "prefab", "complex", "newtown", "relocate"] and _staged_pos.is_finite():
+		_hover_valid = true
+		_hover_world = _staged_pos
+	else:
+		if over_ui:
+			_hover_valid = false
+			renderer.hide_ghost()
+			renderer.hide_brush()
+			if _tool != "inspect":
+				hud.hide_tooltip()
+			return
+		var hit := _raycast_ground(_mouse_pos)
+		_hover_valid = hit["hit"]
+		if not _hover_valid:
+			return
+		_hover_world = hit["pos"]
 	match _tool:
 		"road":
 			_update_road_hover()
 		"zone":
 			var r := _brush_radius()
-			var zc: Color = Color(1, 0.4, 0.35, 0.9) if _sub == "0" else ZoneGrid.ZONE_INFO.get(int(_sub), {"color": Color.WHITE})["color"]
-			if _brush == "fill":
+			var dezone_now := (_marquee_active and _marquee_dezone) or _painting < 0 or _sub == "0"
+			var zc: Color = Color(1, 0.4, 0.35, 0.9) if dezone_now else ZoneGrid.ZONE_INFO.get(int(_sub), {"color": Color.WHITE})["color"]
+			if _brush == "marquee":
+				if _marquee_active and _marquee_start.is_finite():
+					_marquee_end = _hover_world
+					renderer.hide_brush()
+					renderer.show_marquee_box(_marquee_start, _marquee_end, zc)
+					var bw := int(absf(_marquee_end.x - _marquee_start.x))
+					var bd := int(absf(_marquee_end.z - _marquee_start.z))
+					var act_lbl := "해제 영역" if dezone_now else "지정 영역"
+					hud.show_tooltip("%s %dm × %dm" % [act_lbl, bw, bd], _mouse_pos)
+				else:
+					renderer.hide_marquee_box()
+					renderer.show_brush(_hover_world, 6.0, zc)
+					if not _pointer_is_touch and not is_mobile():
+						hud.show_tooltip("사각형 드래그: 영역 지정 (우클릭 드래그: 해제)", _mouse_pos)
+					else:
+						hud.hide_tooltip()
+			elif _brush == "fill":
+				renderer.hide_marquee_box()
 				var c := sim.zones.cell_at(_hover_world)
 				renderer.show_brush(_hover_world, 6.0, zc)
-				if not _pointer_is_touch:
+				if not _pointer_is_touch and not is_mobile():
 					hud.show_tooltip("블록 채우기: 클릭·드래그" if not c.is_empty() else "도로변 격자 위에서 클릭·드래그", _mouse_pos)
 				else:
 					hud.hide_tooltip()
 			else:
+				renderer.hide_marquee_box()
 				renderer.show_brush(_hover_world, r, zc)
 				hud.hide_tooltip()
-			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
+			if _brush != "marquee" and _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
 				_paint_zone_stroke(_hover_world)
 		"uline":
 			var kname: String = UtilityNet.KINDS[_sub]["name"]
@@ -1356,6 +1520,29 @@ func _paint_tree_stroke(target: Vector3) -> void:
 	_last_paint_pos = target
 
 func _end_drag_action() -> void:
+	if _marquee_active:
+		var a := _marquee_start
+		var b := _marquee_end if _marquee_end.is_finite() else _marquee_start
+		var dezone := _marquee_dezone
+		_marquee_active = false
+		_marquee_dezone = false
+		_marquee_start = Vector3.INF
+		_marquee_end = Vector3.INF
+		renderer.hide_marquee_box()
+		if a.is_finite():
+			var z := 0 if dezone else int(_sub)
+			var dx := absf(b.x - a.x)
+			var dz := absf(b.z - a.z)
+			if dx < 4.0 and dz < 4.0:
+				var r := 10.0
+				undo.single("용도지역 해제" if z == 0 else "용도지역 지정", _rect_at(a, r + 4.0), func(): sim.paint_zone(a, r, z))
+				audio.play("zone", 0.08)
+			else:
+				var rect := Rect2(minf(a.x, b.x), minf(a.z, b.z), dx, dz).grow(8.0)
+				var cnt: int = int(undo.single("용도지역 해제" if z == 0 else "용도지역 지정", rect, func(): return sim.paint_zone_rect(a, b, z)))
+				if cnt > 0:
+					audio.play("zone", 0.08)
+			_after_undoable()
 	var was_active := _painting != 0 or _tf_active or _bulldozing
 	_painting = 0
 	_tf_active = false
@@ -1365,16 +1552,24 @@ func _end_drag_action() -> void:
 		_after_undoable()
 
 func _drag_step_at(screen_pos: Vector2) -> void:
-	if _map_mode or hud.is_pointer_over_ui(screen_pos):
+	if _map_mode or _touch_pan_mode or hud.is_pointer_over_ui(screen_pos):
 		return
 	var hit := _raycast_ground(screen_pos)
 	if not hit["hit"]:
 		return
 	_hover_valid = true
 	_hover_world = hit["pos"]
+	if _staged_active and _is_touch_placement():
+		_staged_pos = _hover_world
+		return
 	match _tool:
 		"zone":
-			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
+			if _brush == "marquee" and _marquee_active:
+				_marquee_end = _hover_world
+				var dezone_now := _marquee_dezone or _sub == "0"
+				var zc: Color = Color(1, 0.4, 0.35, 0.9) if dezone_now else ZoneGrid.ZONE_INFO.get(int(_sub), {"color": Color.WHITE})["color"]
+				renderer.show_marquee_box(_marquee_start, _marquee_end, zc)
+			elif _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
 				_paint_zone_stroke(_hover_world)
 		"district":
 			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
@@ -1411,9 +1606,22 @@ func _update_road_hover() -> void:
 	var cursor: Vector3 = sn["pos"]
 	renderer.show_snap_marker(cursor, true)
 	var lvl_s := "" if _elev == 0 else " · %s" % RoadNetwork.ELEV_NAMES[_elev]
+	var touch_mode := _pointer_is_touch or is_mobile()
 	if not _draw_has_start:
 		renderer.update_road_guides([])
-		hud.show_tooltip("%s%s\n클릭: 시작점%s\nPage Up/Down: 고가·지상·터널" % [RoadNetwork.ROAD_SPECS[_road_type]["name"], lvl_s, " (교차로 연결)" if sn["snapped"] else ""], _mouse_pos)
+		if not touch_mode:
+			var mode_s := " (격자 블록 시작 모서리)" if _grid_road else (" (교차로 연결)" if sn["snapped"] else "")
+			hud.show_tooltip("%s%s\n클릭: 시작점%s\nPage Up/Down: 고가·지상·터널" % [RoadNetwork.ROAD_SPECS[_road_type]["name"], lvl_s, mode_s], _mouse_pos)
+		else:
+			hud.hide_tooltip()
+		return
+	if _grid_road:
+		renderer.update_road_guides([])
+		var plan := sim.plan_road_grid(_draw_start, cursor, _road_type, _elev)
+		renderer.update_prefab_preview(plan["polylines"], bool(plan["valid"]))
+		var g_hint := "탭·✓ 버튼: 격자 건설" if touch_mode else "클릭: 격자 건설 · 우클릭/Esc: 취소"
+		var g_err := ("\n✖ " + str(plan["reason"])) if not bool(plan["valid"]) else ""
+		hud.show_tooltip("격자 블록 %d×%d (%dm×%dm) · ₩%s%s\n%s" % [int(plan["nx"]), int(plan["nz"]), int(plan["w"]), int(plan["d"]), SkylinesHUD._fmt_num(int(plan["cost"])), g_err, g_hint], _mouse_pos)
 		return
 	# Straight roads: 90°/180°/parallel guide snap first, else 5° & cell-length snap (Shift = free angle)
 	var guide_tag := ""
@@ -1465,9 +1673,13 @@ func _update_road_hover() -> void:
 	var ok: bool = sim.state["treasury"] >= cost and sim.is_road_unlocked(_road_type)
 	renderer.update_road_preview(pts, RoadNetwork.half_total_width(_road_type), ok)
 	var length := RoadNetwork.estimate_length(p0, c[0], c[1], p3, 16)
-	var hint := "클릭: 곡률점 지정" if (_curved and not _draw_has_mid) else "클릭: 건설 · 우클릭/Esc: 취소 · Shift: 자유각"
+	var hint := ""
+	if touch_mode:
+		hint = "탭: 곡률점 지정" if (_curved and not _draw_has_mid) else "탭·✓ 버튼: 건설 · ✕: 취소"
+	else:
+		hint = "클릭: 곡률점 지정" if (_curved and not _draw_has_mid) else "클릭: 건설 · 우클릭/Esc: 취소 · Shift: 자유각"
 	if _elev == 0 and max_rise > 22.0:
-		hint += "\n산을 넘습니다 — Page Down: 터널"
+		hint += "\n산을 넘습니다 — %s" % ("우측 높이 버튼으로 터널 전환" if touch_mode else "Page Down: 터널")
 	hud.show_tooltip("%s%s · 길이 %dm%s · ₩%s%s\n%s" % [RoadNetwork.ROAD_SPECS[_road_type]["name"], lvl_s, int(length), guide_tag, SkylinesHUD._fmt_num(cost), "" if ok else " (자금 부족)", hint], _mouse_pos)
 
 # Esc, the touch "cancel" button and Android back: undo the innermost thing that is open
@@ -1476,6 +1688,12 @@ func _cancel_action() -> bool:
 		_set_map_mode(false)
 	elif _line_id >= 0:
 		_finish_line()
+	elif _staged_active:
+		_staged_active = false
+		_staged_pos = Vector3.INF
+		renderer.hide_ghost()
+		renderer.update_road_preview([])
+		_sync_touch_context()
 	elif _draw_has_start:
 		_cancel_draw()
 	elif hud.close_panels():
@@ -1516,7 +1734,7 @@ func _input(event: InputEvent) -> void:
 				_end_drag_action()
 	elif event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event
-		if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
+		if not mb.pressed and (mb.button_index == MOUSE_BUTTON_LEFT or (mb.button_index == MOUSE_BUTTON_RIGHT and _marquee_active and _marquee_dezone)):
 			_end_drag_action()
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -1545,7 +1763,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _active_touch_idx < 0 or sd.index == _active_touch_idx:
 			_active_touch_idx = sd.index
 			_mouse_pos = sd.position
-			if _painting != 0 or _bulldozing:
+			if not _touch_pan_mode and (_painting != 0 or _bulldozing or _marquee_active or (_staged_active and _is_touch_placement())):
 				_drag_step_at(_mouse_pos)
 		return
 	if event is InputEventMouseMotion:
@@ -1553,7 +1771,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		_pointer_is_touch = (mm.device == InputEvent.DEVICE_ID_EMULATION)
 		_has_pointer_pos = true
 		_mouse_pos = mm.position
-		if _painting != 0 or _bulldozing:
+		if not _touch_pan_mode and (_painting != 0 or _bulldozing or _marquee_active or (_staged_active and _is_touch_placement())):
 			if not cam.is_multi_touching:
 				_drag_step_at(_mouse_pos)
 		return
@@ -1597,6 +1815,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_end_drag_action()
 		if cam.is_multi_touching:
 			return
+		if _touch_pan_mode and _tool != "inspect":
+			return
 		if hud.is_pointer_over_ui(mb.position):
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
@@ -1613,14 +1833,25 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif _is_line_tool() and mb.pressed:
 				_finish_line()
 			elif _tool == "zone":
-				_painting = -1 if mb.pressed else 0
-				if mb.pressed:
-					var hit := _raycast_ground(mb.position)
-					if hit["hit"]:
-						_paint_at(hit["pos"])
+				if _brush == "marquee":
+					if mb.pressed:
+						var hit := _raycast_ground(mb.position)
+						if hit["hit"]:
+							_marquee_active = true
+							_marquee_dezone = true
+							_marquee_start = hit["pos"]
+							_marquee_end = hit["pos"]
+					else:
+						_end_drag_action()
 				else:
-					undo.commit()
-					_after_undoable()
+					_painting = -1 if mb.pressed else 0
+					if mb.pressed:
+						var hit := _raycast_ground(mb.position)
+						if hit["hit"]:
+							_paint_at(hit["pos"])
+					else:
+						undo.commit()
+						_after_undoable()
 			return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
@@ -1665,47 +1896,44 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		_hover_world = hit["pos"]
 		_hover_valid = true
+		if _sample_h_armed and _tool == "terraform" and _sub == "flatten":
+			_tf_target_h = TerrainField.sample_height(hit["pos"].x, hit["pos"].z)
+			_tf_has_target = true
+			_sample_h_armed = false
+			_sync_touch_context()
+			hud.toast("평탄화 기준 고도: %.1fm" % _tf_target_h)
+			return
 		if _map_mode:
 			_map_click(hit["pos"])
+			return
+		if _is_touch_placement():
+			if _staged_active and _staged_pos.is_finite():
+				var staged_sp := cam.unproject_position(_staged_pos)
+				if staged_sp.distance_to(mb.position) <= 28.0:
+					_execute_placement(_staged_pos)
+					return
+			_staged_active = true
+			_staged_pos = hit["pos"]
+			_sync_touch_context()
+			if not _staged_hint_shown:
+				_staged_hint_shown = true
+				hud.toast("미리보기 위치 조정 후 우측 ✓ 버튼(또는 재탭)으로 확정")
 			return
 		match _tool:
 			"road":
 				_update_road_hover()
 				_road_click()
-			"prefab":
-				var pk := _sub
-				var pp: Vector3 = hit["pos"]
-				var py := _build_yaw
-				var psp: Dictionary = CitySimulation.ROAD_PREFABS.get(pk, {})
-				var rad: float = float(psp.get("radius", 60.0)) + 30.0
-				undo.single("%s 건설" % str(psp.get("name", pk)), _rect_at(pp, rad), func(): return sim.place_road_prefab(pk, pp, py))
-				renderer.update_road_preview([])
+			"prefab", "build", "relocate", "complex", "newtown":
+				_execute_placement(hit["pos"])
 			"zone":
-				_painting = 1
-				_paint_at(hit["pos"])
-			"build":
-				var bt := _sub
-				var bp: Vector3 = hit["pos"]
-				var by := _build_yaw
-				var sp: Dictionary = CitySimulation.BUILDING_SPECS[bt]
-				undo.single("%s 건설" % sp["name"], _rect_at(bp, maxf(float(sp["w"]), float(sp["d"])) + 40.0), func(): return sim.place_service(bt, bp, by), true)
-			"relocate":
-				var rbid := _relocate_bid
-				var rb := sim.get_building(rbid)
-				if not rb.is_empty():
-					var bp: Vector3 = hit["pos"]
-					var by := _build_yaw
-					var sp: Dictionary = CitySimulation.BUILDING_SPECS[rb["type"]]
-					var r_pad := maxf(float(rb["w"]), float(rb["d"])) + 40.0
-					var area := _rect_at(rb["pos"], r_pad).merge(_rect_at(bp, r_pad))
-					var moved: bool = undo.single("%s 이전" % sp["name"], area, func(): return sim.relocate_building(rbid, bp, by), true)
-					if moved:
-						hud.reset_tools()
-			"complex":
-				var cz := _sub
-				var cp: Vector3 = hit["pos"]
-				var cy := _build_yaw
-				undo.single("아파트 단지 계획", _rect_at(cp, 130.0), func(): return sim.place_complex(cz, cp, cy))
+				if _brush == "marquee":
+					_marquee_active = true
+					_marquee_dezone = false
+					_marquee_start = hit["pos"]
+					_marquee_end = hit["pos"]
+				else:
+					_painting = 1
+					_paint_at(hit["pos"])
 			"redevelop":
 				sim.redevelop_at(hit["pos"], REDEVELOP_R)
 			"uline":
@@ -1752,9 +1980,6 @@ func _unhandled_input(event: InputEvent) -> void:
 						_quay_a = hit["pos"]
 						audio.play("build")
 						renderer.update_road_preview([])
-			"newtown":
-				if sim.build_new_town(hit["pos"], _build_yaw):
-					renderer.update_road_preview([])
 			"metro", "bus":
 				_line_click(hit["pos"])
 			"transit_delete":
@@ -1816,9 +2041,25 @@ func _road_click() -> void:
 		_draw_start = _snap_road_point(pos)["pos"]
 		_draw_has_start = true
 		_draw_has_mid = false
+		_sync_touch_context()
+	elif _grid_road:
+		var a := _draw_start
+		var rt := _road_type
+		var ev := _elev
+		var plan := sim.plan_road_grid(a, pos, rt, ev)
+		if bool(plan["valid"]):
+			var rr: Rect2 = plan["rect"]
+			undo.single("격자 블록 도로 건설", rr.grow(60.0), func(): return sim.build_road_grid(a, pos, rt, ev))
+			_after_undoable()
+			_draw_has_start = false
+			renderer.update_road_preview([])
+			_sync_touch_context()
+		elif str(plan["reason"]) != "":
+			hud.toast(str(plan["reason"]))
 	elif _curved and not _draw_has_mid:
 		_draw_mid = pos
 		_draw_has_mid = true
+		_sync_touch_context()
 	else:
 		var mid = _draw_mid if (_curved and _draw_has_mid) else null
 		var a := _draw_start
@@ -1833,6 +2074,7 @@ func _road_click() -> void:
 			_draw_start = _snap_road_point(pos)["pos"]
 		_draw_has_mid = false
 		renderer.update_road_preview([])
+		_sync_touch_context()
 
 # One effect per recorded player action
 func _on_action_sound(label: String, new_segs: int, new_blds: int) -> void:
@@ -3244,6 +3486,36 @@ func _parse_cli_screenshot_args() -> void:
 				hud.set_sim_minimized(true)
 				cam.target = Vector3(TerrainField.WORLD_CENTER - 120.0, 24.0, TerrainField.WORLD_CENTER)
 				cam.yaw_deg = 20.0; cam.pitch_deg = 66.0; cam.distance = 1220.0
+				_speed_mult = 0.0
+			"--preset=mobile_v123_marquee":
+				hud._select_category("zoning")
+				hud._brush = "marquee"
+				hud._refresh_opts()
+				_brush = "marquee"
+				_sub = "1"
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 130.0, 24.0, TerrainField.WORLD_CENTER + 40.0)
+				cam.yaw_deg = 24.0; cam.pitch_deg = 48.0; cam.distance = 440.0
+				cam.snap_immediately()
+				_marquee_active = true
+				_marquee_dezone = false
+				_marquee_start = Vector3(TerrainField.WORLD_CENTER - 220.0, 22.0, TerrainField.WORLD_CENTER - 80.0)
+				_marquee_end = Vector3(TerrainField.WORLD_CENTER - 70.0, 22.0, TerrainField.WORLD_CENTER + 10.0)
+				_shot_hover = _marquee_end
+				_speed_mult = 0.0
+			"--preset=mobile_v123_grid":
+				hud._select_category("roads")
+				hud._grid_road = true
+				hud._curved = false
+				hud._refresh_opts()
+				_grid_road = true
+				_curved = false
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 320.0, 24.0, TerrainField.WORLD_CENTER + 160.0)
+				cam.yaw_deg = 22.0; cam.pitch_deg = 52.0; cam.distance = 520.0
+				cam.snap_immediately()
+				_draw_has_start = true
+				_draw_start = Vector3(TerrainField.WORLD_CENTER - 460.0, 22.0, TerrainField.WORLD_CENTER + 40.0)
+				_shot_hover = Vector3(TerrainField.WORLD_CENTER - 240.0, 22.0, TerrainField.WORLD_CENTER + 170.0)
+				_sync_touch_context()
 				_speed_mult = 0.0
 			"--preset=budget":
 				sim.set_budget("power", 0.8)
