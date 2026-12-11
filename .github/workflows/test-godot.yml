@@ -38,15 +38,20 @@ jobs:
         run: |
           set -o pipefail
           G="/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
-          timeout 600 "$G" --headless --path godot --editor --quit 2>&1 | tee /tmp/import.log
+          timeout 600 "$G" --headless --path godot --import 2>&1 | tee /tmp/import.log
           if grep -E "SCRIPT ERROR|Parse Error" /tmp/import.log; then
             echo "::error::GDScript parse errors"
             exit 1
           fi
+          test -s godot/.godot/global_script_class_cache.cfg
 
       - name: Run regression checks
         run: |
           set -o pipefail
           G="/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
-          timeout 900 "$G" --headless --path godot -s res://tools/ci_checks.gd 2>&1 | tee /tmp/checks.log | grep -E "^(PASS|FAIL|CI|FAILED)"
+          if ! timeout 900 "$G" --headless --path godot -s res://tools/ci_checks.gd > /tmp/checks.log 2>&1; then
+            tail -n 60 /tmp/checks.log
+            exit 1
+          fi
+          grep -E "^(PASS|FAIL|CI|FAILED)" /tmp/checks.log
           grep -q "^CI .* 0 failed" /tmp/checks.log
