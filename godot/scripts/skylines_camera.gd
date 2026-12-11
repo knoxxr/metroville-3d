@@ -78,10 +78,28 @@ func _zoom_at(screen_pos: Vector2, factor: float) -> void:
 		target += shift
 	distance = new_dist
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		cancel_drags()
+
+func _input(event: InputEvent) -> void:
+	# Always release lifted/canceled touches even if a HUD control consumed the event,
+	# otherwise an orphan touch entry leaves is_multi_touching stuck true on mobile.
+	if event is InputEventScreenTouch:
+		var st: InputEventScreenTouch = event
+		if not st.pressed or st.canceled:
+			_touches.erase(st.index)
+			if _touches.size() < 2:
+				_prev_pinch_dist = 0.0
+				if is_multi_touching:
+					left_drag_moved_px = 999.0
+			if _touches.is_empty():
+				is_multi_touching = false
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		var st: InputEventScreenTouch = event
-		if st.pressed:
+		if st.pressed and not st.canceled:
 			_touches[st.index] = st.position
 			if _touches.size() >= 2:
 				is_multi_touching = true
@@ -92,18 +110,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				var p1: Vector2 = _touches[ks[1]]
 				_prev_pinch_dist = p0.distance_to(p1)
 				_prev_two_center = (p0 + p1) * 0.5
-		else:
-			_touches.erase(st.index)
-			if _touches.size() < 2:
-				_prev_pinch_dist = 0.0
-				if is_multi_touching:
-					left_drag_moved_px = 999.0
-			if _touches.is_empty():
-				is_multi_touching = false
 		return
 	elif event is InputEventScreenDrag:
 		var sd: InputEventScreenDrag = event
-		_touches[sd.index] = sd.position
+		if _touches.has(sd.index) or _touches.is_empty():
+			_touches[sd.index] = sd.position
 		if _touches.size() >= 2:
 			is_multi_touching = true
 			_dragging_pan = false
@@ -164,6 +175,10 @@ func _unhandled_input(event: InputEvent) -> void:
 func cancel_drags() -> void:
 	_dragging_orbit = false
 	_dragging_pan = false
+	_touches.clear()
+	_prev_pinch_dist = 0.0
+	_prev_two_center = Vector2.ZERO
+	is_multi_touching = false
 
 func _process(delta: float) -> void:
 	var h := 0.0

@@ -62,6 +62,9 @@ var _painting: int = 0          # 0 none, 1 paint, -1 dezone
 var _bulldozing: bool = false
 var _last_paint_pos := Vector3(INF, 0, INF)
 var _mouse_pos := Vector2.ZERO
+var _pointer_is_touch: bool = false
+var _has_pointer_pos: bool = false
+var _active_touch_idx: int = -1
 var _hover_world := Vector3.ZERO
 var _hover_valid: bool = false
 
@@ -1030,9 +1033,12 @@ func _prof_geo(n: Node, c: Dictionary) -> void:
 		_prof_geo(ch, c)
 
 func _update_hover() -> void:
-	_mouse_pos = get_viewport().get_mouse_position()
 	if _shot_hover != Vector3.INF:
 		_mouse_pos = cam.unproject_position(_shot_hover)
+	elif (not _pointer_is_touch and not is_mobile()) or not _has_pointer_pos:
+		# On Android/touchscreens get_viewport().get_mouse_position() stays frozen at the
+		# viewport center during InputEventScreenDrag, so never overwrite live touch coords.
+		_mouse_pos = get_viewport().get_mouse_position()
 	var over_ui := hud.is_pointer_over_ui(_mouse_pos)
 	if _map_mode:
 		renderer.hide_ghost()
@@ -1073,12 +1079,15 @@ func _update_hover() -> void:
 			if _brush == "fill":
 				var c := sim.zones.cell_at(_hover_world)
 				renderer.show_brush(_hover_world, 6.0, zc)
-				hud.show_tooltip("블록 채우기: 클릭" if not c.is_empty() else "도로변 격자 위에서 클릭", _mouse_pos)
+				if not _pointer_is_touch:
+					hud.show_tooltip("블록 채우기: 클릭·드래그" if not c.is_empty() else "도로변 격자 위에서 클릭·드래그", _mouse_pos)
+				else:
+					hud.hide_tooltip()
 			else:
 				renderer.show_brush(_hover_world, r, zc)
 				hud.hide_tooltip()
 			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
-				_paint_at(_hover_world)
+				_paint_zone_stroke(_hover_world)
 		"uline":
 			var kname: String = UtilityNet.KINDS[_sub]["name"]
 			var col := Color(0.98, 0.82, 0.25, 0.9) if _sub == "power" else Color(0.35, 0.75, 1.0, 0.9)
@@ -1105,8 +1114,7 @@ func _update_hover() -> void:
 			else:
 				hud.show_tooltip("빈 땅: 클릭·드래그해 새 지구 만들기", _mouse_pos)
 			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
-				_last_paint_pos = _hover_world
-				sim.paint_district(_hover_world, DISTRICT_R, 0 if _sub == "erase" else _district_paint_id)
+				_paint_district_stroke(_hover_world)
 		"terraform":
 			var tf_col := Color(0.55, 0.90, 0.45, 0.9)
 			var tf_name := "지형 올리기"
@@ -1129,8 +1137,7 @@ func _update_hover() -> void:
 			var t_label: String = "나무 지우기 (심은 나무 + 자연림)" if _sub == "erase" else (str(t_names[clampi(int(_sub), 0, 2)]) + " 심기 · ₩%d/그루" % CitySimulation.TREE_COST)
 			hud.show_tooltip("%s · 반경 %dm\n클릭·드래그: 적용" % [t_label, int(_land_brush_r)], _mouse_pos)
 			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > maxf(8.0, _land_brush_r * 0.35):
-				_last_paint_pos = _hover_world
-				_apply_tree_brush(_hover_world)
+				_paint_tree_stroke(_hover_world)
 		"quay":
 			if _quay_a == Vector3.INF:
 				renderer.show_snap_marker(_hover_world, true)
@@ -1274,20 +1281,120 @@ func _brush_radius() -> float:
 	return 11.0 if _brush == "small" else 26.0
 
 func _paint_at(pos: Vector3) -> void:
-	audio.play("zone", 0.08)
 	_last_paint_pos = pos
 	var z := 0 if _painting < 0 else int(_sub)
-	if not undo.is_open():
-		undo.begin("용도지역 해제" if z == 0 else "용도지역 지정")
 	if _brush == "fill":
-		var fr := _rect_at(pos, 140.0)
 		var fc := sim.zones.cell_at(pos)
-		if not fc.is_empty() and sim.roads.segments.has(int(fc["seg_id"])):
-			fr = fr.merge((sim.roads.segments[int(fc["seg_id"])]["aabb"] as Rect2).grow(48.0))
+		if fc.is_empty():
+			return
+		var seg_id: int = int(fc["seg_id"])
+		var side: int = int(fc["side"])
+		var needs_change := false
+		for cid in sim.zones.seg_cells.get(seg_id, []):
+			var c: Dictionary = sim.zones.cells[cid]
+			if int(c["side"]) == side and int(c["zone"]) != z:
+				needs_change = true
+				break
+		if not needs_change:
+			return
+		audio.play("zone", 0.08)
+		if not undo.is_open():
+			undo.begin("용도지역 해제" if z == 0 else "용도지역 지정")
+		var fr := _rect_at(pos, 140.0)
+		if sim.roads.segments.has(seg_id):
+			fr = fr.merge((sim.roads.segments[seg_id]["aabb"] as Rect2).grow(48.0))
 		undo.act(fr, func(): sim.fill_zone(pos, z))
 	else:
+		audio.play("zone", 0.08)
+		if not undo.is_open():
+			undo.begin("용도지역 해제" if z == 0 else "용도지역 지정")
 		var r := _brush_radius()
 		undo.act(_rect_at(pos, r + 4.0), func(): sim.paint_zone(pos, r, z))
+
+func _paint_zone_stroke(target: Vector3) -> void:
+	if not _last_paint_pos.is_finite():
+		_paint_at(target)
+		return
+	var start := _last_paint_pos
+	var dist := Vector2(target.x - start.x, target.z - start.z).length()
+	var step := 6.0 if _brush == "fill" else maxf(4.0, _brush_radius() * 0.45)
+	var n := clampi(int(ceil(dist / step)), 1, 24)
+	for i in range(1, n + 1):
+		var p := start.lerp(target, float(i) / float(n))
+		p.y = TerrainField.sample_height(p.x, p.z)
+		_paint_at(p)
+
+func _paint_district_stroke(target: Vector3) -> void:
+	var target_id := 0 if _sub == "erase" else _district_paint_id
+	if not _last_paint_pos.is_finite():
+		_last_paint_pos = target
+		sim.paint_district(target, DISTRICT_R, target_id)
+		return
+	var start := _last_paint_pos
+	var dist := Vector2(target.x - start.x, target.z - start.z).length()
+	var step := maxf(12.0, DISTRICT_R * 0.35)
+	var n := clampi(int(ceil(dist / step)), 1, 16)
+	for i in range(1, n + 1):
+		var p := start.lerp(target, float(i) / float(n))
+		p.y = TerrainField.sample_height(p.x, p.z)
+		sim.paint_district(p, DISTRICT_R, target_id)
+	_last_paint_pos = target
+
+func _paint_tree_stroke(target: Vector3) -> void:
+	if not _last_paint_pos.is_finite():
+		_last_paint_pos = target
+		_apply_tree_brush(target)
+		return
+	var start := _last_paint_pos
+	var dist := Vector2(target.x - start.x, target.z - start.z).length()
+	var step := maxf(8.0, _land_brush_r * 0.40)
+	var n := clampi(int(ceil(dist / step)), 1, 12)
+	for i in range(1, n + 1):
+		var p := start.lerp(target, float(i) / float(n))
+		p.y = TerrainField.sample_height(p.x, p.z)
+		_apply_tree_brush(p)
+	_last_paint_pos = target
+
+func _end_drag_action() -> void:
+	var was_active := _painting != 0 or _tf_active or _bulldozing
+	_painting = 0
+	_tf_active = false
+	_bulldozing = false
+	if was_active:
+		undo.commit()
+		_after_undoable()
+
+func _drag_step_at(screen_pos: Vector2) -> void:
+	if _map_mode or hud.is_pointer_over_ui(screen_pos):
+		return
+	var hit := _raycast_ground(screen_pos)
+	if not hit["hit"]:
+		return
+	_hover_valid = true
+	_hover_world = hit["pos"]
+	match _tool:
+		"zone":
+			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
+				_paint_zone_stroke(_hover_world)
+		"district":
+			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > 3.0:
+				_paint_district_stroke(_hover_world)
+		"trees":
+			if _painting != 0 and _hover_world.distance_to(_last_paint_pos) > maxf(8.0, _land_brush_r * 0.35):
+				_paint_tree_stroke(_hover_world)
+		"bulldoze":
+			if _bulldozing:
+				var b := _pick_building(screen_pos)
+				if not b.is_empty():
+					var bid: int = b["id"]
+					undo.act(_rect_at(b["pos"], 30.0), func(): sim.bulldoze_by_id(bid))
+				else:
+					var on := sim.roads.nearest_on_segments(_hover_world, 14.0)
+					if not on.is_empty():
+						var seg_id: int = on["seg_id"]
+						var sg: Dictionary = sim.roads.segments[seg_id]
+						if on["dist"] < RoadNetwork.half_total_width(sg["type"]) + 1.5:
+							undo.act((sg["aabb"] as Rect2).grow(30.0), func(): sim.bulldoze_road(seg_id))
 
 func _snap_road_point(pos: Vector3) -> Dictionary:
 	var near := sim.roads.find_nearest_node(pos, 12.0)
@@ -1392,16 +1499,64 @@ func _notification(what: int) -> void:
 			if not _cancel_action():
 				hud.open_menu()
 		NOTIFICATION_APPLICATION_PAUSED:
+			_active_touch_idx = -1
+			_end_drag_action()
 			# Android may kill a backgrounded app without warning: keep the city safe
 			if not _busy and sim != null:
 				_save_slot(SaveSystem.AUTO, true)
 				_autosave_t = 0.0
 
+func _input(event: InputEvent) -> void:
+	# Finish any active drag stroke even if the finger/button is released over a HUD panel.
+	if event is InputEventScreenTouch:
+		var st: InputEventScreenTouch = event
+		if not st.pressed or st.canceled:
+			if st.index == _active_touch_idx or (cam != null and cam._touches.size() <= 1):
+				_active_touch_idx = -1
+				_end_drag_action()
+	elif event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event
+		if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
+			_end_drag_action()
+
 func _unhandled_input(event: InputEvent) -> void:
 	if _busy:
 		return
+	if event is InputEventScreenTouch:
+		var st: InputEventScreenTouch = event
+		_pointer_is_touch = true
+		_has_pointer_pos = true
+		_mouse_pos = st.position
+		if st.pressed and not st.canceled:
+			if cam.is_multi_touching:
+				_active_touch_idx = -1
+				_end_drag_action()
+			elif _active_touch_idx < 0:
+				_active_touch_idx = st.index
+		return
+	if event is InputEventScreenDrag:
+		var sd: InputEventScreenDrag = event
+		_pointer_is_touch = true
+		_has_pointer_pos = true
+		if cam.is_multi_touching:
+			_active_touch_idx = -1
+			_end_drag_action()
+			return
+		if _active_touch_idx < 0 or sd.index == _active_touch_idx:
+			_active_touch_idx = sd.index
+			_mouse_pos = sd.position
+			if _painting != 0 or _bulldozing:
+				_drag_step_at(_mouse_pos)
+		return
 	if event is InputEventMouseMotion:
-		_mouse_pos = event.position
+		var mm: InputEventMouseMotion = event
+		_pointer_is_touch = (mm.device == InputEvent.DEVICE_ID_EMULATION)
+		_has_pointer_pos = true
+		_mouse_pos = mm.position
+		if _painting != 0 or _bulldozing:
+			if not cam.is_multi_touching:
+				_drag_step_at(_mouse_pos)
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_Z and (event.ctrl_pressed or event.meta_pressed):
 			_undo()
@@ -1435,7 +1590,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event
+		_pointer_is_touch = (mb.device == InputEvent.DEVICE_ID_EMULATION)
+		_has_pointer_pos = true
 		_mouse_pos = mb.position
+		if not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			_end_drag_action()
 		if cam.is_multi_touching:
 			return
 		if hud.is_pointer_over_ui(mb.position):
@@ -1466,11 +1625,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
 		if not mb.pressed:
-			_painting = 0
-			_tf_active = false
-			_bulldozing = false
-			undo.commit()
-			_after_undoable()
+			_end_drag_action()
 			if _tool == "inspect" and cam.left_drag_moved_px < 8.0:
 				if _iso_mode != "":
 					var ih := _raycast_ground(mb.position)
@@ -1508,11 +1663,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		var hit := _raycast_ground(mb.position)
 		if not hit["hit"]:
 			return
+		_hover_world = hit["pos"]
+		_hover_valid = true
 		if _map_mode:
 			_map_click(hit["pos"])
 			return
 		match _tool:
-			"road": _road_click()
+			"road":
+				_update_road_hover()
+				_road_click()
 			"prefab":
 				var pk := _sub
 				var pp: Vector3 = hit["pos"]

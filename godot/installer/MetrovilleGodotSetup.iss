@@ -2,7 +2,7 @@
 ; Packages godot\builds\windows\Metroville3D.exe -> godot\builds\installer\Metroville3D-Setup-Windows-x64.exe
 
 #define MyAppName "Metroville 3D"
-#define MyAppVersion "1.22.0"
+#define MyAppVersion "1.22.1"
 #define MyAppPublisher "Metroville Studio"
 #define MyAppURL "https://github.com/knoxxr/metroville-3d"
 #define MyAppExeName "Metroville3D.exe"
