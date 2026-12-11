@@ -13,6 +13,13 @@ const SECTOR_NAMES := [
 	"서남권", "남부권", "동남권"
 ]
 
+const PERIOD_LABELS := {
+	"daily": "일평균",
+	"am_peak": "출근 첨두 (08:00)",
+	"pm_peak": "퇴근 첨두 (18:00)",
+	"off_peak": "비첨두 (14:00)"
+}
+
 static var _od_cache_sig: String = ""
 static var _od_cache_res: Dictionary = {}
 
@@ -20,9 +27,10 @@ static func invalidate_cache() -> void:
 	_od_cache_sig = ""
 	_od_cache_res = {}
 
-static func od_signature(sim: CitySimulation, max_assigned_pairs: int) -> String:
-	return "%s|%d|%d|%d|%d|%d|%d|%d|%.2f|%d|%d" % [
+static func od_signature(sim: CitySimulation, max_assigned_pairs: int, period: String = "daily") -> String:
+	return "%s|%s|%d|%d|%d|%d|%d|%d|%d|%.2f|%d|%d|%d|%d" % [
 		str(sim.state.get("city_name", "")),
+		period,
 		int(sim.state.get("day", 0)),
 		int(sim.state.get("population", 0)),
 		sim.buildings.size(),
@@ -32,22 +40,29 @@ static func od_signature(sim: CitySimulation, max_assigned_pairs: int) -> String
 		int(sim.state.get("closed_road_sid", -1)),
 		float(sim.state.get("transit_fare", 1.0)),
 		1 if sim.policy("transit_free") else 0,
+		1 if bool(sim.state.get("signal_opt", false)) else 0,
+		1 if bool(sim.state.get("bus_priority", false)) else 0,
 		max_assigned_pairs
 	]
 
-static func compute_od_and_vc(sim: CitySimulation, max_assigned_pairs: int = -1) -> Dictionary:
+static func compute_od_and_vc(sim: CitySimulation, max_assigned_pairs: int = -1, period: String = "daily") -> Dictionary:
+	if not PERIOD_LABELS.has(period):
+		period = "daily"
 	if max_assigned_pairs <= 0:
 		max_assigned_pairs = 18 if OS.has_feature("mobile") else 36
-	var sig := od_signature(sim, max_assigned_pairs)
+	var sig := od_signature(sim, max_assigned_pairs, period)
 	if sig == _od_cache_sig and not _od_cache_res.is_empty():
 		return _od_cache_res
 	var zones := _build_zones(sim)
 	if zones.size() < 2:
 		var empty_res := {
-			"zones": zones, "flows": [], "bottlenecks": [], "seg_vc": {},
+			"period": period, "period_label": str(PERIOD_LABELS[period]),
+			"zones": zones, "flows": [], "bottlenecks": [], "intersections": [], "seg_vc": {},
 			"summary": {
+				"period": period, "period_label": str(PERIOD_LABELS[period]),
 				"total_commuters": 0, "car_share": 0.0, "bus_share": 0.0, "metro_share": 0.0,
-				"avg_commute_min": 0.0, "congested_links": 0, "max_vc": 0.0
+				"avg_commute_min": 0.0, "congested_links": 0, "max_vc": 0.0,
+				"avg_junction_delay_sec": 0.0, "worst_los": "A", "los_counts": {"A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "F": 0}
 			}
 		}
 		_od_cache_sig = sig
@@ -60,27 +75,61 @@ static func compute_od_and_vc(sim: CitySimulation, max_assigned_pairs: int = -1)
 	var fare: float = clampf(float(sim.state.get("transit_fare", 1.0)), 0.5, 2.0)
 	if sim.policy("transit_free"):
 		fare *= 0.25
-	var flow_factor: float = clampf(float(sim.state.get("traffic_flow", 0.85)), 0.25, 1.0)
-	var road_speed_mps: float = 11.5 * (0.45 + 0.55 * flow_factor)
+	var sig_opt := bool(sim.state.get("signal_opt", false))
+	var bus_prio := bool(sim.state.get("bus_priority", false))
 
-	# Gravity distribution
+	# Period-specific demand scaling & directional flow pattern
+	var period_mult := 1.0
+	var peak_factor := 0.25
+	match period:
+		"am_peak":
+			period_mult = 1.0
+			peak_factor = 0.37     # 1.48x directional AM rush concentration
+		"pm_peak":
+			period_mult = 0.98
+			peak_factor = 0.355    # 1.42x directional PM return concentration
+		"off_peak":
+			period_mult = 0.58
+			peak_factor = 0.16     # calm midday traffic
+
+	var flow_factor: float = clampf(float(sim.state.get("traffic_flow", 0.85)), 0.25, 1.0)
+	if sig_opt:
+		flow_factor = minf(1.0, flow_factor + 0.08)
+	var speed_pen := 0.84 if (period == "am_peak" or period == "pm_peak") else (1.14 if period == "off_peak" else 1.0)
+	var road_speed_mps: float = 11.5 * (0.45 + 0.55 * flow_factor) * speed_pen
+
+	# Gravity distribution (PM peak reverses Jobs -> Homes; Off-Peak mixes residential & commercial trips)
 	var raw_pairs: Array = []
 	var weight_sum := 0.0
 	for i in range(zones.size()):
 		var zi: Dictionary = zones[i]
-		if int(zi["pop"]) <= 0:
+		var orig_mass := 0.0
+		if period == "pm_peak":
+			orig_mass = float(zi["jobs"])
+		elif period == "off_peak":
+			orig_mass = float(zi["pop"]) * 0.6 + float(zi["jobs"]) * 0.4
+		else:
+			orig_mass = float(zi["pop"])
+		if orig_mass <= 0.0:
 			continue
 		for j in range(zones.size()):
 			var zj: Dictionary = zones[j]
-			if int(zj["jobs"]) <= 0:
+			var dest_mass := 0.0
+			if period == "pm_peak":
+				dest_mass = float(zj["pop"])
+			elif period == "off_peak":
+				dest_mass = float(zj["jobs"]) * 0.7 + float(zj["pop"]) * 0.3
+			else:
+				dest_mass = float(zj["jobs"])
+			if dest_mass <= 0.0:
 				continue
 			var pi: Vector3 = zi["pos"]
 			var pj: Vector3 = zj["pos"]
 			var dist := maxf(180.0, Vector2(pi.x - pj.x, pi.z - pj.z).length())
 			var imp := pow(dist + 360.0, 1.35)
-			var w: float = float(zi["pop"]) * float(zj["jobs"]) / imp
+			var w: float = orig_mass * dest_mass / imp
 			if i == j:
-				w *= 0.45   # intra-zone short trips weigh slightly less than cross-zone commute
+				w *= 0.45
 			weight_sum += w
 			raw_pairs.append({"i": i, "j": j, "w": w, "dist": dist})
 
@@ -91,23 +140,25 @@ static func compute_od_and_vc(sim: CitySimulation, max_assigned_pairs: int = -1)
 	var tot_metro := 0.0
 	var tot_commute_weighted := 0.0
 
+	var bus_speed := 7.6 if bus_prio else 6.2
+	var bus_wait := 6.5 if bus_prio else 8.0
 	for rp in raw_pairs:
 		var zi: Dictionary = zones[int(rp["i"])]
 		var zj: Dictionary = zones[int(rp["j"])]
-		var trips: float = total_emp * float(rp["w"]) / maxf(1e-6, weight_sum)
+		var trips: float = total_emp * period_mult * float(rp["w"]) / maxf(1e-6, weight_sum)
 		if trips < 2.0:
 			continue
 		var dist: float = float(rp["dist"])
 		var toll_won: float = float(zi["toll"]) + float(zj["toll"])
-		var t_car_min: float = (dist * 1.24 / maxf(3.0, road_speed_mps)) / 60.0 + 3.5
-		var t_bus_min: float = (dist * 1.32 / 6.2) / 60.0 + 8.0
+		var t_car_min: float = (dist * 1.24 / maxf(3.0, road_speed_mps)) / 60.0 + (2.8 if sig_opt else 3.5)
+		var t_bus_min: float = (dist * 1.32 / bus_speed) / 60.0 + bus_wait
 		var t_metro_min: float = (dist * 1.15 / 13.8) / 60.0 + 7.5
 
 		# Multinomial Logit utilities
 		var u_car := -0.060 * t_car_min - 0.00038 * toll_won
 		var has_bus := (float(zi["bus"]) > 0.10 or float(zj["bus"]) > 0.10) and not sim.bus_lines.is_empty()
 		var has_metro := (float(zi["metro"]) > 0.12 and float(zj["metro"]) > 0.12) and not sim.metro_lines.is_empty()
-		var u_bus := (-0.050 * t_bus_min - 0.30 * fare - 0.45) if has_bus else -99.0
+		var u_bus := (-0.050 * t_bus_min - 0.30 * fare - (0.28 if bus_prio else 0.45)) if has_bus else -99.0
 		var u_metro := (-0.038 * t_metro_min - 0.32 * fare - 0.15) if has_metro else -99.0
 
 		var m_u := maxf(u_car, maxf(u_bus, u_metro))
@@ -161,19 +212,21 @@ static func compute_od_and_vc(sim: CitySimulation, max_assigned_pairs: int = -1)
 		if bool(rt.get("found", false)):
 			var segs: Array = rt["segments"]
 			for sid in segs:
-				seg_vol[int(sid)] = float(seg_vol.get(int(sid), 0.0)) + car_v * 0.25   # peak-hour factor
+				seg_vol[int(sid)] = float(seg_vol.get(int(sid), 0.0)) + car_v * peak_factor
 
 	var seg_vc: Dictionary = {}
 	var bottlenecks: Array = []
 	var congested_cnt := 0
 	var max_vc := 0.0
+	var cap_mul := 1.12 if sig_opt else 1.0
 
 	for sid_v in sim.roads.segments.keys():
 		var sid: int = int(sid_v)
 		var seg: Dictionary = sim.roads.segments[sid]
 		var sp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
-		var peak_cap: float = maxf(60.0, float(sp["capacity"]) * 14.0 * (1.30 if int(seg.get("oneway", 0)) != 0 else 1.0))
-		var vol: float = float(seg_vol.get(sid, 0.0)) + float(seg.get("traffic", 0.0)) * 22.0
+		var peak_cap: float = maxf(60.0, float(sp["capacity"]) * 14.0 * (1.30 if int(seg.get("oneway", 0)) != 0 else 1.0) * cap_mul)
+		var bg_tr := float(seg.get("traffic", 0.0)) * (26.0 if (period == "am_peak" or period == "pm_peak") else (14.0 if period == "off_peak" else 22.0))
+		var vol: float = float(seg_vol.get(sid, 0.0)) + bg_tr
 		var vc: float = vol / peak_cap
 		var closed := bool(seg.get("closed", false))
 		if closed:
@@ -205,25 +258,109 @@ static func compute_od_and_vc(sim: CitySimulation, max_assigned_pairs: int = -1)
 	if bottlenecks.size() > 10:
 		bottlenecks.resize(10)
 
+	# HCM Intersection Control Delay & Level of Service (LOS A~F)
+	var los_data := compute_intersection_los(sim, seg_vc, sig_opt)
+
 	var denom_tot := maxf(1.0, tot_trips)
 	var out_res := {
+		"period": period,
+		"period_label": str(PERIOD_LABELS[period]),
 		"zones": zones,
 		"flows": flows,
 		"bottlenecks": bottlenecks,
+		"intersections": los_data["intersections"],
 		"seg_vc": seg_vc,
 		"summary": {
+			"period": period,
+			"period_label": str(PERIOD_LABELS[period]),
 			"total_commuters": int(round(tot_trips)),
 			"car_share": snappedf(tot_car / denom_tot, 0.001),
 			"bus_share": snappedf(tot_bus / denom_tot, 0.001),
 			"metro_share": snappedf(tot_metro / denom_tot, 0.001),
 			"avg_commute_min": snappedf(tot_commute_weighted / denom_tot, 0.1),
 			"congested_links": congested_cnt,
-			"max_vc": snappedf(max_vc, 0.02)
+			"max_vc": snappedf(max_vc, 0.02),
+			"avg_junction_delay_sec": los_data["avg_delay_sec"],
+			"worst_los": los_data["worst_los"],
+			"los_counts": los_data["los_counts"]
 		}
 	}
 	_od_cache_sig = sig
 	_od_cache_res = out_res
 	return out_res
+
+static func _los_grade(delay_sec: float) -> String:
+	if delay_sec < 10.0: return "A"
+	if delay_sec < 20.0: return "B"
+	if delay_sec < 35.0: return "C"
+	if delay_sec < 55.0: return "D"
+	if delay_sec < 80.0: return "E"
+	return "F"
+
+static func compute_intersection_los(sim: CitySimulation, seg_vc: Dictionary, sig_opt: bool = false) -> Dictionary:
+	var counts := {"A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "F": 0}
+	var list: Array = []
+	var delay_sum := 0.0
+	var evaluated := 0
+	var worst_delay := 0.0
+	const CYCLE_SEC := 90.0
+	const G_OVER_C := 0.44
+	const T_HOURS := 0.25
+	for nid_v in sim.roads.nodes.keys():
+		var nid: int = int(nid_v)
+		var nd: Dictionary = sim.roads.nodes[nid]
+		var segs: Array = nd.get("segments", [])
+		if segs.size() < 3:
+			continue
+		var max_leg_vc := 0.0
+		var sum_vc := 0.0
+		var leg_cnt := 0
+		var rname := ""
+		for sid_v in segs:
+			var sid: int = int(sid_v)
+			if not sim.roads.segments.has(sid):
+				continue
+			var vc: float = float(seg_vc.get(sid, 0.0))
+			if vc > max_leg_vc:
+				max_leg_vc = vc
+			sum_vc += vc
+			leg_cnt += 1
+			if rname.is_empty():
+				var sn := str(sim.roads.segments[sid].get("name", ""))
+				if not sn.is_empty():
+					rname = sn
+		if leg_cnt < 3:
+			continue
+		# Effective intersection degree of saturation X (weighted blend of critical & average leg)
+		var x: float = clampf(max_leg_vc * 0.72 + (sum_vc / float(leg_cnt)) * 0.28, 0.04, 1.55)
+		var d1: float = 0.5 * CYCLE_SEC * pow(1.0 - G_OVER_C, 2.0) / maxf(0.10, 1.0 - minf(0.98, x) * G_OVER_C)
+		var cap_hr := 900.0 * float(leg_cnt) * 0.25
+		var xm1 := x - 1.0
+		var d2: float = 900.0 * T_HOURS * (xm1 + sqrt(xm1 * xm1 + (4.0 * x) / maxf(120.0, cap_hr * T_HOURS)))
+		var delay_s: float = maxf(4.0, (d1 + maxf(0.0, d2)) * (0.76 if sig_opt else 1.0))
+		var los := _los_grade(delay_s)
+		counts[los] = int(counts[los]) + 1
+		delay_sum += delay_s
+		evaluated += 1
+		if delay_s > worst_delay:
+			worst_delay = delay_s
+		if delay_s >= 14.0 or list.size() < 12:
+			var nm := ("%s 교차로" % rname) if not rname.is_empty() else ("교차로 #%d (%d지)" % [nid, leg_cnt])
+			list.append({
+				"nid": nid, "name": nm, "legs": leg_cnt,
+				"vc": snappedf(x, 0.02), "delay_sec": snappedf(delay_s, 0.1),
+				"los": los, "pos": nd["pos"]
+			})
+	list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["delay_sec"]) > float(b["delay_sec"]))
+	if list.size() > 10:
+		list.resize(10)
+	return {
+		"intersections": list,
+		"los_counts": counts,
+		"evaluated": evaluated,
+		"avg_delay_sec": snappedf(delay_sum / float(maxi(1, evaluated)), 0.1),
+		"worst_los": _los_grade(worst_delay) if evaluated > 0 else "A"
+	}
 
 static func _build_zones(sim: CitySimulation) -> Array:
 	var out: Array = []

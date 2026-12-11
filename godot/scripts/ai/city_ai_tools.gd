@@ -137,6 +137,16 @@ static func definitions() -> Array:
 			"days": {"type": "integer", "description": "충격 지속 일수 (기본 14)"}}, ["kind"]))
 	defs.append(_fn("export_report", "시뮬레이션 시계열(csv), 공간 데이터(geojson), A/B 비교 보고서(html)를 파일로 내보냅니다.",
 		{"format": {"type": "string", "enum": ["csv", "geojson", "html"]}, "path": {"type": "string", "description": "저장 경로 (비우면 기본 백업 폴더)"}}, ["format"]))
+	defs.append(_fn("save_compare_scenario", "현재 도시 상태를 대안 슬롯(A/B/C)에 저장하고 기준선 대비 비용편익비(B/C)·30년 NPV 비교표를 반환합니다.",
+		{"action": {"type": "string", "enum": ["save", "compare"]}, "slot": {"type": "string", "enum": ["A", "B", "C"]}, "label": {"type": "string", "description": "대안 이름 (선택)"}}, ["action"]))
+	defs.append(_fn("run_policy_sweep", "세율·요금·혼잡통행료·용적률 중 하나를 5단계 자동 고속 시뮬레이션하고 파레토 최적점을 반환합니다.",
+		{"param": {"type": "string", "enum": ["tax", "transit_fare", "congestion_toll", "far_cap"]}, "days": {"type": "integer", "description": "단계별 진행 일수 (기본 20)"}}, ["param"]))
+	defs.append(_fn("analyze_peak_traffic", "시간대별(일평균/출근 AM/퇴근 PM/비첨두) 방향별 OD 통행과 교차로 HCM LOS(A~F) 등급을 분석하고 신호·버스 우선신호를 제어합니다.",
+		{"period": {"type": "string", "enum": ["daily", "am_peak", "pm_peak", "off_peak"]},
+			"signal_opt": {"type": "boolean", "description": "스마트 신호 최적화 켜기/끄기 (선택)"},
+			"bus_priority": {"type": "boolean", "description": "버스 우선신호 켜기/끄기 (선택)"}}, []))
+	defs.append(_fn("audit_city_health", "인구 피라미드·젠트리피케이션·탄소중립(Net-Zero)·에너지 덕 커브·불투수 침수 위험도와 상위 5대 AI 도시 처방전을 반환합니다. apply_action을 지정하면 처방을 즉시 적용합니다.",
+		{"apply_action": {"type": "string", "enum": ["", "enable_signal_opt", "enable_bus_priority_fare", "expand_public_housing", "enable_congestion_toll", "green_netzero_package", "balance_tax_rate"]}}, []))
 	return defs
 
 static func _merge(a: Dictionary, b: Dictionary) -> Dictionary:
@@ -189,6 +199,10 @@ static func describe(name: String, args: Dictionary) -> String:
 		"analyze_isochrone": return "등시선 도달권 분석" + at
 		"inject_shock": return "스트레스 충격: %s" % str(args.get("kind", ""))
 		"export_report": return "시뮬레이션 리포트 내보내기 (%s)" % str(args.get("format", "html"))
+		"save_compare_scenario": return "대안 시나리오 %s (%s)" % ["저장" if str(args.get("action", "compare")) == "save" else "비교", str(args.get("slot", "A"))]
+		"run_policy_sweep": return "정책 민감도 스윕 (%s)" % str(args.get("param", "tax"))
+		"analyze_peak_traffic": return "첨두 교통 · 교차로 LOS 분석 (%s)" % str(args.get("period", "daily"))
+		"audit_city_health": return "도시 종합 진단 · 처방 (%s)" % (str(args.get("apply_action", "")) if str(args.get("apply_action", "")) != "" else "진단")
 	return name
 
 # ---------------------------------------------------------------------------
@@ -236,6 +250,10 @@ func execute(name: String, args: Dictionary) -> Dictionary:
 		"analyze_isochrone": out = tool_analyze_isochrone(args)
 		"inject_shock": out = tool_inject_shock(args)
 		"export_report": out = tool_export_report(args)
+		"save_compare_scenario": out = tool_save_compare_scenario(args)
+		"run_policy_sweep": out = tool_run_policy_sweep(args)
+		"analyze_peak_traffic": out = tool_analyze_peak_traffic(args)
+		"audit_city_health": out = tool_audit_city_health(args)
 		_: out = {"ok": false, "error": "알 수 없는 도구: " + name}
 	sim.end_batch()
 	if not out.has("money"):
@@ -1139,4 +1157,70 @@ func tool_export_report(args: Dictionary) -> Dictionary:
 		return res
 	res["summary"] = "%s 리포트 저장: %s" % [fmt.to_upper(), str(res["path"])]
 	return res
+
+func tool_save_compare_scenario(args: Dictionary) -> Dictionary:
+	var lab := _lab()
+	var act := str(args.get("action", "compare"))
+	if act == "save":
+		var slot := str(args.get("slot", "A"))
+		var lbl := str(args.get("label", ""))
+		var rec := lab.save_scenario_slot(sim, slot, lbl)
+		var cmp := lab.compare_scenarios(sim)
+		return {"ok": true, "saved": rec, "comparison": cmp, "summary": "대안 %s 저장 완료 (B/C %.2f · NPV ₩%d)" % [rec["slot"], float(rec["bc_ratio"]), int(rec["npv"])]}
+	var cmp2 := lab.compare_scenarios(sim)
+	return {"ok": true, "comparison": cmp2, "summary": "대안 비교 완료 (%d개 슬롯 · 최적 %s)" % [(cmp2["slots"] as Array).size(), str(cmp2.get("best_slot", "-"))]}
+
+func tool_run_policy_sweep(args: Dictionary) -> Dictionary:
+	var lab := _lab()
+	var param := str(args.get("param", "tax"))
+	var days := clampi(int(_num(args, "days", 20.0)), 5, 60)
+	var res := lab.run_sensitivity_sweep(sim, param, days)
+	if not bool(res.get("ok", false)):
+		return res
+	var best: Dictionary = res.get("best", {})
+	res["summary"] = "%s 5단계 스윕 완료 — 파레토 최적값 %.0f%s (행복 %.1f%% · 수지 ₩%d)" % [
+		str(res["label"]), float(best.get("value", 0.0)), str(res["unit"]), float(best.get("happiness", 0.0)), int(best.get("daily_net", 0))
+	]
+	return res
+
+func tool_analyze_peak_traffic(args: Dictionary) -> Dictionary:
+	var lab := _lab()
+	if args.has("signal_opt"):
+		sim.set_traffic_control("signal_opt", bool(args["signal_opt"]))
+	if args.has("bus_priority"):
+		sim.set_traffic_control("bus_priority", bool(args["bus_priority"]))
+	var period := str(args.get("period", lab.traffic_period))
+	if not TransportAnalytics.PERIOD_LABELS.has(period):
+		period = "daily"
+	lab.traffic_period = period
+	TransportAnalytics.invalidate_cache()
+	var od := TransportAnalytics.compute_od_and_vc(sim, 36, period)
+	lab.last_od = od
+	var s: Dictionary = od.get("summary", {})
+	return {
+		"ok": true, "period": period, "summary_stats": s,
+		"intersections": od.get("intersections", []), "bottlenecks": od.get("bottlenecks", []),
+		"summary": "%s 분석: 평균 통근 %.1f분 · 최대 V/C %.2f · 교차로 지체 %.1f초 (최악 LOS %s)" % [
+			str(s.get("period_label", period)), float(s.get("avg_commute_min", 0.0)),
+			float(s.get("max_vc", 0.0)), float(s.get("avg_junction_delay_sec", 0.0)), str(s.get("worst_los", "A"))
+		]
+	}
+
+func tool_audit_city_health(args: Dictionary) -> Dictionary:
+	var lab := _lab()
+	var act := str(args.get("apply_action", "")).strip_edges()
+	var applied := {}
+	if not act.is_empty():
+		applied = lab.apply_audit_action(sim, act)
+	var od := TransportAnalytics.compute_od_and_vc(sim, 18, lab.traffic_period)
+	var demo := SimLab.analyze_demographics(sim)
+	var clim := SimLab.analyze_climate_energy(sim)
+	var audit := SimLab.audit_city(sim, od)
+	return {
+		"ok": true, "applied": applied, "demographics": demo, "climate_energy": clim, "audit": audit,
+		"summary": "도시 종합 진단: 탄소 %s(%.0f점) · 젠트리피케이션 %.0f · 처방 %d건%s" % [
+			str(clim["carbon_grade"]), float(clim["net_zero_score"]), float(demo["gentrification_index"]), audit.size(),
+			(" · 적용: " + str(applied.get("message", ""))) if not applied.is_empty() else ""
+		]
+	}
 

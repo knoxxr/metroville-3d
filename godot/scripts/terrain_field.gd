@@ -22,7 +22,22 @@ static var map_id: String = "default"
 # What the next scene load should start with (map switches reload the scene): "", "uiwang", "new", "demo",
 # "tutorial", "scenario:<id>", "load:<slot>"
 static var boot_action: String = ""
-const MAP_NAMES := {"default": "가상 하천 유역", "uiwang": "의왕시 (실제 도시)", "newyork": "뉴욕 맨해튼 (실제 도시)", "seoul": "서울 (실제 도시)"}
+const MAP_NAMES := {
+	"default": "강변 대도시 (하천 유역)",
+	"coastal": "해안 항구도시 (만·반도)",
+	"basin": "산악 분지도시 (분지형)",
+	"plains": "평야 신도시 (신도시형)",
+	"custom_hm": "사용자 지형 (높이맵)",
+	"uiwang": "의왕시 (실제 도시)",
+	"newyork": "뉴욕 맨해튼 (실제 도시)",
+	"seoul": "서울 (실제 도시)"
+}
+const TEMPLATES := [
+	{"id": "default", "name": "강변 대도시", "tip": "한강형 대하천과 여의도형 하중도, 북·동 산맥이 어우러진 기본 하천 유역"},
+	{"id": "coastal", "name": "해안 항구도시", "tip": "남쪽 넓은 만(해안선)과 반도·항만 평지, 배후 해안 구릉으로 구성된 항구 지형"},
+	{"id": "basin", "name": "산악 분지도시", "tip": "사방이 산맥으로 둘러싸인 넓은 중앙 분지와 도심 하천 (열섬·미세먼지 실험에 최적)"},
+	{"id": "plains", "name": "평야 신도시", "tip": "광활한 평지와 쌍둥이 하천·중앙 구릉 — 대규모 격자·광역철도 실험에 최적"}
+]
 
 static var _grid: PackedFloat32Array = PackedFloat32Array()
 static var _rows: Array = []
@@ -38,7 +53,7 @@ static func _sstep(t: float) -> float:
 
 # Switches the terrain; the caller reloads the scene so meshes are rebuilt from the new grid
 static func set_map(id: String) -> void:
-	if not MAP_NAMES.has(id):
+	if not MAP_NAMES.has(id) and not RealCities.is_real(id):
 		id = "default"
 	if id == map_id:
 		return
@@ -47,12 +62,63 @@ static func set_map(id: String) -> void:
 	_grid_orig = PackedFloat32Array()
 	_height_tex = null
 
-# The fictional map has a big north-south river; real-city maps have lakes and small streams instead
+# The fictional river-basin map has a big north-south river; other templates/real cities use bays/streams
 static func has_river() -> bool:
 	return map_id == "default"
 
+static func is_template(id: String = "") -> bool:
+	var k := map_id if id == "" else id
+	return k == "default" or k == "coastal" or k == "basin" or k == "plains" or k == "custom_hm"
+
 static func _map_suffix() -> String:
 	return "" if map_id == "default" else "_" + map_id
+
+# In-app grayscale heightmap PNG/JPG/WebP importer -> builds a playable 16.4 km terrain grid
+static func import_heightmap_png(abs_path: String, min_elev: float = 6.0, max_elev: float = 340.0) -> Dictionary:
+	if abs_path.is_empty() or not FileAccess.file_exists(abs_path):
+		return {"ok": false, "error": "높이맵 이미지 파일을 찾을 수 없습니다: %s" % abs_path}
+	var img := Image.new()
+	var err := img.load(abs_path)
+	if err != OK or img.is_empty():
+		return {"ok": false, "error": "이미지 로드 실패 (%s)" % error_string(err)}
+	var iw := img.get_width()
+	var ih := img.get_height()
+	if iw < 8 or ih < 8:
+		return {"ok": false, "error": "이미지 해상도가 너무 작습니다 (최소 8x8)"}
+	var g := PackedFloat32Array()
+	g.resize(GRID_N * GRID_N)
+	var span := maxf(20.0, max_elev - min_elev)
+	var lo := INF; var hi := -INF
+	for r in range(GRID_N):
+		var v := float(r) / float(GRID_N - 1) * float(ih - 1)
+		var y0 := clampi(int(floor(v)), 0, ih - 1)
+		var y1 := mini(y0 + 1, ih - 1)
+		var fy := v - float(y0)
+		for c in range(GRID_N):
+			var u := float(c) / float(GRID_N - 1) * float(iw - 1)
+			var x0 := clampi(int(floor(u)), 0, iw - 1)
+			var x1 := mini(x0 + 1, iw - 1)
+			var fx := u - float(x0)
+			var h00 := img.get_pixel(x0, y0).get_luminance()
+			var h10 := img.get_pixel(x1, y0).get_luminance()
+			var h01 := img.get_pixel(x0, y1).get_luminance()
+			var h11 := img.get_pixel(x1, y1).get_luminance()
+			var lum := lerpf(lerpf(h00, h10, fx), lerpf(h01, h11, fx), fy)
+			var elev := maxf(3.0, min_elev + lum * span)
+			g[r * GRID_N + c] = elev
+			if elev < lo: lo = elev
+			if elev > hi: hi = elev
+	map_id = "custom_hm"
+	_grid = g
+	_grid_orig = PackedFloat32Array()
+	_height_tex = null
+	tex_dirty = true
+	var path := (CACHE_PATH % TERRAIN_VERSION).replace(".bin", "_custom_hm.bin")
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f != null:
+		f.store_buffer(_grid.to_byte_array())
+		f.close()
+	return {"ok": true, "path": abs_path, "size": "%dx%d" % [iw, ih], "min_h": snappedf(lo, 0.1), "max_h": snappedf(hi, 0.1)}
 
 static func river_center_x(world_z: float) -> float:
 	var dz: float = world_z - WORLD_CENTER
@@ -79,9 +145,71 @@ static func _ridged(x0: float, z0: float) -> float:
 	r += (sin(x * 0.019 + z * 0.015) * 0.5 + 0.5) * 0.12
 	return r / 1.95
 
+static func _coastal_height(world_x: float, world_z: float) -> float:
+	var dx := world_x - WORLD_CENTER
+	var dz := world_z - WORLD_CENTER
+	var h := 23.0 + sin(dx * 0.0022) * 2.4 + cos(dz * 0.0025) * 2.2
+	# Northern & western coastal mountains framing the harbor
+	var m_n := _sstep((-dz - 1700.0) / 2100.0)
+	var m_w := _sstep((-dx - 2900.0) / 2000.0) * 0.85
+	var m := maxf(m_n, m_w)
+	if m > 0.0:
+		h += m * (42.0 + _ridged(world_x, world_z) * 380.0)
+	# Sweeping southern harbor bay with a central port peninsula
+	var coast_z := 980.0 + sin(dx * 0.0011) * 460.0 + cos(dx * 0.0029) * 170.0
+	var pen := _sstep(1.0 - absf(dx - 350.0) / 1100.0) * 520.0
+	coast_z += pen
+	var sea_t := _sstep((dz - coast_z) / 560.0)
+	h = lerpf(h, 4.5, sea_t)
+	# Harbor river flowing from north-east into the bay
+	var rx := 1050.0 + sin(dz * 0.0016) * 240.0
+	if dz < coast_z + 300.0:
+		h = _carve_valley(h, absf(dx - rx), 42.0, 480.0, 7.5)
+	return maxf(3.0, h)
+
+static func _basin_height(world_x: float, world_z: float) -> float:
+	var dx := world_x - WORLD_CENTER
+	var dz := world_z - WORLD_CENTER
+	var dc := Vector2(dx, dz).length()
+	var h := 25.0 + sin(dx * 0.0021 + 0.4) * 2.6 + cos(dz * 0.0023 - 0.5) * 2.4
+	# Dramatic 360-degree enclosing mountain ring outside 2.2 km radius
+	var ring := _sstep((dc - 2100.0) / 2200.0)
+	if ring > 0.0:
+		h += ring * (55.0 + _ridged(world_x + 700.0, world_z - 500.0) * 460.0)
+	# Meandering basin river crossing east-to-west through the central valley
+	var rz := sin(dx * 0.0014) * 320.0 + cos(dx * 0.0038) * 65.0
+	h = _carve_valley(h, absf(dz - rz), 36.0, 520.0, 8.5)
+	# Scenic reservoir lake in the north-east foot of the basin
+	h = _lake(h, dx - 1450.0, dz + 1350.0, 290.0, 0.85, 1.15, 8.0)
+	return maxf(3.0, h)
+
+static func _plains_height(world_x: float, world_z: float) -> float:
+	var dx := world_x - WORLD_CENTER
+	var dz := world_z - WORLD_CENTER
+	var dc := Vector2(dx, dz).length()
+	# Wide, flat, mega-city-ready gentle plains
+	var h := 24.5 + sin(dx * 0.0016) * 2.0 + cos(dz * 0.0018) * 1.8 + sin((dx + dz) * 0.0032) * 0.9
+	# Distant subtle horizon hills only beyond 4.8 km
+	var rim := _sstep((dc - 4800.0) / 2400.0)
+	if rim > 0.0:
+		h += rim * (28.0 + _ridged(world_x, world_z) * 140.0)
+	# Twin clean urban streams (east & west) + central park lake
+	var rx1 := -1350.0 + sin(dz * 0.0012) * 180.0
+	var rx2 := 1550.0 + cos(dz * 0.0014) * 200.0
+	h = _carve_valley(h, absf(dx - rx1), 30.0, 320.0, 9.0)
+	h = _carve_valley(h, absf(dx - rx2), 30.0, 320.0, 9.0)
+	h = _lake(h, dx - 180.0, dz + 480.0, 190.0, 0.9, 1.1, 8.5)
+	return maxf(3.0, h)
+
 static func analytic_height(world_x: float, world_z: float) -> float:
 	if RealCities.is_real(map_id):
 		return RealCities.height(world_x, world_z)
+	if map_id == "coastal":
+		return _coastal_height(world_x, world_z)
+	if map_id == "basin":
+		return _basin_height(world_x, world_z)
+	if map_id == "plains":
+		return _plains_height(world_x, world_z)
 	var dx: float = world_x - WORLD_CENTER
 	var dz: float = world_z - WORLD_CENTER
 	# Core undulation evaluated in the original 4 km map coordinates so the downtown sits as before

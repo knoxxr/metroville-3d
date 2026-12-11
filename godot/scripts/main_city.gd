@@ -267,6 +267,13 @@ func _ready() -> void:
 	hud.sim_focus_pos_requested.connect(func(p: Vector3): _stop_follow(false); cam.focus_on(p, 260.0))
 	hud.sim_gis_mode_toggled.connect(_on_sim_gis_mode_toggled)
 	hud.sim_fast_forward_cancel_requested.connect(func(): if sim_lab != null: sim_lab.cancel_fast_forward())
+	hud.sim_scenario_save_requested.connect(_on_sim_scenario_save)
+	hud.sim_sweep_requested.connect(_on_sim_sweep)
+	hud.sim_period_changed.connect(_on_sim_period_changed)
+	hud.sim_traffic_control_toggled.connect(_on_sim_traffic_control)
+	hud.sim_audit_apply_requested.connect(_on_sim_audit_apply)
+	hud.template_map_requested.connect(func(tid: String): _switch_map(tid, "new"))
+	hud.map_import_file_requested.connect(_on_map_import_file)
 	if hud._sim_panel != null:
 		hud._sim_panel.visibility_changed.connect(func():
 			if hud._sim_panel.visible:
@@ -2215,10 +2222,13 @@ func _refresh_sim_panel() -> void:
 	var od := sim_lab.last_od
 	var exp_m := SimLab.explain_metrics(sim)
 	var res := SimLab.resilience_report(sim)
-	hud.update_sim_panel(cmp, od, exp_m, res)
+	var demo := SimLab.analyze_demographics(sim)
+	var clim := SimLab.analyze_climate_energy(sim)
+	var audit := SimLab.audit_city(sim, od)
+	hud.update_sim_panel(cmp, od, exp_m, res, demo, clim, audit)
 	if _sim_od_on:
 		renderer.set_od_overlay(od)
-	if _sim_diff_metric != "" and sim_lab.has_baseline():
+	if _sim_diff_metric != "" and (_sim_diff_metric == "flood_risk" or sim_lab.has_baseline()):
 		renderer.set_diff_overlay(sim_lab.diff_grid(sim, _sim_diff_metric))
 
 func _on_sim_baseline_capture() -> void:
@@ -2282,6 +2292,88 @@ func _on_sim_fast_forward(days: int) -> void:
 	audio.play("milestone")
 	_refresh_sim_panel()
 
+func _on_sim_scenario_save(slot: String) -> void:
+	if not sim_lab.has_baseline():
+		sim_lab.capture_baseline(sim, "기준선 (Day %d)" % int(sim.state["day"]), _save_extra())
+	var rec := sim_lab.save_scenario_slot(sim, slot)
+	hud.toast("대안 %s 저장 완료 — B/C %.2f · 30년 NPV ₩%s" % [str(rec["slot"]), float(rec["bc_ratio"]), SkylinesHUD._fmt_num(int(rec["npv"]))])
+	audio.play("coin")
+	_refresh_sim_panel()
+
+func _on_sim_sweep(param: String) -> void:
+	if sim_lab.is_fast_forwarding:
+		hud.toast("이미 고속 시뮬레이션이 진행 중입니다")
+		return
+	_busy = true
+	hud.set_sim_progress(0, 100)
+	var res: Dictionary = await sim_lab.run_sensitivity_sweep_async(
+		sim, param, get_tree(), 20,
+		func(done: int, tot: int): hud.set_sim_progress(done, tot)
+	)
+	hud.set_sim_progress(0, 0)
+	_busy = false
+	if bool(res.get("ok", false)):
+		var b: Dictionary = res.get("best", {})
+		hud.toast("%s 스윕 완료 — 파레토 최적 %.0f%s (행복 %.1f%% · 수지 ₩%s)" % [
+			str(res["label"]), float(b.get("value", 0.0)), str(res["unit"]), float(b.get("happiness", 0.0)), SkylinesHUD._fmt_num(int(b.get("daily_net", 0)))
+		])
+		audio.play("milestone")
+	else:
+		hud.toast("정책 민감도 스윕이 중단되었습니다")
+	_refresh_sim_panel()
+
+func _on_sim_period_changed(period: String) -> void:
+	sim_lab.traffic_period = period
+	TransportAnalytics.invalidate_cache()
+	sim_lab.last_od = TransportAnalytics.compute_od_and_vc(sim, -1, period)
+	hud.set_sim_period_active(period)
+	hud.toast("교통 분석 시간대 전환: %s" % str(TransportAnalytics.PERIOD_LABELS.get(period, period)))
+	audio.play("click")
+	_refresh_sim_panel()
+
+func _on_sim_traffic_control(key: String, on: bool) -> void:
+	sim.set_traffic_control(key, on)
+	TransportAnalytics.invalidate_cache()
+	var nm := "스마트 신호 최적화" if key == "signal_opt" else "버스 우선신호"
+	sim_lab.record_intervention(sim, "%s %s" % [nm, "ON" if on else "OFF"], "traffic")
+	hud.toast("%s %s" % [nm, "활성화" if on else "해제"])
+	audio.play("click")
+	_refresh_sim_panel()
+
+func _on_sim_audit_apply(action_id: String) -> void:
+	if not sim_lab.has_baseline():
+		sim_lab.capture_baseline(sim, "처방 전 기준선 (Day %d)" % int(sim.state["day"]), _save_extra())
+	var res := sim_lab.apply_audit_action(sim, action_id)
+	if bool(res.get("ok", false)):
+		hud.toast("[처방 적용] %s" % str(res["message"]))
+		audio.play("milestone")
+	else:
+		hud.toast(str(res.get("error", "처방 적용 실패")))
+		audio.play("error")
+	_refresh_sim_panel()
+
+func _on_map_import_file(path: String) -> void:
+	var low := path.to_lower()
+	if low.ends_with(".geojson") or low.ends_with(".json"):
+		var res := SimLab.import_geojson_roads(sim, path)
+		if bool(res.get("ok", false)):
+			renderer.request_roads_rebuild(sim)
+			renderer.refresh_districts(sim)
+			hud.toast("GeoJSON 가져오기 완료: 도로 %d구간 · 지구 %d개 추가" % [int(res["roads_added"]), int(res["districts_added"])])
+			audio.play("milestone")
+			_refresh_sim_panel()
+		else:
+			hud.toast(str(res.get("error", "GeoJSON 가져오기 실패")))
+			audio.play("error")
+	else:
+		var res2 := TerrainField.import_heightmap_png(path)
+		if bool(res2.get("ok", false)):
+			TerrainField.boot_action = "new"
+			get_tree().reload_current_scene()
+		else:
+			hud.toast(str(res2.get("error", "높이맵 PNG 가져오기 실패")))
+			audio.play("error")
+
 func _on_sim_gis_mode_toggled(on: bool) -> void:
 	renderer.set_gis_mode(on, sim)
 	hud.set_sim_gis_active(on)
@@ -2310,22 +2402,25 @@ func _on_sim_diff_overlay(metric: String) -> void:
 		if _sim_od_on:
 			renderer.set_od_overlay(sim_lab.last_od)
 		return
-	if not sim_lab.has_baseline():
+	if metric != "flood_risk" and not sim_lab.has_baseline():
 		hud.toast("지도 차이(Diff) 오버레이를 보려면 먼저 '기준선 고정' 후 고속 진행하세요")
 		_sim_diff_metric = ""
 		hud.set_sim_diff_active("")
 		return
 	var dg := sim_lab.diff_grid(sim, metric)
 	renderer.set_diff_overlay(dg)
-	hud.toast("지도 차이 오버레이 표시: %s (초록=개선 · 빨강=악화)" % metric)
+	if metric == "flood_risk":
+		hud.toast("불투수 · 국지 침수 위험도 오버레이 표시 (빨강=침수 고위험 · 초록=투수 녹지)")
+	else:
+		hud.toast("지도 차이 오버레이 표시: %s (초록=개선 · 빨강=악화)" % metric)
 	if is_mobile():
-		hud.set_sim_minimized(true, "지도 Diff (%s): 초록=개선 · 빨강=악화" % metric)
+		hud.set_sim_minimized(true, "지도 분석 (%s)" % ("침수위험" if metric == "flood_risk" else metric))
 
 func _on_sim_od_toggle(on: bool) -> void:
 	_sim_od_on = on
 	hud.set_sim_od_active(on)
 	if on:
-		sim_lab.last_od = TransportAnalytics.compute_od_and_vc(sim)
+		sim_lab.last_od = TransportAnalytics.compute_od_and_vc(sim, -1, sim_lab.traffic_period)
 		renderer.set_od_overlay(sim_lab.last_od)
 		hud.toast("3D OD 통행 욕구선 표시 (주황=승용차 중심 · 시안=대중교통 중심)")
 		if is_mobile():
@@ -2955,8 +3050,32 @@ func _parse_cli_screenshot_args() -> void:
 				_speed_mult = 0.0
 			"--preset=sim_shock":
 				hud.toggle_sim_panel()
-				hud.select_sim_tab(3)
+				hud.select_sim_tab(4)
 				_on_sim_shock("heatwave")
+				_speed_mult = 0.0
+			"--preset=sim_v2_overview":
+				sim_lab.capture_baseline(sim, "기준선", _save_extra())
+				sim.set_traffic_control("signal_opt", true)
+				sim.set_policy("transit_free", true)
+				sim_lab.fast_forward(sim, 20, 42)
+				sim_lab.save_scenario_slot(sim, "A", "대중교통 무료+신호")
+				sim_lab.run_sensitivity_sweep(sim, "tax", 10)
+				hud.toggle_sim_panel()
+				hud.select_sim_tab(0)
+				_refresh_sim_panel()
+				_speed_mult = 0.0
+			"--preset=sim_v2_audit":
+				hud.toggle_sim_panel()
+				hud.select_sim_tab(2)
+				_refresh_sim_panel()
+				_speed_mult = 0.0
+			"--preset=sim_v2_climate":
+				hud.toggle_sim_panel()
+				hud.select_sim_tab(3)
+				_on_sim_diff_overlay("flood_risk")
+				_refresh_sim_panel()
+				cam.target = Vector3(TerrainField.WORLD_CENTER - 120.0, 24.0, TerrainField.WORLD_CENTER)
+				cam.yaw_deg = 24.0; cam.pitch_deg = 52.0; cam.distance = 1040.0
 				_speed_mult = 0.0
 			"--preset=sim_gis_mobile":
 				_on_sim_gis_mode_toggled(true)

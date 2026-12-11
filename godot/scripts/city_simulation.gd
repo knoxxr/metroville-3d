@@ -343,6 +343,8 @@ func _reset_state() -> void:
 		"aging_shock_days": 0,
 		"income_toll": 0,
 		"resilience_score": 100.0,
+		"signal_opt": false,
+		"bus_priority": false,
 		"pop_history": [] as Array[int],
 		"money_history": [] as Array[int],
 		"event_pos": Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER),
@@ -3758,6 +3760,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var share := clampf(MAX_TRANSIT_SHARE * float(acc["transit_pop"]) / float(pop) * budget_reach("transit") * fare_elas + toll_boost, 0.0, MAX_TRANSIT_SHARE) if pop > 0 else 0.0
 	if policy("transit_free") and share > 0.0:
 		share = minf(0.75, share + 0.12)
+	if bool(state.get("bus_priority", false)) and share > 0.0 and not bus_lines.is_empty():
+		share = minf(0.78, share + 0.05)
 	var riders := int(float(emp) * share * 2.0 + float(pop - workforce) * share * 0.6)
 	state["transit_share"] = share
 	state["transit_riders"] = riders
@@ -3810,7 +3814,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	for sid in _congested_segs.keys():
 		active_sids[sid] = true
 	_congested_segs.clear()
-	var smart_sig := policy("smart_signal")
+	var smart_sig := policy("smart_signal") or bool(state.get("signal_opt", false))
 	var flow_sum := float(maxi(0, total_segs - active_sids.size()))
 	for sid in active_sids.keys():
 		if not roads.segments.has(sid):
@@ -5003,6 +5007,12 @@ func set_sim_seed(seed_val: int) -> void:
 
 func set_transit_fare(mult: float) -> void:
 	state["transit_fare"] = clampf(mult, 0.5, 2.0)
+	_instant_tick()
+
+func set_traffic_control(key: String, on: bool) -> void:
+	if key != "signal_opt" and key != "bus_priority":
+		return
+	state[key] = on
 	_instant_tick()
 
 func set_district_ordinance(id: int, k: String, val: float) -> bool:

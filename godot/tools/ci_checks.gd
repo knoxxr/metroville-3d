@@ -951,3 +951,99 @@ func city_simulator_lab() -> void:
 		n.free()
 	check("simlab.gis_mode_toggle", hid_ok and vis_ok, "hidden=%s restored=%s" % [str(hid_ok), str(vis_ok)])
 
+	# 7) City Simulator 2.0 — Multi-Scenario A/B/C (B/C·NPV), 5-Step Policy Sweep & SVG Timeline Report
+	lab.capture_baseline(sim, "v2_base")
+	sim.set_traffic_control("signal_opt", true)
+	lab.fast_forward(sim, 6, 42)
+	var sc_a := lab.save_scenario_slot(sim, "A", "신호최적화")
+	sim.set_policy("transit_free", true)
+	lab.fast_forward(sim, 6, 42)
+	var sc_b := lab.save_scenario_slot(sim, "B", "무료대중교통")
+	var sc_cmp := lab.compare_scenarios(sim)
+	var sw_tax := lab.run_sensitivity_sweep(sim, "tax", 5)
+	var svg_html := lab.export_html_report(sim, "/tmp/ci_sim_v2_report.html")
+	var html_txt := FileAccess.get_file_as_string("/tmp/ci_sim_v2_report.html") if FileAccess.file_exists("/tmp/ci_sim_v2_report.html") else ""
+	check("simlab.v2_scenarios_and_sweep",
+		float(sc_a["bc_ratio"]) >= 0.0 and float(sc_b["bc_ratio"]) >= 0.0
+		and (sc_cmp["slots"] as Array).size() >= 3 and str(sc_cmp["best_slot"]) in ["A", "B"]
+		and bool(sw_tax.get("ok", false)) and (sw_tax["rows"] as Array).size() == 5
+		and bool(svg_html.get("ok", false)) and html_txt.contains("<svg"),
+		"best=%s bc=%.2f sweep_opt=%.0f%%" % [str(sc_cmp["best_slot"]), float(sc_cmp["best_bc"]), float(sw_tax.get("best", {}).get("value", 0.0))])
+
+	# 8) Dynamic AM/PM/Off-Peak OD + HCM Intersection LOS A~F + Traffic Engineering Toggles
+	sim.set_traffic_control("signal_opt", false)
+	TransportAnalytics.invalidate_cache()
+	var od_am := TransportAnalytics.compute_od_and_vc(sim, 18, "am_peak")
+	var od_pm := TransportAnalytics.compute_od_and_vc(sim, 18, "pm_peak")
+	var od_off := TransportAnalytics.compute_od_and_vc(sim, 18, "off_peak")
+	var del_before := float(od_am["summary"]["avg_junction_delay_sec"])
+	sim.set_traffic_control("signal_opt", true)
+	TransportAnalytics.invalidate_cache()
+	var od_am_opt := TransportAnalytics.compute_od_and_vc(sim, 18, "am_peak")
+	var del_after := float(od_am_opt["summary"]["avg_junction_delay_sec"])
+	check("simlab.v2_peak_od_and_los",
+		str(od_am["period"]) == "am_peak" and str(od_pm["period"]) == "pm_peak"
+		and float(od_am["summary"]["max_vc"]) >= float(od_off["summary"]["max_vc"])
+		and (od_am["intersections"] as Array).size() > 0
+		and del_after <= del_before,
+		"am_vc=%.2f off_vc=%.2f delay=%.1f->%.1fs los=%s" % [
+			float(od_am["summary"]["max_vc"]), float(od_off["summary"]["max_vc"]), del_before, del_after, str(od_am["summary"]["worst_los"])
+		])
+
+	# 9) Demographics Pyramid, Income 3-Tier, Gentrification & AI City Audit 1-Click Fix
+	var demo := SimLab.analyze_demographics(sim)
+	var audit := SimLab.audit_city(sim, od_am_opt)
+	var applied_ok := true
+	if not audit.is_empty():
+		var ap := lab.apply_audit_action(sim, str(audit[0]["action_id"]))
+		applied_ok = bool(ap.get("ok", false))
+	check("simlab.v2_demographics_and_audit",
+		(demo["pyramid"] as Array).size() == 4
+		and float(demo["gentrification_index"]) >= 0.0
+		and applied_ok,
+		"school=%.0f%% gentri=%.1f audit=%d" % [float(demo["school_load_pct"]), float(demo["gentrification_index"]), audit.size()])
+
+	# 10) Carbon Net-Zero Scorecard, 24h Energy Duck Curve & Impervious Pluvial Flood Risk
+	var clim := SimLab.analyze_climate_energy(sim)
+	var fl_grid := lab.diff_grid(sim, "flood_risk")
+	check("simlab.v2_climate_and_flood",
+		int(clim["total_co2_t"]) > 0 and (clim["hourly"] as Array).size() == 24
+		and float(clim["impervious_pct"]) > 0.0 and not (fl_grid["cells"] as Dictionary).is_empty(),
+		"grade=%s nz=%.1f imp=%.1f%% ramp=%.1fMW" % [str(clim["carbon_grade"]), float(clim["net_zero_score"]), float(clim["impervious_pct"]), float(clim["duck_ramp_mw"])])
+
+	# 11) Hidden Built-in Real Cities, 4 Terrain Templates & In-App PNG/GeoJSON Importers
+	var menu_rc := RealCities.menu_cities()
+	var hidden_ok := not menu_rc.has("uiwang") and not menu_rc.has("seoul") and not menu_rc.has("newyork")
+	var orig_map := TerrainField.map_id
+	TerrainField.map_id = "coastal"; var h_coast := TerrainField.analytic_height(TerrainField.WORLD_CENTER, TerrainField.WORLD_CENTER + 2400.0)
+	TerrainField.map_id = "basin"; var h_basin := TerrainField.analytic_height(TerrainField.WORLD_CENTER + 3600.0, TerrainField.WORLD_CENTER)
+	TerrainField.map_id = "plains"; var h_plain := TerrainField.analytic_height(TerrainField.WORLD_CENTER, TerrainField.WORLD_CENTER)
+	# Test PNG heightmap importer using a tiny generated 16x16 grayscale PNG
+	var hm_img := Image.create(16, 16, false, Image.FORMAT_L8)
+	hm_img.fill(Color(0.25, 0.25, 0.25))
+	hm_img.save_png("/tmp/ci_test_hm.png")
+	var hm_res := TerrainField.import_heightmap_png("/tmp/ci_test_hm.png")
+	TerrainField.set_map(orig_map)
+	TerrainField.ensure_grid()
+	# Test GeoJSON importer round-trip
+	var gj_exp := lab.export_geojson(sim, "/tmp/ci_test_roads.geojson")
+	var sim_gj := CitySimulation.new()
+	sim_gj.new_city()
+	var gj_imp := SimLab.import_geojson_roads(sim_gj, "/tmp/ci_test_roads.geojson")
+	check("simlab.v2_templates_and_importers",
+		hidden_ok and h_coast < TerrainField.WATER_LEVEL and h_basin > 60.0 and h_plain > 20.0
+		and bool(hm_res.get("ok", false)) and bool(gj_exp.get("ok", false)) and bool(gj_imp.get("ok", false)) and int(gj_imp["roads_added"]) > 0,
+		"hidden=%s coast=%.1f basin=%.1f gj_roads=%d" % [str(hidden_ok), h_coast, h_basin, int(gj_imp.get("roads_added", 0))])
+
+	# 12) New City Simulator 2.0 MCP Tools (total 32 tools)
+	var t_sc := tools.execute("save_compare_scenario", {"action": "save", "slot": "C", "label": "MCP테스트"})
+	var t_sw := tools.execute("run_policy_sweep", {"param": "transit_fare", "days": 5})
+	var t_pk := tools.execute("analyze_peak_traffic", {"period": "pm_peak", "bus_priority": true})
+	var t_au := tools.execute("audit_city_health", {})
+	check("simlab.v2_mcp_tools",
+		CityAITools.definitions().size() >= 32
+		and bool(t_sc.get("ok", false)) and bool(t_sw.get("ok", false))
+		and bool(t_pk.get("ok", false)) and bool(t_au.get("ok", false)),
+		"tools=%d" % CityAITools.definitions().size())
+
+

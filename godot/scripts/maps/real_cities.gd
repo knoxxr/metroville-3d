@@ -10,17 +10,17 @@ extends RefCounted
 # origin, x = east, y = north; world = (8192 + x, 8192 - y).
 
 const LIST := {
-	"uiwang": {"name": "의왕시", "menu": "의왕시 (실제 도시 · 경기도)",
+	"uiwang": {"name": "의왕시", "menu": "의왕시 (실제 도시 · 경기도)", "hidden": true,
 		"tip": "경기도 의왕시 — 실측 지형과 OpenStreetMap의 실제 도로·아파트 단지·행정동으로 재현\n모락산·백운산·청계산, 백운호수·왕송호수, 의왕역·의왕ICD·철도박물관",
 		"view": [600, 600, 200, 48, 5200],
 		# 국도 that are urban expressways (no frontage); all other trunk roads are arterials
 		"grade_separated": ["봉담과천로", "수원북부순환로"]},
-	"seoul": {"name": "서울", "menu": "서울 (실제 도시 · 도심~강남)",
+	"seoul": {"name": "서울", "menu": "서울 (실제 도시 · 도심~강남)", "hidden": true,
 		"tip": "서울 중심부 16 km — 실측 지형과 OpenStreetMap의 실제 도로·아파트 단지·자치구·지하철, 실제 높이의 고층 빌딩\n광화문·종로·여의도·용산·강남, 한강·남산·북악산",
 		"view": [-500, 0, 200, 46, 7800],
 		"grade_separated": ["강변북로", "올림픽대로", "내부순환로", "동부간선도로", "서부간선도로", "북부간선도로", "강남순환로", "경부고속도로"],
 		"garbage_plant": "transfer_station"},
-	"newyork": {"name": "뉴욕 맨해튼", "menu": "뉴욕 맨해튼 (실제 도시 · 미국)",
+	"newyork": {"name": "뉴욕 맨해튼", "menu": "뉴욕 맨해튼 (실제 도시 · 미국)", "hidden": true,
 		"tip": "미국 뉴욕 맨해튼 — 실측 지형과 OpenStreetMap의 실제 격자 도로·공원·지하철, 실제 높이의 마천루\n센트럴파크·미드타운·월스트리트, 허드슨강·이스트강",
 		"view": [-300, -1500, 205, 42, 6200],
 		"style": "us",
@@ -44,6 +44,15 @@ static func all_cities() -> Dictionary:
 	for k in _custom_cache.keys():
 		if not out.has(k) and _custom_cache[k] is Dictionary:
 			out[k] = _custom_cache[k]
+	return out
+
+static func menu_cities() -> Dictionary:
+	var out := {}
+	var all := all_cities()
+	for k in all.keys():
+		var rc: Dictionary = all[k]
+		if not bool(rc.get("hidden", false)):
+			out[k] = rc
 	return out
 
 static func is_real(id: String = "") -> bool:
