@@ -244,6 +244,17 @@ static func draw_icon(ci: CanvasItem, key: String, c: Vector2, r: float, col: Co
 			ci.draw_rect(Rect2(c + Vector2(-0.3, -0.85) * r, Vector2(0.55, 1.7) * r), col)
 			ci.draw_rect(Rect2(c + Vector2(0.35, -0.45) * r, Vector2(0.55, 1.3) * r), dim)
 			ci.draw_line(c + Vector2(-0.95, 0.88) * r, c + Vector2(0.95, 0.88) * r, col, lw)
+		"port":
+			# Ship hull + container stack + gantry crane arm
+			ci.draw_colored_polygon(_p(c, r, [[-0.90, 0.35], [0.85, 0.35], [0.65, 0.78], [-0.72, 0.78]]), col)
+			ci.draw_rect(Rect2(c + Vector2(-0.55, -0.05) * r, Vector2(0.45, 0.35) * r), dim)
+			ci.draw_rect(Rect2(c + Vector2(-0.02, -0.05) * r, Vector2(0.45, 0.35) * r), col)
+			ci.draw_line(c + Vector2(0.58, 0.35) * r, c + Vector2(0.58, -0.78) * r, col, lw * 1.4)
+			ci.draw_line(c + Vector2(-0.45, -0.68) * r, c + Vector2(0.82, -0.68) * r, col, lw * 1.3)
+			ci.draw_line(c + Vector2(-0.15, -0.68) * r, c + Vector2(-0.15, -0.20) * r, dim, lw)
+		"plane":
+			# Top-down jet airliner silhouette
+			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.92], [0.16, -0.35], [0.92, 0.08], [0.92, 0.28], [0.16, 0.14], [0.14, 0.62], [0.46, 0.82], [0.46, 0.94], [0.0, 0.82], [-0.46, 0.94], [-0.46, 0.82], [-0.14, 0.62], [-0.16, 0.14], [-0.92, 0.28], [-0.92, 0.08], [-0.16, -0.35]]), col)
 		"shield":
 			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.95], [0.8, -0.6], [0.65, 0.35], [0.0, 0.95], [-0.65, 0.35], [-0.8, -0.6]]), col)
 			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.45], [0.18, 0.0], [0.0, 0.45], [-0.18, 0.0]]), Color(0, 0, 0, 0.4))

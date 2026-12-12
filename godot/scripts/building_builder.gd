@@ -160,6 +160,9 @@ func build_building(b: Dictionary) -> Node3D:
 				for sx in [-1.0, 1.0]:
 					spawn_box(root, Vector3(sx * w * 0.42, 0.3 + 7.0, d * 0.40), Vector3(0.8, 14.0, 0.8), 0.0, mat_red_accent)
 				spawn_box(root, Vector3(0, 0.3 + 14.2, d * 0.40), Vector3(w * 0.9, 1.0, 1.2), 0.0, mat_red_accent)
+			"cargo_rail": _build_cargo_rail(root, w, d, h, rng)
+			"seaport": _build_seaport(root, w, d, h, rng)
+			"airport": _build_airport(root, w, d, h, rng)
 			"hospital": _build_hospital_detail(root, w, d, h)
 			"fire": _build_fire_station_detail(root, w, d, h)
 			"police": _build_police_hq_detail(root, w, d, h)
@@ -403,7 +406,7 @@ func _build_lot(root: Node3D, btype: String, w: float, d: float, rng: RandomNumb
 	var surf: Material = mat_paving
 	match btype:
 		"res_low", "park", "sports_park", "botanical", "school", "university": surf = mat_lawn
-		"ind", "solar", "coal_plant", "gas_plant", "water", "incinerator", "drain_pump": surf = mat_asphalt_lot
+		"ind", "solar", "coal_plant", "gas_plant", "water", "incinerator", "drain_pump", "cargo_terminal", "cargo_rail", "seaport", "airport": surf = mat_asphalt_lot
 		"landfill": surf = mat_dirt
 		"sewage", "welfare": surf = mat_lawn
 		"wind": surf = mat_lawn
@@ -720,6 +723,143 @@ func _build_ktx(root: Node3D, w: float, d: float, h: float) -> void:
 	var nn := add_mesh_node(root, "Nose", nose, mat_white_mark)
 	nn.position = Vector3(-w * 0.36 - w * 0.08 - 2.4, 0.3 + 2.0, tz)
 	nn.rotation = Vector3(0, PI * 0.5, PI * 0.5)
+
+# 국제 컨테이너 항만: 안벽 에이프런, 초대형 적색 갠트리 크레인 2기, 컬러 컨테이너 야드, 항만청사, 정박 컨테이너선
+func _build_seaport(root: Node3D, w: float, d: float, _h: float, rng: RandomNumberGenerator) -> void:
+	# Concrete quay apron along the waterfront edge (-Z)
+	spawn_box(root, Vector3(0, 0.42, -d * 0.22), Vector3(w * 0.96, 0.35, d * 0.36), 0.0, mat_concrete)
+	spawn_box(root, Vector3(0, 0.62, -d * 0.40), Vector3(w * 0.96, 0.22, 0.8), 0.0, mat_white_mark)
+	# 2 towering Ship-to-Shore (STS) gantry cranes straddling the quay
+	for gx in [-w * 0.24, w * 0.14]:
+		for sx in [-3.4, 3.4]:
+			for sz in [-4.5, 4.5]:
+				spawn_box(root, Vector3(gx + sx, 0.3 + 11.5, -d * 0.22 + sz), Vector3(0.9, 23.0, 0.9), 0.0, mat_red_accent)
+			# horizontal portal beam
+			spawn_box(root, Vector3(gx + sx, 0.3 + 15.5, -d * 0.22), Vector3(0.7, 0.9, 10.2), 0.0, mat_red_accent)
+		# upper boom cantilevering out over the moored container vessel
+		spawn_box(root, Vector3(gx, 0.3 + 21.8, -d * 0.28), Vector3(7.6, 1.3, 24.0), 0.0, mat_red_accent)
+		spawn_box(root, Vector3(gx, 0.3 + 25.4, -d * 0.22), Vector3(5.6, 2.2, 4.2), 0.0, mat_white_mark)
+		# diagonal stay cables & spreader trolley
+		spawn_box(root, Vector3(gx, 0.3 + 17.5, -d * 0.38), Vector3(3.2, 1.1, 2.2), 0.0, mat_crane)
+		spawn_box(root, Vector3(gx, 0.3 + 13.0, -d * 0.38), Vector3(0.18, 8.2, 0.18), 0.0, mat_granite_dark)
+		spawn_box(root, Vector3(gx, 0.3 + 8.8, -d * 0.38), Vector3(5.4, 0.45, 2.2), 0.0, mat_crane)
+	# Moored container ship along waterfront edge
+	var ship_z := -d * 0.46
+	spawn_box(root, Vector3(-w * 0.05, 0.3 + 2.4, ship_z), Vector3(w * 0.68, 4.6, 9.2), 0.0, mat_granite_dark)
+	spawn_box(root, Vector3(-w * 0.05, 0.3 + 0.9, ship_z), Vector3(w * 0.70, 1.2, 9.5), 0.0, mat_red_accent)
+	# Ship wheelhouse bridge tower at stern
+	spawn_box(root, Vector3(w * 0.22, 0.3 + 8.4, ship_z), Vector3(6.8, 7.6, 7.2), 0.0, mat_white_mark)
+	spawn_box(root, Vector3(w * 0.22, 0.3 + 11.4, ship_z), Vector3(8.2, 1.6, 8.6), 0.0, mat_glass_dark)
+	# Deck container stacks on ship
+	for row in range(4):
+		var rx := -w * 0.30 + float(row) * 8.2
+		var tiers := rng.randi_range(2, 3)
+		for t in range(tiers):
+			var cmat := mat_containers[(row * 3 + t) % mat_containers.size()]
+			spawn_box(root, Vector3(rx, 0.3 + 5.7 + float(t) * 2.1, ship_z - 1.8), Vector3(6.6, 2.0, 2.5), 0.0, cmat)
+			spawn_box(root, Vector3(rx, 0.3 + 5.7 + float(t) * 2.1, ship_z + 1.8), Vector3(6.6, 2.0, 2.5), 0.0, mat_containers[(row + t + 2) % mat_containers.size()])
+	# Landside container yard stacks (+Z)
+	for lane in range(3):
+		var lz := d * 0.06 + float(lane) * 5.8
+		for col in range(5):
+			var cx := -w * 0.36 + float(col) * 9.2
+			var tiers := rng.randi_range(1, 3)
+			for t in range(tiers):
+				var cm := mat_containers[(lane * 5 + col + t) % mat_containers.size()]
+				spawn_box(root, Vector3(cx, 0.3 + 1.15 + float(t) * 2.2, lz), Vector3(7.4, 2.1, 2.6), 0.0, cm)
+	# Port Authority operations building on right side
+	spawn_box(root, Vector3(w * 0.33, 0.3 + 5.5, d * 0.22), Vector3(14.5, 11.0, 12.0), 0.0, mat_stone_white)
+	spawn_box(root, Vector3(w * 0.33, 0.3 + 6.8, d * 0.22 + 6.08), Vector3(12.2, 5.4, 0.14), 0.0, mat_glass_blue)
+	_sign_board(root, "국제 컨테이너 항만", Vector3(w * 0.33, 0.3 + 10.2, d * 0.22 + 6.25), 11.0, mat_blue_accent, 96)
+
+# 광역 화물철도역: 복선 화물철로, 대형 황색 레일 갠트리 크레인, 기관차+컨테이너 화차 편성, 화물 하역장
+func _build_cargo_rail(root: Node3D, w: float, d: float, _h: float, rng: RandomNumberGenerator) -> void:
+	# Twin freight rail ballast beds & tracks along -Z
+	for tz in [-d * 0.26, -d * 0.04]:
+		spawn_box(root, Vector3(0, 0.3 + 0.14, tz), Vector3(w * 0.96, 0.28, 3.8), 0.0, mat_granite_dark)
+		for rs in [-1.1, 1.1]:
+			spawn_box(root, Vector3(0, 0.3 + 0.32, tz + rs), Vector3(w * 0.96, 0.14, 0.18), 0.0, mat_aluminum)
+	# Diesel-electric freight locomotive + 4 container flatcars on front track
+	var fz := -d * 0.26
+	spawn_box(root, Vector3(-w * 0.34, 0.3 + 2.2, fz), Vector3(11.0, 3.8, 3.0), 0.0, mat_red_accent)
+	spawn_box(root, Vector3(-w * 0.38, 0.3 + 3.0, fz), Vector3(3.4, 1.5, 3.1), 0.0, mat_glass_dark)
+	spawn_box(root, Vector3(-w * 0.34, 0.3 + 1.4, fz + 1.54), Vector3(10.6, 0.45, 0.08), 0.0, mat_crane)
+	for car in range(4):
+		var cx := -w * 0.16 + float(car) * 11.4
+		spawn_box(root, Vector3(cx, 0.3 + 0.8, fz), Vector3(10.2, 0.55, 2.9), 0.0, mat_granite_dark)
+		var cmat := mat_containers[(car * 2 + rng.randi_range(0, 3)) % mat_containers.size()]
+		spawn_box(root, Vector3(cx, 0.3 + 2.3, fz), Vector3(9.0, 2.4, 2.5), 0.0, cmat)
+	# Yellow Rail-Mounted Gantry (RMG) crane straddling both tracks
+	for gx in [-w * 0.10, w * 0.22]:
+		for sx in [-2.6, 2.6]:
+			for sz in [-d * 0.38, d * 0.10]:
+				spawn_box(root, Vector3(gx + sx, 0.3 + 7.2, sz), Vector3(0.75, 14.4, 0.75), 0.0, mat_crane)
+		spawn_box(root, Vector3(gx, 0.3 + 14.4, -d * 0.14), Vector3(6.2, 1.2, d * 0.52), 0.0, mat_crane)
+		spawn_box(root, Vector3(gx, 0.3 + 12.2, -d * 0.14), Vector3(2.8, 1.4, 2.4), 0.0, mat_glass_dark)
+	# Corrugated freight depot & loading bays along +Z
+	spawn_box(root, Vector3(-w * 0.12, 0.3 + 4.4, d * 0.28), Vector3(w * 0.62, 8.8, d * 0.28), 0.0, mat_industrial)
+	spawn_box(root, Vector3(-w * 0.12, 0.3 + 9.0, d * 0.28), Vector3(w * 0.65, 0.45, d * 0.31), 0.0, mat_roof_dark)
+	for b_i in range(5):
+		var bx := -w * 0.36 + float(b_i) * (w * 0.12)
+		spawn_box(root, Vector3(bx, 0.3 + 2.1, d * 0.28 + d * 0.14 + 0.06), Vector3(3.8, 3.6, 0.12), 0.0, mat_granite_dark)
+	_sign_board(root, "광역 화물철도역", Vector3(-w * 0.12, 0.3 + 7.4, d * 0.28 + d * 0.14 + 0.20), 12.0, mat_blue_accent, 96)
+	# Container holding pad on right
+	for t in range(2):
+		spawn_box(root, Vector3(w * 0.32, 0.3 + 1.15 + float(t) * 2.2, d * 0.26), Vector3(8.0, 2.1, 2.6), 0.0, mat_containers[(t + 1) % mat_containers.size()])
+
+# 국제·지역공항: 곡면 유리 여객터미널 + 탑승교, 관제탑 + 레이더 돔, 활주로 노면표시, 주기장 여객기 2대
+func _build_airport(root: Node3D, w: float, d: float, _h: float, _rng: RandomNumberGenerator) -> void:
+	# Dark asphalt runway along -Z with crisp white threshold markings & centerline dashes
+	var rz := -d * 0.27
+	spawn_box(root, Vector3(0, 0.36, rz), Vector3(w * 0.96, 0.18, d * 0.34), 0.0, mat_granite_dark)
+	for sx in [-1.0, 1.0]:
+		for k in range(4):
+			spawn_box(root, Vector3(sx * (w * 0.43), 0.47, rz - 4.8 + float(k) * 3.2), Vector3(5.2, 0.05, 1.3), 0.0, mat_white_mark)
+	for dash in range(7):
+		var dx := -w * 0.30 + float(dash) * (w * 0.10)
+		spawn_box(root, Vector3(dx, 0.47, rz), Vector3(5.6, 0.05, 0.75), 0.0, mat_white_mark)
+	# Main glass terminal concourse along +Z
+	var tz := d * 0.27
+	spawn_box(root, Vector3(-w * 0.06, 0.3 + 6.5, tz), Vector3(w * 0.58, 13.0, d * 0.28), 0.0, mat_glass_blue)
+	for k in range(7):
+		var kx := -w * 0.33 + float(k) * (w * 0.09)
+		var arch_y := 13.5 + cos((float(k) - 3.0) * 0.45) * 2.2
+		spawn_box(root, Vector3(kx, 0.3 + arch_y, tz), Vector3(w * 0.095, 0.65, d * 0.33), 0.0, mat_aluminum)
+	_sign_board(root, "국제·지역공항", Vector3(-w * 0.06, 0.3 + 11.4, tz + d * 0.14 + 0.25), 15.0, mat_blue_accent, 110)
+	# 3 boarding jetbridges connecting terminal to apron
+	for jx in [-w * 0.24, -w * 0.06, w * 0.12]:
+		spawn_box(root, Vector3(jx, 0.3 + 4.4, tz - d * 0.20), Vector3(2.4, 2.4, 8.2), 0.0, mat_concrete)
+		spawn_box(root, Vector3(jx, 0.3 + 2.2, tz - d * 0.24), Vector3(0.55, 4.4, 0.55), 0.0, mat_aluminum)
+	# Tall ATC Control Tower on right flank with angled glass cab & radar dome
+	var atc_x := w * 0.35
+	var atc_z := d * 0.20
+	var shaft := add_mesh_node(root, "ATCShaft", make_cyl(2.6, 3.6, 26.0), mat_concrete)
+	shaft.position = Vector3(atc_x, 0.3 + 13.0, atc_z)
+	var cab := add_mesh_node(root, "ATCCab", make_cyl(5.2, 3.4, 4.4), mat_glass_dark)
+	cab.position = Vector3(atc_x, 0.3 + 27.6, atc_z)
+	var roof := add_mesh_node(root, "ATCRoof", make_cyl(5.6, 5.4, 0.9), mat_aluminum)
+	roof.position = Vector3(atc_x, 0.3 + 30.2, atc_z)
+	var dome := SphereMesh.new()
+	dome.radius = 2.0
+	dome.height = 4.0
+	var dn := add_mesh_node(root, "ATCRadar", dome, mat_white_mark)
+	dn.position = Vector3(atc_x, 0.3 + 32.0, atc_z)
+	spawn_box(root, Vector3(atc_x, 0.3 + 34.4, atc_z), Vector3(0.35, 1.4, 0.35), 0.0, mat_beacon_red)
+	# 2 parked white commercial airliners on the apron
+	for px in [-w * 0.22, w * 0.08]:
+		var pz := d * 0.02
+		var fuse := add_mesh_node(root, "JetFuse", make_cyl(1.45, 1.45, 18.0), mat_white_mark)
+		fuse.position = Vector3(px, 0.3 + 2.6, pz)
+		fuse.rotation = Vector3(PI * 0.5, 0.0, 0.0)
+		# swept main wings + tail stabilizer + vertical fin
+		spawn_box(root, Vector3(px, 0.3 + 2.2, pz + 0.6), Vector3(17.5, 0.35, 3.2), 0.0, mat_aluminum)
+		spawn_box(root, Vector3(px, 0.3 + 2.5, pz - 7.8), Vector3(6.8, 0.25, 1.8), 0.0, mat_aluminum)
+		spawn_box(root, Vector3(px, 0.3 + 5.0, pz - 7.8), Vector3(0.42, 4.2, 2.8), 0.0, mat_blue_accent)
+		# twin underwing engines
+		for ex in [-3.4, 3.4]:
+			var eng := add_mesh_node(root, "JetEng", make_cyl(0.65, 0.65, 2.6), mat_granite_dark)
+			eng.position = Vector3(px + ex, 0.3 + 1.6, pz + 1.2)
+			eng.rotation = Vector3(PI * 0.5, 0.0, 0.0)
 
 # 컨벤션센터: wide exhibition hall with a sweeping roof, glass lobby, flag row and plaza
 func _build_convention(root: Node3D, w: float, d: float, h: float) -> void:

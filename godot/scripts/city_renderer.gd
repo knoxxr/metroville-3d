@@ -97,6 +97,11 @@ var _overlay_tex: ImageTexture
 var _tiles_img: Image
 var _tiles_tex: ImageTexture
 var map_mode: bool = false
+var _event_fx: Node3D = null
+var _event_beam: MeshInstance3D = null
+var _event_ring: MeshInstance3D = null
+var _event_mat: StandardMaterial3D = null
+var _event_ring_mat: StandardMaterial3D = null
 
 # Forest bookkeeping (so trees can be cleared when roads/buildings arrive)
 var _tree_layers: Array = []      # Array of {"mm": MultiMesh, "group": int, "off": Vector3, "twist": float}
@@ -241,6 +246,13 @@ func _process(delta: float) -> void:
 		var ic: Sprite3D = _icons[bid]
 		if is_instance_valid(ic):
 			ic.position.y = ic.get_meta("base_y") + sin(t * 2.4 + float(bid)) * 0.8
+	if _event_fx != null and _event_fx.visible:
+		var pulse := 0.88 + 0.14 * sin(t * 3.1)
+		if _event_ring != null:
+			_event_ring.rotation.y = t * 0.9
+			_event_ring.scale = Vector3(pulse, 1.0, pulse)
+		if _event_beam != null:
+			_event_beam.scale = Vector3(0.92 + 0.10 * sin(t * 2.3), 1.0, 0.92 + 0.10 * sin(t * 2.3))
 
 func set_night_factor(night_val: float) -> void:
 	B.set_night_factor(night_val)
@@ -1805,7 +1817,70 @@ func refresh_infoview(sim: CitySimulation) -> void:
 	if _info_mode == "traffic":
 		set_traffic_overlay(true, sim)
 
+func _ensure_event_fx() -> void:
+	if _event_fx != null:
+		return
+	_event_fx = Node3D.new()
+	_event_fx.name = "CityEventBeacon"
+	_event_fx.visible = false
+	add_child(_event_fx)
+	_event_mat = StandardMaterial3D.new()
+	_event_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_event_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_event_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_event_mat.albedo_color = Color(1.0, 0.78, 0.25, 0.24)
+	_event_beam = MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 12.0
+	cm.bottom_radius = 4.2
+	cm.height = 130.0
+	cm.radial_segments = 20
+	cm.cap_top = false
+	cm.cap_bottom = false
+	_event_beam.mesh = cm
+	_event_beam.position = Vector3(0.0, 65.0, 0.0)
+	_event_beam.material_override = _event_mat
+	_event_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_event_fx.add_child(_event_beam)
+	_event_ring_mat = StandardMaterial3D.new()
+	_event_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_event_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_event_ring_mat.albedo_color = Color(1.0, 0.86, 0.35, 0.72)
+	_event_ring = MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 14.0
+	tm.outer_radius = 17.5
+	tm.rings = 24
+	tm.ring_segments = 12
+	_event_ring.mesh = tm
+	_event_ring.position = Vector3(0.0, 12.0, 0.0)
+	_event_ring.material_override = _event_ring_mat
+	_event_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_event_fx.add_child(_event_ring)
+
+func update_event_beacon(sim: CitySimulation) -> void:
+	var ev: Dictionary = sim.state.get("active_event", {})
+	if ev.is_empty() or map_mode:
+		if _event_fx != null:
+			_event_fx.visible = false
+		return
+	var bid: int = int(ev.get("bid", -1))
+	var b := sim.get_building(bid)
+	if b.is_empty():
+		if _event_fx != null:
+			_event_fx.visible = false
+		return
+	_ensure_event_fx()
+	var pos: Vector3 = b["pos"]
+	var bh: float = float(b.get("h", 18.0))
+	_event_fx.position = Vector3(pos.x, pos.y + bh * 0.5 + 3.0, pos.z)
+	var col: Color = ev.get("color", Color(1.0, 0.78, 0.25))
+	_event_mat.albedo_color = Color(col.r, col.g, col.b, 0.28 if _night > 0.35 else 0.19)
+	_event_ring_mat.albedo_color = Color(col.r, col.g, col.b, 0.82)
+	_event_fx.visible = true
+
 func refresh_icons(sim: CitySimulation) -> void:
+	update_event_beacon(sim)
 	var big := sim.buildings.size() > 800
 	var focus := Vector2(stream_focus.x, stream_focus.z)
 	var r2 := 1500.0 * 1500.0

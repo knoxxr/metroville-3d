@@ -397,7 +397,11 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 	var hh: int = int(floor(s["time_hours"])) % 24
 	var mm: int = int(floor((s["time_hours"] - floor(s["time_hours"])) * 60.0))
 	_lbl_city.text = s["city_name"]
-	_lbl_date.text = "%s · %s · %02d:%02d" % [sim.date_string(), sim.season_name(), hh, mm]
+	var pk: String = str(s.get("peak_phase", "평시"))
+	var pk_tag := (" · " + pk) if pk != "평시" else ""
+	var ev_d: Dictionary = s.get("active_event", {})
+	var ev_tag := (" · 🎉 " + str(ev_d.get("title", "")).split("·")[0].strip_edges()) if not ev_d.is_empty() else ""
+	_lbl_date.text = "%s · %s · %02d:%02d%s%s" % [sim.date_string(), sim.season_name(), hh, mm, pk_tag, ev_tag]
 	var pm: float = s["pm25"]
 	var g := CitySimulation.pm_grade(pm)
 	var wx := ""
@@ -1191,6 +1195,8 @@ func _select_category(cat: String) -> void:
 			dc.pressed.connect(func(): _pick_item("district_paint"); tool_selected.emit("district", "paint"))
 			_tray_items.add_child(dc)
 			_add_build_card("cargo_terminal", "city")
+			_add_build_card("cargo_rail", "bus")
+			_add_build_card("seaport", "port")
 			var de := _item_card("district_erase", "bulldoze", "지구 해제", "", "칠한 곳을 지구에서 뺍니다", Color(0.9, 0.45, 0.45))
 			de.pressed.connect(func(): _pick_item("district_erase"); tool_selected.emit("district", "erase"))
 			_tray_items.add_child(de)
@@ -1265,8 +1271,9 @@ func _select_category(cat: String) -> void:
 				_pick_item("tree_cherry")
 				tool_selected.emit("trees", "2")
 		"landmark":
-			_tray_title.text = "랜드마크 — 넓은 범위의 여가·지가 보너스 · 광역시부터 KTX역·야구장, 특례시부터 컨벤션센터 (관광 수입, 업무·상업 수요)"
+			_tray_title.text = "랜드마크·광역 관문 — 공항·KTX역·야구장·컨벤션센터로 관광·무역 수입과 업무·상업 수요를 끌어올리세요"
 			_add_build_card("landmark", "landmark")
+			_add_build_card("airport", "plane")
 			_add_build_card("ktx", "bus")
 			_add_build_card("ballpark", "park")
 			_add_build_card("rail_museum", "bus")
@@ -1327,6 +1334,9 @@ func _add_build_card(btype: String, icon: String) -> void:
 	if sp.has("radius"): tip += "\n서비스 반경 %dm" % int(sp["radius"])
 	if sp.has("gar"): tip += "\n쓰레기 처리 %d/일%s" % [int(sp["gar"]), (" · 저장 용량 %d" % int(sp["gar_store"])) if sp.has("gar_store") else ""]
 	if sp.has("sew"): tip += "\n하수 처리 %d ㎥" % int(sp["sew"])
+	if sp.get("waterfront", false): tip += "\n🌊 해안·강변 인접 배치 필수 · 컨테이너 수출·무역 수입 대폭 증가"
+	if sp.get("cargo_rail", false): tip += "\n🚂 철도 화물 분담 +22% (도로 화물트럭 정체 완화) · 수입 원가 절감"
+	if sp.get("airport", false): tip += "\n✈️ 광역 관광·무역 수입 급증 · 업무/상업 수요 촉진 · 대규모 국제행사 유치"
 	if sp.has("nimby"): tip += "\n⚠ 기피시설: 반경 %dm 지가·행복도 하락" % int(sp["nimby"])
 	tip += "\nR: 회전 · 도로 근처에서 자동 정렬"
 	var card := _item_card(btype, icon, sp["name"], "₩" + _fmt_num(sp["cost"]), tip)
@@ -1521,7 +1531,7 @@ func _build_econ_panel() -> void:
 	var right := VBoxContainer.new(); right.size_flags_horizontal = Control.SIZE_EXPAND_FILL; cols.add_child(right)
 
 	left.add_child(_label("수입 (일)", 13, Color(0.45, 0.92, 0.55)))
-	for k in [["income_res", "주거세"], ["income_com", "상업세"], ["income_ind", "산업세"], ["income_off", "업무세"], ["income_transit", "대중교통 운임"]]:
+	for k in [["income_res", "주거세"], ["income_com", "상업세"], ["income_ind", "산업세"], ["income_off", "업무세"], ["income_transit", "대중교통 운임"], ["income_tourism", "관광·행사 수입"], ["income_trade", "광역 무역·수출"]]:
 		_econ_labels[k[0]] = _econ_row(left, k[1])
 	right.add_child(_label("지출 (일)", 13, Color(1.0, 0.5, 0.48)))
 	for k in [["upkeep_roads", "도로 유지비"], ["upkeep_services", "공공시설·발전소·역 유지비"], ["upkeep_transit", "선로·버스 운영비"], ["upkeep_policy", "정책 비용"], ["upkeep_import", "상품 수입 비용"], ["upkeep_loans", "대출 상환"]]:
@@ -1689,15 +1699,19 @@ func _econ_row(parent: VBoxContainer, name_s: String) -> Label:
 func _refresh_econ(s: Dictionary) -> void:
 	if _econ_budget_box != null and _econ_budget_box.visible and _econ_panel.visible:
 		_refresh_budget()
-	for k in ["income_res", "income_com", "income_ind", "income_off", "income_transit"]:
-		(_econ_labels[k] as Label).text = "+₩" + _fmt_num(s[k])
+	for k in ["income_res", "income_com", "income_ind", "income_off", "income_transit", "income_tourism", "income_trade"]:
+		(_econ_labels[k] as Label).text = "+₩" + _fmt_num(int(s.get(k, 0)))
 	for k in ["upkeep_roads", "upkeep_services", "upkeep_transit", "upkeep_policy", "upkeep_import", "upkeep_loans"]:
 		(_econ_labels[k] as Label).text = "-₩" + _fmt_num(s[k])
 	var net: int = s["daily_net"]
 	var nl: Label = _econ_labels["daily_net"]
 	nl.text = ("+₩" if net >= 0 else "-₩") + _fmt_num(absi(net))
 	nl.add_theme_color_override("font_color", Color(0.45, 0.92, 0.55) if net >= 0 else Color(1.0, 0.45, 0.42))
-	(_econ_labels["supply"] as Label).text = "물류: 산업 생산 %.0f / 상업 수요 %.0f · 충족 %d%% (수입 %.0f · 수출 %.0f)" % [s["goods_prod"], s["goods_demand"], int(s["goods_ratio"] * 100.0), s["goods_import"], s["goods_export"]]
+	var rail_pct := int(round(float(s.get("freight_rail_share", 0.0)) * 100.0))
+	var hub_txt := " · 철도/해운 분담 %d%% (항만 %d · 화물철도 %d · 공항 %d)" % [rail_pct, int(s.get("seaports", 0)), int(s.get("cargo_rails", 0)), int(s.get("airports", 0))]
+	var ev_d: Dictionary = s.get("active_event", {})
+	var ev_txt := ("  |  🎉 %s (남은 %d일)" % [str(ev_d.get("title", "")), int(ev_d.get("days_left", 0))]) if not ev_d.is_empty() else ""
+	(_econ_labels["supply"] as Label).text = "물류: 생산 %.0f / 수요 %.0f · 충족 %d%% (수입 %.0f · 수출 %.0f)%s%s" % [s["goods_prod"], s["goods_demand"], int(s["goods_ratio"] * 100.0), s["goods_import"], s["goods_export"], hub_txt, ev_txt]
 	(_econ_labels["edu"] as Label).text = "교육: 미교육 %d%% · 초등 %d%% · 고등 %d%% · 대졸 %d%%  |  고용 %s / 노동력 %s / 일자리 %s · 실업률 %d%%" % [
 		int(s["edu_unedu"] * 100.0), int(s["edu_basic"] * 100.0), int(s["edu_well"] * 100.0), int(s["edu_high"] * 100.0),
 		_fmt_num(s["employed"]), _fmt_num(s["workforce"]), _fmt_num(s["total_jobs"]), int(s["unemployment"] * 100.0)]
@@ -2669,6 +2683,16 @@ func _refresh_inspector(b: Dictionary) -> void:
 		lines.append(line)
 	if b["type"] == "cargo_terminal":
 		lines.append("화물차 %d대 운행 · 수입 물류비 -30%% · 정체 시 배송 안정" % _sim.fleet.count("cargo") if _sim != null else "")
+	elif b["type"] == "cargo_rail" and _sim != null:
+		lines.append("🚂 철도 화물 분담 %d%% · 도로 트럭 정체 완화 · 일 광역무역 ₩%s" % [int(round(float(_sim.state.get("freight_rail_share", 0.0)) * 100.0)), _fmt_num(int(_sim.state.get("income_trade", 0)))])
+	elif b["type"] == "seaport" and _sim != null:
+		lines.append("🚢 국제 컨테이너 항만 · 수입한도 +20%% · 일 광역무역 ₩%s" % _fmt_num(int(_sim.state.get("income_trade", 0))))
+	elif b["type"] == "airport" and _sim != null:
+		lines.append("✈️ 국제·지역공항 · 일 관광 ₩%s · 광역무역 ₩%s · 소음반경 420m" % [_fmt_num(int(_sim.state.get("income_tourism", 0))), _fmt_num(int(_sim.state.get("income_trade", 0)))])
+	if _sim != null:
+		var act_ev: Dictionary = _sim.state.get("active_event", {})
+		if not act_ev.is_empty() and int(act_ev.get("bid", -1)) == int(b["id"]):
+			lines.append("🎉 행사 진행 중: %s (남은 %d일 · 전력 +%.0fMW)" % [str(act_ev.get("title", "")), int(act_ev.get("days_left", 0)), float(act_ev.get("power_mw", 0.0))])
 	if b["status"] == "burning" and _sim != null:
 		lines.append("🔥 화재 진행 %d초 · %s" % [int(b["burn_t"]), "소방차 출동 중" if b.has("fire_unit") and not b.get("fire_lost", false) else "출동 가능한 소방차 없음"])
 	lines.append("전력 %s · 수도 %s%s" % ["✔" if b["has_power"] else "✖ 부족", "✔" if b["has_water"] else "✖ 부족", (" · 상품 " + ("✔" if b["has_goods"] else "✖ 부족")) if CitySimulation.is_com_type(b["type"]) else ""])

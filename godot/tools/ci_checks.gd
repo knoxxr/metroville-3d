@@ -1078,4 +1078,51 @@ func city_simulator_lab() -> void:
 		z_cnt > 20 and zoned_now == z_cnt and zoned_after_undo == 0 and z_cnt2 > 20 and dz_cnt == z_cnt2,
 		"zoned=%d after_undo=%d com=%d dezoned=%d" % [z_cnt, zoned_after_undo, z_cnt2, dz_cnt])
 
+	# 14) Regional Logistics & Coastal/Air Hubs (v1.24.0 Track 3A)
+	var sim_tr := CitySimulation.new()
+	sim_tr.reset_and_build_demo()
+	sim_tr.state["treasury"] = 2000000
+	sim_tr.state["milestone"] = 8
+	sim_tr.run_tick(0.0)
+	var trade_before := int(sim_tr.state["income_trade"])
+	var tour_before := int(sim_tr.state["income_tourism"])
+	# Inland placement of waterfront seaport must be rejected
+	var inland_ev := sim_tr.evaluate_placement("seaport", Vector3(TerrainField.WORLD_CENTER - 900.0, 25.0, TerrainField.WORLD_CENTER), 0.0)
+	var cz_tr := TerrainField.WORLD_CENTER + 620.0
+	var rx_tr := TerrainField.river_center_x(cz_tr)
+	var sp_p := Vector3(rx_tr + TerrainField.river_half_width(cz_tr) + 52.0, 0.0, cz_tr); sp_p.y = TerrainField.sample_height(sp_p.x, sp_p.z)
+	var cr_p := Vector3(sp_p.x + 100.0, 0.0, cz_tr + 20.0); cr_p.y = TerrainField.sample_height(cr_p.x, cr_p.z)
+	var ap_p := Vector3(sp_p.x + 125.0, 0.0, cz_tr - 115.0); ap_p.y = TerrainField.sample_height(ap_p.x, ap_p.z)
+	var ok_sp := sim_tr.place_service("seaport", sp_p, PI * 0.5)
+	var ok_cr := sim_tr.place_service("cargo_rail", cr_p, 0.0)
+	var ok_ap := sim_tr.place_service("airport", ap_p, 0.0)
+	sim_tr.run_tick(0.0)
+	var trade_after := int(sim_tr.state["income_trade"])
+	var tour_after := int(sim_tr.state["income_tourism"])
+	var rail_sh := float(sim_tr.state["freight_rail_share"])
+	check("trade.seaport_rail_airport_economy",
+		not bool(inland_ev["valid"]) and ok_sp and ok_cr and ok_ap
+		and int(sim_tr.state["seaports"]) >= 1 and int(sim_tr.state["cargo_rails"]) >= 1 and int(sim_tr.state["airports"]) >= 1
+		and trade_after > trade_before + 1500 and tour_after > tour_before and rail_sh >= 0.35,
+		"inland_ok=%s sp=%s cr=%s ap=%s trade=%d->%d tour=%d->%d rail_sh=%.2f" % [str(inland_ev["valid"]), str(ok_sp), str(ok_cr), str(ok_ap), trade_before, trade_after, tour_before, tour_after, rail_sh])
+
+	# 15) Dynamic City Events, Power/Tourism/Traffic Surge, Peak Phase & Save Round-trip (v1.24.0 Track 3B)
+	var pow_pre := float(sim_tr.state["power_use"])
+	var tour_pre := int(sim_tr.state["income_tourism"])
+	sim_tr.state["time_hours"] = 18.2
+	var ev_obj := sim_tr.trigger_city_event("airport")
+	sim_tr.run_tick(0.0)
+	var pow_ev := float(sim_tr.state["power_use"])
+	var tour_ev := int(sim_tr.state["income_tourism"])
+	var pk_ev := str(sim_tr.state["peak_phase"])
+	var ev_dict := sim_tr.to_dict()
+	var sim_ev_rt := CitySimulation.new()
+	sim_ev_rt.load_dict(ev_dict)
+	var rt_ev: Dictionary = sim_ev_rt.state.get("active_event", {})
+	check("events.dynamic_city_event_and_peak",
+		not ev_obj.is_empty() and pow_ev >= pow_pre + 20.0 and tour_ev > tour_pre
+		and pk_ev == "퇴근 첨두" and str(rt_ev.get("btype", "")) == "airport" and rt_ev.get("color", null) is Color,
+		"pow=%.1f->%.1f tour=%d->%d peak=%s rt=%s" % [pow_pre, pow_ev, tour_pre, tour_ev, pk_ev, str(rt_ev.get("btype", ""))])
+
+
 

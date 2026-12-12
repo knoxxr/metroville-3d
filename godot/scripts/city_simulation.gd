@@ -74,6 +74,9 @@ const BUILDING_SPECS := {
 	"community": {"name": "행정복지센터 (주민센터)", "cost": 6000, "upkeep": 140, "w": 22.0, "d": 18.0, "base_h": 13.0, "step_h": 0.0, "res": 0, "jobs": 16, "pow": -3.0, "wat": -2.0, "svc": "welfare", "radius": 420.0, "ms": 1},
 	"library":   {"name": "공공도서관", "cost": 7000, "upkeep": 160, "w": 24.0, "d": 20.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 12, "pow": -3.0, "wat": -1.0, "svc": "edu", "radius": 300.0, "ms": 2},
 	"cargo_terminal": {"name": "화물 터미널 (물류센터)", "cost": 18000, "upkeep": 260, "w": 46.0, "d": 34.0, "base_h": 11.0, "step_h": 0.0, "res": 0, "jobs": 60, "pow": -8.0, "wat": -2.0, "cargo": true, "ms": 2},
+	"cargo_rail": {"name": "광역 화물철도역", "cost": 36000, "upkeep": 420, "w": 68.0, "d": 32.0, "base_h": 13.0, "step_h": 0.0, "res": 0, "jobs": 110, "pow": -14.0, "wat": -2.0, "cargo": true, "cargo_rail": true, "nimby": 200.0, "boost": {"i": 0.12}, "ms": 3},
+	"seaport":   {"name": "국제 컨테이너 항만", "cost": 55000, "upkeep": 620, "w": 76.0, "d": 48.0, "base_h": 22.0, "step_h": 0.0, "res": 0, "jobs": 180, "pow": -18.0, "wat": -4.0, "cargo": true, "seaport": true, "waterfront": true, "nimby": 240.0, "tourism": 12, "boost": {"i": 0.14, "c": 0.08}, "ms": 4},
+	"airport":   {"name": "국제·지역공항", "cost": 140000, "upkeep": 1650, "w": 116.0, "d": 56.0, "base_h": 24.0, "step_h": 0.0, "res": 0, "jobs": 320, "pow": -36.0, "wat": -12.0, "svc": "park", "radius": 1100.0, "airport": true, "nimby": 420.0, "poll": 0.25, "tourism": 52, "boost": {"o": 0.18, "c": 0.14}, "ms": 6},
 	"reservoir": {"name": "배수지 (가압·저류)", "cost": 5000, "upkeep": 90, "w": 26.0, "d": 26.0, "base_h": 6.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": -3.0, "wat": 0.0, "reservoir": true, "ms": 1},
 	"water":     {"name": "취수장", "cost": 4000, "upkeep": 120, "w": 14.0, "d": 14.0, "base_h": 10.0, "step_h": 0.0, "res": 0, "jobs": 8, "pow": -8.0, "wat": 520.0, "ms": 0},
 	"fire":      {"name": "소방서", "cost": 7500, "upkeep": 200, "w": 17.0, "d": 15.0, "base_h": 12.0, "step_h": 0.0, "res": 0, "jobs": 20, "pow": -4.0, "wat": -4.0, "svc": "fire", "radius": 280.0, "ms": 1},
@@ -345,6 +348,14 @@ func _reset_state() -> void:
 		"resilience_score": 100.0,
 		"signal_opt": false,
 		"bus_priority": false,
+		"seaports": 0,
+		"cargo_rails": 0,
+		"airports": 0,
+		"income_trade": 0,
+		"freight_rail_share": 0.0,
+		"active_event": {},
+		"event_cooldown": 3,
+		"peak_phase": "평시",
 		"pop_history": [] as Array[int],
 		"money_history": [] as Array[int],
 		"event_pos": Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER),
@@ -1280,7 +1291,8 @@ func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over:
 			var sg: Dictionary = roads.segments[on2["seg_id"]]
 			if on2["dist"] < RoadNetwork.half_total_width(sg["type"]) - 0.3 and not sg["is_bridge"] and int(sg.get("elev", 0)) >= 0:
 				res["valid"] = false; res["reason"] = "도로와 겹칩니다"; return res
-	if hmax - hmin > (18.0 if big else 9.0):
+	var large_hub: bool = big or btype in ["seaport", "cargo_rail", "airport"]
+	if hmax - hmin > (18.0 if large_hub else 9.0):
 		res["valid"] = false; res["reason"] = "경사가 너무 급합니다"; return res
 	for b in buildings_near(pos, Vector2(w, d).length() * 0.5 + 130.0):
 		if int(b["id"]) == ignore_bid:
@@ -1291,15 +1303,18 @@ func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over:
 			continue
 		if _rects_overlap(pos, yaw, w, d, bp, b["yaw"], b["w"], b["d"], 5 if big else 3):
 			res["valid"] = false; res["reason"] = "다른 건물과 겹칩니다"; return res
-	if btype == "water":
+	if btype == "water" or bool(spec.get("waterfront", false)):
 		var near_water := false
+		var dists: Array = [30.0, 55.0, 85.0, 110.0] if bool(spec.get("waterfront", false)) else [25.0, 45.0, 70.0]
 		for k in range(16):
 			var ang := TAU * float(k) / 16.0
-			for rdist in [25.0, 45.0, 70.0]:
+			for rdist in dists:
 				if TerrainField.is_water(pos.x + cos(ang) * rdist, pos.z + sin(ang) * rdist):
 					near_water = true
 		if not near_water:
-			res["valid"] = false; res["reason"] = "강·호숫가 근처에 지어야 합니다"; return res
+			res["valid"] = false
+			res["reason"] = "해안·강변 근처에 지어야 합니다" if bool(spec.get("waterfront", false)) else "강·호숫가 근처에 지어야 합니다"
+			return res
 	return res
 
 func place_service(btype: String, cursor: Vector3, user_yaw: float) -> bool:
@@ -1924,6 +1939,8 @@ static func _enc(v):
 		return {"__v3": [v.x, v.y, v.z]}
 	if v is Vector2i:
 		return {"__v2i": [v.x, v.y]}
+	if v is Color:
+		return {"__col": [v.r, v.g, v.b, v.a]}
 	if v is Array:
 		var out: Array = []
 		for e in v:
@@ -1942,6 +1959,8 @@ static func _dec(v):
 			return Vector3(v["__v3"][0], v["__v3"][1], v["__v3"][2])
 		if v.has("__v2i"):
 			return Vector2i(int(v["__v2i"][0]), int(v["__v2i"][1]))
+		if v.has("__col"):
+			return Color(float(v["__col"][0]), float(v["__col"][1]), float(v["__col"][2]), float(v["__col"][3]))
 		var od := {}
 		for k in v.keys():
 			od[k] = _dec(v[k])
@@ -2890,6 +2909,69 @@ func _on_new_day() -> void:
 		ah.pop_front()
 	if week() == 1 and m == 1:
 		push_news("새해가 밝았습니다! %d년 · 합계출산율 %.2f · 고령인구 %d%%" % [year(), fertility_tfr(), int(float(state["n_old"]) / tot * 100.0)], state["event_pos"], -1, "milestone")
+	_tick_city_events()
+
+const CITY_EVENT_DEFS := {
+	"ballpark": {"title": "⚾ 프로야구 홈경기 · 만원 관중", "days": 2, "tourism_mul": 1.55, "trade_mul": 1.0, "transit_boost": 0.10, "power_mw": 22.0, "traffic_mul": 1.28, "color": Color(1.0, 0.72, 0.20)},
+	"convention": {"title": "🌐 국제 MICE 박람회 개막", "days": 3, "tourism_mul": 1.50, "trade_mul": 1.15, "transit_boost": 0.08, "power_mw": 26.0, "traffic_mul": 1.22, "color": Color(0.25, 0.85, 1.0)},
+	"market": {"title": "🏮 전통시장 야시장 · 지역축제", "days": 2, "tourism_mul": 1.32, "trade_mul": 1.0, "transit_boost": 0.05, "power_mw": 10.0, "traffic_mul": 1.15, "color": Color(1.0, 0.48, 0.35)},
+	"airport": {"title": "✈️ 국제 노선 성수기 · 해외 관광객 급증", "days": 3, "tourism_mul": 1.65, "trade_mul": 1.25, "transit_boost": 0.09, "power_mw": 24.0, "traffic_mul": 1.24, "color": Color(0.45, 0.78, 1.0)},
+	"seaport": {"title": "🚢 초대형 컨테이너선 입항 · 수출 호황", "days": 3, "tourism_mul": 1.15, "trade_mul": 1.45, "transit_boost": 0.03, "power_mw": 18.0, "traffic_mul": 1.18, "color": Color(0.25, 0.92, 0.65)},
+	"ktx": {"title": "🚄 KTX 연휴 특별 수송 · 광역 방문객 집중", "days": 2, "tourism_mul": 1.38, "trade_mul": 1.05, "transit_boost": 0.14, "power_mw": 16.0, "traffic_mul": 1.20, "color": Color(0.35, 0.88, 0.98)}
+}
+
+func trigger_city_event(kind: String = "") -> Dictionary:
+	var cands: Array = []
+	for b in buildings:
+		if b["status"] != "active":
+			continue
+		var bt: String = str(b["type"])
+		if not CITY_EVENT_DEFS.has(bt):
+			continue
+		if kind != "" and bt != kind:
+			continue
+		cands.append(b)
+	if cands.is_empty():
+		return {}
+	var chosen: Dictionary = cands[rng.randi_range(0, cands.size() - 1)]
+	var bt: String = str(chosen["type"])
+	var def: Dictionary = CITY_EVENT_DEFS[bt]
+	var ev := {
+		"btype": bt,
+		"bid": int(chosen["id"]),
+		"pos": chosen["pos"],
+		"title": str(def["title"]),
+		"days_left": int(def["days"]),
+		"tourism_mul": float(def["tourism_mul"]),
+		"trade_mul": float(def["trade_mul"]),
+		"transit_boost": float(def["transit_boost"]),
+		"power_mw": float(def["power_mw"]),
+		"traffic_mul": float(def["traffic_mul"]),
+		"color": def["color"]
+	}
+	state["active_event"] = ev
+	state["event_cooldown"] = int(def["days"]) + rng.randi_range(3, 6)
+	push_news("🎉 %s (전력 +%.0fMW · 클릭해 행사장 이동)" % [ev["title"], ev["power_mw"]], ev["pos"], int(ev["bid"]), "milestone")
+	return ev
+
+func _tick_city_events() -> void:
+	var ev: Dictionary = state.get("active_event", {})
+	if not ev.is_empty():
+		var bid: int = int(ev.get("bid", -1))
+		var left: int = int(ev.get("days_left", 0)) - 1
+		if left <= 0 or not _b_index.has(bid):
+			state["active_event"] = {}
+		else:
+			ev["days_left"] = left
+			state["active_event"] = ev
+		return
+	var cd: int = int(state.get("event_cooldown", 3)) - 1
+	if cd > 0:
+		state["event_cooldown"] = cd
+		return
+	state["event_cooldown"] = 2
+	if rng.randf() < 0.45:
+		trigger_city_event("")
 
 func fertility_tfr() -> float:
 	return 1.25 * float(state["fertility"])
@@ -3442,6 +3524,17 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		p_use *= heat_mul
 		for g in pg_use.keys():
 			pg_use[g] = float(pg_use[g]) * heat_mul
+	var act_ev: Dictionary = state.get("active_event", {})
+	if not act_ev.is_empty():
+		var ev_mw := float(act_ev.get("power_mw", 0.0))
+		if ev_mw > 0.0:
+			p_use += ev_mw
+			var ev_bid := int(act_ev.get("bid", -1))
+			if _b_index.has(ev_bid):
+				var ev_b: Dictionary = _b_index[ev_bid]
+				var ev_pg := int(ev_b.get("pg", 0))
+				if ev_pg != 0:
+					pg_use[ev_pg] = float(pg_use.get(ev_pg, 0.0)) + ev_mw
 	state["uhi_delta"] = snappedf(uhi, 0.1)
 	state["power_prod"] = p_prod
 	state["power_use"] = p_use
@@ -3503,8 +3596,12 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var old_cutoff := day_now - old_days()
 	var w_reach := util.water_reach()
 	var terminals := 0
+	var seaports := 0
+	var cargo_rails := 0
+	var airports := 0
 	var boost_o := 0.0
 	var boost_c := 0.0
+	var boost_i := 0.0
 	var seen_boost: Dictionary = {}
 	var to_remove: Array[int] = []
 	# Large cities: each zoned building runs its detailed update every `slices` ticks (with a scaled timestep)
@@ -3521,10 +3618,17 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		if b["status"] == "active":
 			if btype == "cargo_terminal":
 				terminals += 1
+			elif btype == "seaport":
+				seaports += 1
+			elif btype == "cargo_rail":
+				cargo_rails += 1
+			elif btype == "airport":
+				airports += 1
 			if sp.has("boost") and not seen_boost.has(btype):
 				seen_boost[btype] = true
 				boost_o += float(sp["boost"].get("o", 0.0))
 				boost_c += float(sp["boost"].get("c", 0.0))
+				boost_i += float(sp["boost"].get("i", 0.0))
 		if b["status"] == "planned":
 			# Planned complexes break ground once the housing market is hot enough
 			if tick_dt > 0.0 and is_zone_unlocked(ZoneGrid.Zone.RES_HIGH) and float(state["demand_r"]) >= 0.32 and rng.randf() < 0.06 * tick_dt:
@@ -3803,18 +3907,31 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		_road_upkeep_cache = ru
 	var road_upkeep := _road_upkeep_cache
 
-	# Goods supply chain
+	# Goods supply chain & regional trade hubs (항만 · 화물철도 · 공항)
+	state["cargo_terminals"] = terminals
+	state["seaports"] = seaports
+	state["cargo_rails"] = cargo_rails
+	state["airports"] = airports
 	state["goods_prod"] = ind_goods
 	state["goods_demand"] = com_demand
 	var net_g: float = ind_goods - com_demand
 	state["goods_export"] = net_g if net_g > 0.0 else 0.0
-	state["goods_import"] = minf(-net_g, com_demand * float(state.get("import_cap", IMPORT_CAP))) if net_g < 0.0 else 0.0
+	var dyn_import_cap: float = minf(0.85, float(state.get("import_cap", IMPORT_CAP)) + float(seaports) * 0.20 + float(cargo_rails) * 0.15 + float(airports) * 0.10)
+	state["goods_import"] = minf(-net_g, com_demand * dyn_import_cap) if net_g < 0.0 else 0.0
 
-	state["cargo_terminals"] = terminals
-	# a freight terminal consolidates loads: deliveries suffer less from congestion and imports cost less
-	var delivery := clampf((float(state["traffic_flow"]) - 0.45) / 0.35, 0.8 if terminals > 0 else 0.6, 1.0)
+	var freight_rail_share: float = clampf(float(cargo_rails) * 0.22 + float(seaports) * 0.14, 0.0, 0.45)
+	state["freight_rail_share"] = snappedf(freight_rail_share, 0.01)
+	var has_hub: bool = (terminals + seaports + cargo_rails + airports) > 0
+	var delivery_floor: float = clampf((0.80 if has_hub else 0.60) + freight_rail_share * 0.25, 0.60, 0.96)
+	var delivery := clampf((float(state["traffic_flow"]) - 0.45) / 0.35 + freight_rail_share * 0.15, delivery_floor, 1.0)
 	state["goods_ratio"] = 1.0 if com_demand <= 0.1 else minf(1.0, (ind_goods + state["goods_import"]) * delivery / com_demand * (1.1 if policy("local_currency") else 1.0))
-	var import_cost := int(state["goods_import"] * IMPORT_COST * (0.7 if terminals > 0 else 1.0))
+	var import_disc: float = clampf(1.0 - (0.30 if terminals > 0 else 0.0) - float(seaports) * 0.18 - float(cargo_rails) * 0.12 - float(airports) * 0.08, 0.40, 1.0)
+	var import_cost := int(state["goods_import"] * IMPORT_COST * import_disc)
+	var trade_mul: float = float(act_ev.get("trade_mul", 1.0)) if not act_ev.is_empty() else 1.0
+	var hub_export_k: float = 1.0 + float(seaports) * 0.65 + float(cargo_rails) * 0.40 + float(airports) * 0.55 + float(terminals) * 0.20
+	var export_rev := float(state["goods_export"]) * 12.0 * hub_export_k
+	var hub_handling_rev := (float(seaports) * 950.0 + float(cargo_rails) * 620.0 + float(airports) * 1150.0) * (0.45 + 0.55 * clampf(float(pop) / 18000.0, 0.2, 1.6))
+	state["income_trade"] = int(round((export_rev + hub_handling_rev) * trade_mul))
 
 	var edu_cov := 0.0
 	var edu_n := 0
@@ -3869,6 +3986,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		share = minf(0.75, share + 0.12)
 	if bool(state.get("bus_priority", false)) and share > 0.0 and not bus_lines.is_empty():
 		share = minf(0.78, share + 0.05)
+	if not act_ev.is_empty() and share > 0.0:
+		share = minf(0.82, share + float(act_ev.get("transit_boost", 0.0)))
 	var riders := int(float(emp) * share * 2.0 + float(pop - workforce) * share * 0.6)
 	state["transit_share"] = share
 	state["transit_riders"] = riders
@@ -3889,7 +4008,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["income_ind"] = inc_i
 	state["income_off"] = inc_o
 	state["income_tourism"] = _tourism_income()
-	state["daily_income"] = inc_r + inc_c + inc_i + inc_o + int(state["income_transit"]) + int(state["income_tourism"]) + toll_rev
+	state["daily_income"] = inc_r + inc_c + inc_i + inc_o + int(state["income_transit"]) + int(state["income_tourism"]) + int(state["income_trade"]) + toll_rev
 	state["upkeep_roads"] = road_upkeep
 	state["upkeep_services"] = svc_upkeep
 	state["upkeep_import"] = import_cost
@@ -3922,6 +4041,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		active_sids[sid] = true
 	_congested_segs.clear()
 	var smart_sig := policy("smart_signal") or bool(state.get("signal_opt", false))
+	var freight_relief := 1.0 - freight_rail_share * 0.28
 	var flow_sum := float(maxi(0, total_segs - active_sids.size()))
 	for sid in active_sids.keys():
 		if not roads.segments.has(sid):
@@ -3936,12 +4056,21 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		var cap: float = float(rsp["capacity"]) * (1.35 if int(seg.get("oneway", 0)) != 0 else 1.0)
 		var sigs := int(roads.is_signalized(int(seg["start_id"]))) + int(roads.is_signalized(int(seg["end_id"])))
 		cap *= 1.0 - 0.06 * float(sigs) * (0.6 if smart_sig else 1.0)
-		var cg := tr / maxf(1.0, cap * maxf(0.4, float(seg["length"]) / 120.0)) * (0.85 if smart_sig else 1.0)
+		var cg := tr / maxf(1.0, cap * maxf(0.4, float(seg["length"]) / 120.0)) * (0.85 if smart_sig else 1.0) * freight_relief
 		seg["congestion"] = cg
 		if cg > 0.0:
 			_congested_segs[sid] = true
 		flow_sum += clampf(1.0 - cg * 0.55, 0.25, 1.0)
 	state["traffic_flow"] = flow_sum / float(total_segs) if total_segs > 0 else 1.0
+	var th := float(state["time_hours"])
+	if th >= 7.0 and th < 9.5:
+		state["peak_phase"] = "출근 첨두"
+	elif th >= 17.5 and th < 20.0:
+		state["peak_phase"] = "퇴근 첨두"
+	elif not act_ev.is_empty():
+		state["peak_phase"] = "행사 집중"
+	else:
+		state["peak_phase"] = "평시"
 
 	var city_happy := happy_sum / float(happy_n) if happy_n > 0 else 0.8
 	state["happiness"] = city_happy
@@ -3965,9 +4094,10 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	if policy("greenbelt"): dr -= 0.05
 	if policy("edu_zone"): do_ += 0.05
 	if policy("local_currency"): dc += 0.10
-	# late-game landmarks pull business and visitors to the whole city (each kind counts once)
+	# late-game landmarks & logistics hubs pull business, industry and visitors (each kind counts once)
 	do_ += boost_o
 	dc += boost_c
+	di += boost_i
 	if not is_zone_unlocked(ZoneGrid.Zone.OFFICE):
 		di += do_ * 0.5
 	state["demand_r"] = clampf(dr, 0.0, 1.0)
@@ -4094,11 +4224,14 @@ func _tourism_income() -> int:
 		if (d["policies"] as Dictionary).has("heritage"):
 			var st: Dictionary = district_stats.get(int(d["id"]), {})
 			t += int(st.get("buildings", 0)) * 18
-	# traditional markets draw visitors (more in a bigger city)
+	# traditional markets, landmarks, and airports draw visitors (more in a bigger city)
 	for b in buildings:
 		var tsp: Dictionary = BUILDING_SPECS[b["type"]]
 		if tsp.has("tourism") and b["status"] == "active":
 			t += int(float(tsp["tourism"]) * sqrt(maxf(1.0, float(state["population"]))))
+	var ev: Dictionary = state.get("active_event", {})
+	if not ev.is_empty():
+		t = int(round(float(t) * float(ev.get("tourism_mul", 1.0))))
 	return t
 
 func _update_district_stats() -> void:
@@ -4323,7 +4456,9 @@ func _cached_nids() -> Array:
 	return _nids_cache
 
 func target_vehicle_count() -> int:
-	return clampi(int(float(base_vehicle_count()) * traffic_factor(float(state["time_hours"]))), 8, vehicle_limit)
+	var ev: Dictionary = state.get("active_event", {})
+	var ev_mul := float(ev.get("traffic_mul", 1.0)) if not ev.is_empty() else 1.0
+	return clampi(int(float(base_vehicle_count()) * traffic_factor(float(state["time_hours"])) * ev_mul), 8, vehicle_limit)
 
 # Trip ends: homes, workplaces, shops (sampled from the buildings, refreshed when the city changes)
 var _trip_pool: Dictionary = {}
@@ -4371,7 +4506,7 @@ func _pick(kind: String, near: Vector3 = Vector3.INF) -> Dictionary:
 	return best
 
 # A commuting trip for the current hour: 출근 (home → work) in the morning, 퇴근 back in the evening,
-# 장보기 (home ↔ shops) during the day; some people commute in from / out to other cities via the highway.
+# 장보기 (home ↔ shops) during the day, plus dynamic city event trips (행사 집중).
 func _plan_trip() -> Array:
 	_refresh_trip_pool()
 	var h := float(state["time_hours"])
@@ -4382,7 +4517,19 @@ func _plan_trip() -> Array:
 	var purpose := "shop"
 	var a: Dictionary = {}
 	var b: Dictionary = {}
-	if morning or (not evening and rng.randf() < 0.35):
+	var ev: Dictionary = state.get("active_event", {})
+	var ev_bid: int = int(ev.get("bid", -1)) if not ev.is_empty() else -1
+	if ev_bid >= 0 and _b_index.has(ev_bid) and rng.randf() < 0.22:
+		purpose = "event"
+		a = _pick("home")
+		if a.is_empty():
+			a = _pick("job")
+		b = _b_index[ev_bid]
+		if rng.randf() < 0.30:
+			var tmp := a
+			a = b
+			b = tmp
+	elif morning or (not evening and rng.randf() < 0.35):
 		purpose = "work"
 		a = _pick("home")
 		b = _pick("job", a.get("pos", Vector3.INF))
@@ -4401,7 +4548,7 @@ func _plan_trip() -> Array:
 	var to_n := ServiceFleet.node_of(self, b) if not b.is_empty() else -1
 	var from_bid: int = int(a.get("id", -1))
 	var to_bid: int = int(b.get("id", -1))
-	if outside:
+	if outside and purpose != "event":
 		var g: int = gates[rng.randi_range(0, gates.size() - 1)]
 		if purpose == "home" or rng.randf() < 0.5:
 			from_n = g
@@ -4429,9 +4576,10 @@ func _spawn_vehicle() -> bool:
 	var route := roads.find_route(a, b)
 	if not route["found"] or route["segments"].is_empty():
 		return false
+	var truck_p: float = 0.08 * (1.0 - float(state.get("freight_rail_share", 0.0)))
 	var v := {
 		"id": _next_v_id,
-		"is_truck": rng.randf() < 0.08,   # freight is carried by the cargo fleet
+		"is_truck": rng.randf() < truck_p,   # freight is shifted off roads by cargo rail & seaports
 		"lane": rng.randi_range(0, 2),
 		"color_idx": rng.randi_range(0, 8),
 		"nodes": route["nodes"],

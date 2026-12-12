@@ -3832,6 +3832,52 @@ func _parse_cli_screenshot_args() -> void:
 				cam.target = Vector3(cx - 175.0, 24.0, cz + 40.0)
 				cam.yaw_deg = 30.0; cam.pitch_deg = 38.0; cam.distance = 300.0
 				hud.select_tool_external("zoning")
+			"--preset=v124_trade_hubs":
+				sim.state["treasury"] = 2000000
+				sim.state["milestone"] = 8
+				var cz0: float = TerrainField.WORLD_CENTER + 620.0
+				var rx0: float = TerrainField.river_center_x(cz0)
+				# Place seaport on right riverbank facing river (-Z -> -X with yaw=+PI/2), cargo_rail inland, and airport beside them
+				var sp_pos := Vector3(rx0 + TerrainField.river_half_width(cz0) + 52.0, 0.0, cz0)
+				sp_pos.y = TerrainField.sample_height(sp_pos.x, sp_pos.z)
+				var cr_pos := Vector3(sp_pos.x + 92.0, 0.0, cz0 + 18.0)
+				cr_pos.y = TerrainField.sample_height(cr_pos.x, cr_pos.z)
+				var ap_pos := Vector3(sp_pos.x + 115.0, 0.0, cz0 - 110.0)
+				ap_pos.y = TerrainField.sample_height(ap_pos.x, ap_pos.z)
+				sim.place_service("seaport", sp_pos, PI * 0.5)
+				sim.place_service("cargo_rail", cr_pos, 0.0)
+				sim.place_service("airport", ap_pos, 0.0)
+				sim.run_tick(0.0)
+				renderer.refresh_icons(sim)
+				hud.refresh_telemetry(sim)
+				hud.select_tool_external("urban")
+				_on_tool_selected("select", "")
+				cam.target = Vector3(sp_pos.x + 65.0, sp_pos.y + 8.0, cz0 - 38.0)
+				cam.yaw_deg = 42.0; cam.pitch_deg = 32.0; cam.distance = 250.0
+			"--preset=v124_city_event":
+				sim.state["treasury"] = 2000000
+				sim.state["milestone"] = 8
+				sim.state["time_hours"] = 18.25
+				var bp_b: Dictionary = {}
+				for b in sim.buildings:
+					if b["type"] == "ballpark":
+						bp_b = b
+						break
+				if bp_b.is_empty():
+					var p0 := Vector3(TerrainField.WORLD_CENTER - 320.0, 0.0, TerrainField.WORLD_CENTER + 420.0)
+					p0.y = TerrainField.sample_height(p0.x, p0.z)
+					if sim.place_service("ballpark", p0, 0.0) and not sim.buildings.is_empty():
+						bp_b = sim.buildings[sim.buildings.size() - 1]
+				sim.trigger_city_event("ballpark")
+				sim.run_tick(0.0)
+				_light_mode = LightPreset.SUNSET
+				_apply_lighting()
+				renderer.refresh_icons(sim)
+				hud.refresh_telemetry(sim)
+				if not bp_b.is_empty():
+					hud.show_inspector(bp_b)
+					cam.target = bp_b["pos"] + Vector3(0.0, 18.0, 0.0)
+				cam.yaw_deg = 35.0; cam.pitch_deg = 26.0; cam.distance = 220.0
 	if cam.is_processing():
 		cam.snap_immediately()
 
