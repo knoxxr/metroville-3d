@@ -255,6 +255,10 @@ static func draw_icon(ci: CanvasItem, key: String, c: Vector2, r: float, col: Co
 		"plane":
 			# Top-down jet airliner silhouette
 			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.92], [0.16, -0.35], [0.92, 0.08], [0.92, 0.28], [0.16, 0.14], [0.14, 0.62], [0.46, 0.82], [0.46, 0.94], [0.0, 0.82], [-0.46, 0.94], [-0.46, 0.82], [-0.14, 0.62], [-0.16, 0.14], [-0.92, 0.28], [-0.92, 0.08], [-0.16, -0.35]]), col)
+		"person":
+			# Citizen head + shoulders silhouette
+			ci.draw_circle(c + Vector2(0.0, -0.46) * r, r * 0.34, col)
+			ci.draw_colored_polygon(_p(c, r, [[-0.68, 0.86], [-0.60, 0.24], [-0.34, 0.02], [0.34, 0.02], [0.60, 0.24], [0.68, 0.86]]), col)
 		"shield":
 			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.95], [0.8, -0.6], [0.65, 0.35], [0.0, 0.95], [-0.65, 0.35], [-0.8, -0.6]]), col)
 			ci.draw_colored_polygon(_p(c, r, [[0.0, -0.45], [0.18, 0.0], [0.0, 0.45], [-0.18, 0.0]]), Color(0, 0, 0, 0.4))

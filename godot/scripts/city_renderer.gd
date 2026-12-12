@@ -102,6 +102,8 @@ var _event_beam: MeshInstance3D = null
 var _event_ring: MeshInstance3D = null
 var _event_mat: StandardMaterial3D = null
 var _event_ring_mat: StandardMaterial3D = null
+var _sel_ring: MeshInstance3D = null
+var _dest_ring: MeshInstance3D = null
 
 # Forest bookkeeping (so trees can be cleared when roads/buildings arrive)
 var _tree_layers: Array = []      # Array of {"mm": MultiMesh, "group": int, "off": Vector3, "twist": float}
@@ -2110,17 +2112,28 @@ func respawn_pedestrians(net: RoadNetwork) -> void:
 		var t0 := rng.randf_range(0.08, 0.92)
 		# a mix of adults, children (smaller, quicker steps), elderly (slower) and people standing still
 		var kind := rng.randf()
+		var age_g := "adult" if kind < 0.72 else ("child" if kind < 0.86 else "elderly")
 		var sc := 1.0 if kind < 0.72 else (0.72 if kind < 0.86 else 0.95)
 		var spd := rng.randf_range(1.0, 1.6) * (1.0 if kind < 0.72 else (1.1 if kind < 0.86 else 0.7))
 		if rng.randf() < 0.1:
 			spd = 0.0
 		var shirt: Color = shirts[rng.randi_range(0, shirts.size() - 1)]
 		var phase := rng.randf()
-		_peds.append({"seg": seg["id"], "t": t0, "pos": net.sample_pos(seg, t0), "side": 1.0 if rng.randf() < 0.5 else -1.0,
-			"dir": 1.0 if rng.randf() < 0.5 else -1.0, "speed": spd, "lat": rng.randf_range(0.25, 0.85), "scale": sc * rng.randf_range(0.94, 1.06),
+		var side_v := 1.0 if rng.randf() < 0.5 else -1.0
+		var lat_v := rng.randf_range(0.25, 0.85)
+		var c0 := net.sample_pos(seg, t0)
+		var tan0 := net.sample_tangent(seg, t0)
+		var r0 := Vector3(-tan0.z, 0.0, tan0.x).normalized()
+		var sp0: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
+		var wp0 := c0 + r0 * side_v * (float(sp0["asphalt_w"]) * 0.5 + float(sp0["sidewalk_w"]) * lat_v)
+		if not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
+			wp0.y = RoadNetwork.deck_y(seg, c0, r0)
+		wp0.y += 0.32
+		_peds.append({"id": i + 1, "age_group": age_g, "seg": seg["id"], "t": t0, "pos": c0, "wpos": wp0, "side": side_v,
+			"dir": 1.0 if rng.randf() < 0.5 else -1.0, "speed": spd, "lat": lat_v, "scale": sc * rng.randf_range(0.94, 1.06),
 			"col": Color(shirt.r, shirt.g, shirt.b, phase), "pants": pants[rng.randi_range(0, pants.size() - 1)], "ph": phase * TAU})
 
-func update_ambient(dt: float, net: RoadNetwork) -> void:
+func update_ambient(dt: float, net: RoadNetwork, selected_ped_id: int = -1) -> void:
 	if gis_mode:
 		return
 	_anim_t += dt
@@ -2130,19 +2143,18 @@ func update_ambient(dt: float, net: RoadNetwork) -> void:
 	var cam_h := 9999.0
 	if cam != null:
 		cam_h = cam.global_position.y - TerrainField.sample_height(cam.global_position.x, cam.global_position.z)
-	# Pedestrians only matter up close
-	if cam_h > 520.0 or _peds.is_empty():
+	# Pedestrians only matter up close (unless a specific citizen is currently inspected/followed)
+	if (cam_h > 520.0 and selected_ped_id <= 0) or _peds.is_empty():
 		_ped_mm.visible_instance_count = 0
 	else:
 		var count := 0
-		# Only pedestrians near the camera are animated and drawn (they are invisible from further away);
-		# the rest keep their place until the camera comes close again
 		var cp: Vector3 = cam.global_position if cam != null else Vector3.ZERO
 		var cull_r := clampf(cam_h * 1.3 + 160.0, 240.0, 760.0)
 		var cull_r2 := cull_r * cull_r
 		for p in _peds:
+			var is_sel := selected_ped_id > 0 and int(p.get("id", -1)) == selected_ped_id
 			var lp: Vector3 = p["pos"]
-			if Vector2(lp.x - cp.x, lp.z - cp.z).length_squared() > cull_r2:
+			if not is_sel and Vector2(lp.x - cp.x, lp.z - cp.z).length_squared() > cull_r2:
 				continue
 			if not net.segments.has(p["seg"]):
 				continue
@@ -4224,6 +4236,87 @@ func clear_routes() -> void:
 	if _route_mesh != null and is_instance_valid(_route_mesh):
 		_route_mesh.queue_free()
 	_route_mesh = null
+	if _sel_ring != null and is_instance_valid(_sel_ring):
+		_sel_ring.queue_free()
+	_sel_ring = null
+	if _dest_ring != null and is_instance_valid(_dest_ring):
+		_dest_ring.queue_free()
+	_dest_ring = null
+
+func _make_ring_marker(inner_r: float, outer_r: float, col: Color, pos: Vector3) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = inner_r
+	tm.outer_radius = outer_r
+	tm.rings = 24
+	tm.ring_segments = 10
+	mi.mesh = tm
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = col
+	mat.render_priority = 5
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.position = pos
+	add_child(mi)
+	return mi
+
+func update_selection_ring(pos: Vector3) -> void:
+	if _sel_ring != null and is_instance_valid(_sel_ring) and pos != Vector3.INF:
+		_sel_ring.position = Vector3(pos.x, pos.y + 0.35, pos.z)
+
+# Draws a crisp Cities: Skylines-style single-entity path line (NO full-road yellow slab!)
+func show_entity_path(pts: PackedVector3Array, col: Color, entity_pos: Vector3, is_ped: bool = false) -> void:
+	clear_routes()
+	if entity_pos != Vector3.INF:
+		var ir := 0.85 if is_ped else 2.2
+		var or_ := 1.20 if is_ped else 2.75
+		_sel_ring = _make_ring_marker(ir, or_, Color(col.r, col.g, col.b, 0.92), Vector3(entity_pos.x, entity_pos.y + 0.35, entity_pos.z))
+	if pts.size() < 2:
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hw: float = 0.28 if is_ped else 0.50
+	var core_hw: float = 0.11 if is_ped else 0.18
+	var y_off: float = 0.55 if is_ped else 0.95
+	var added := 0
+	var outer_c := Color(col.r, col.g, col.b, 0.88)
+	var core_c := Color(minf(1.0, col.r + 0.45), minf(1.0, col.g + 0.45), minf(1.0, col.b + 0.45), 0.96)
+	for pass_i in range(2):
+		var w_now := hw if pass_i == 0 else core_hw
+		var y_now := y_off if pass_i == 0 else (y_off + 0.08)
+		st.set_color(outer_c if pass_i == 0 else core_c)
+		for i in range(pts.size() - 1):
+			var a := pts[i]
+			var b := pts[i + 1]
+			var d := Vector3(b.x - a.x, 0.0, b.z - a.z)
+			var l := d.length()
+			if l < 0.25:
+				continue
+			var r := Vector3(-d.z / l, 0.0, d.x / l) * w_now
+			var p0 := Vector3(a.x, a.y + y_now, a.z) - r
+			var p1 := Vector3(a.x, a.y + y_now, a.z) + r
+			var p2 := Vector3(b.x, b.y + y_now, b.z) - r
+			var p3 := Vector3(b.x, b.y + y_now, b.z) + r
+			st.add_vertex(p0); st.add_vertex(p2); st.add_vertex(p1)
+			st.add_vertex(p1); st.add_vertex(p2); st.add_vertex(p3)
+			added += 1
+	if added > 0:
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.vertex_color_use_as_albedo = true
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat.render_priority = 4
+		_route_mesh = MeshInstance3D.new()
+		_route_mesh.name = "EntityPathLine"
+		_route_mesh.mesh = st.commit()
+		_route_mesh.material_override = mat
+		_route_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(_route_mesh)
+		var end_p := pts[pts.size() - 1]
+		_dest_ring = _make_ring_marker(1.0 if is_ped else 1.8, 1.55 if is_ped else 2.6, Color(1.0, 0.92, 0.35, 0.90), Vector3(end_p.x, end_p.y + y_off, end_p.z))
 
 # Draws active trip routes (Array of {"kind", "segs", "color"}) as a single batched glowing ribbon mesh
 func show_routes(sim: CitySimulation, trips: Array, highlight_seg: int = -1) -> void:
@@ -4309,6 +4402,34 @@ func vehicle_visual_pos(sim: CitySimulation, vid: int) -> Vector3:
 		return (_veh_vis[vid] as Array)[0]
 	var v := sim.find_vehicle(vid)
 	return v["pos"] if not v.is_empty() else Vector3.INF
+
+func find_pedestrian(pid: int) -> Dictionary:
+	for p in _peds:
+		if int(p.get("id", -1)) == pid:
+			return p
+	return {}
+
+# Ray-vs-sphere picking against visible sidewalk pedestrians
+func pick_pedestrian(ray_origin: Vector3, ray_dir: Vector3, max_dist: float = 540.0) -> Dictionary:
+	if _peds.is_empty():
+		return {}
+	var best: Dictionary = {}
+	var best_t := max_dist
+	for p in _peds:
+		var wp: Vector3 = p.get("wpos", Vector3.INF)
+		if wp == Vector3.INF:
+			continue
+		var center := wp + Vector3(0.0, 0.95, 0.0)
+		var oc := center - ray_origin
+		var proj := oc.dot(ray_dir)
+		if proj < 1.5 or proj > best_t:
+			continue
+		var r := 2.0 + proj * 0.013
+		var d2 := oc.length_squared() - proj * proj
+		if d2 <= r * r:
+			best_t = proj
+			best = p
+	return best
 
 # Ray-vs-sphere picking against live vehicles (uses smoothed rendered positions)
 func pick_vehicle(sim: CitySimulation, ray_origin: Vector3, ray_dir: Vector3, max_dist: float = 1600.0) -> Dictionary:

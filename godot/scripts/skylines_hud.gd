@@ -37,6 +37,8 @@ signal ui_clicked
 signal inspector_closed
 signal building_routes_toggled(bid: int, show: bool)
 signal vehicle_follow_toggled(vid: int, on: bool)
+signal citizen_follow_toggled(pid: int, on: bool)
+signal focus_building_requested(bid: int)
 signal road_oneway_requested(sid: int)
 signal road_bulldoze_requested(sid: int)
 signal transit_line_focus_requested(pos: Vector3)
@@ -355,6 +357,27 @@ func show_road_inspector(seg: Dictionary, routes_info: Dictionary) -> void:
 	_insp.visible = true
 	_refresh_road_inspector(seg, routes_info)
 
+var _insp_citizen: Dictionary = {}
+var _insp_cit_home_bid: int = -1
+var _insp_cit_dest_bid: int = -1
+
+func show_citizen_inspector(p: Dictionary, following: bool = false) -> void:
+	if p.is_empty():
+		close_inspector()
+		return
+	_insp_mode = "citizen"
+	_inspected_id = int(p.get("id", -1))
+	_insp_citizen = p
+	_insp_following = following
+	_insp_routes_on = false
+	_insp.visible = true
+	_refresh_citizen_inspector(p)
+
+func set_citizen_following(on: bool) -> void:
+	_insp_following = on
+	if _insp_mode == "citizen" and _insp.visible and not _insp_citizen.is_empty():
+		_refresh_citizen_inspector(_insp_citizen)
+
 func set_vehicle_following(on: bool) -> void:
 	_insp_following = on
 	if _insp_mode == "vehicle" and _insp.visible and _sim != null:
@@ -366,6 +389,9 @@ func close_inspector() -> void:
 	var was := _insp != null and _insp.visible
 	_insp_mode = ""
 	_inspected_id = -1
+	_insp_citizen = {}
+	_insp_cit_home_bid = -1
+	_insp_cit_dest_bid = -1
 	_insp_routes_on = false
 	_insp_following = false
 	if _insp != null:
@@ -455,6 +481,11 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 				close_inspector()
 			else:
 				_refresh_vehicle_inspector(v)
+		elif _insp_mode == "citizen":
+			if _insp_citizen.is_empty():
+				close_inspector()
+			else:
+				_refresh_citizen_inspector(_insp_citizen)
 		elif _insp_mode == "road":
 			if not sim.roads.segments.has(_inspected_id):
 				close_inspector()
@@ -2553,6 +2584,11 @@ func _build_inspector() -> void:
 			vehicle_follow_toggled.emit(_inspected_id, _insp_following)
 			_style_btn(_insp_extra, ACCENT if _insp_following else BTN_BG)
 			_insp_extra.text = "추적 해제" if _insp_following else "카메라 추적"
+		elif _insp_mode == "citizen" and _inspected_id > 0:
+			_insp_following = not _insp_following
+			citizen_follow_toggled.emit(_inspected_id, _insp_following)
+			_style_btn(_insp_extra, ACCENT if _insp_following else BTN_BG)
+			_insp_extra.text = "추적 해제" if _insp_following else "카메라 추적"
 		elif _insp_mode == "road" and _inspected_id > 0:
 			road_oneway_requested.emit(_inspected_id)
 	)
@@ -2562,6 +2598,10 @@ func _build_inspector() -> void:
 	_insp_hist.focus_mode = Control.FOCUS_NONE
 	_style_btn(_insp_hist, BTN_BG)
 	_insp_hist.pressed.connect(func():
+		if _insp_mode == "citizen":
+			if _insp_cit_home_bid > 0:
+				focus_building_requested.emit(_insp_cit_home_bid)
+			return
 		var b := _sim.get_building(_inspected_id)
 		if not b.is_empty():
 			b["historical"] = not b["historical"]
@@ -2575,6 +2615,10 @@ func _build_inspector() -> void:
 	_style_btn(_insp_reloc, Color(0.16, 0.36, 0.56))
 	_insp_reloc.tooltip_text = "건설비의 20% 비용으로 이 시설을 다른 위치로 옮깁니다"
 	_insp_reloc.pressed.connect(func():
+		if _insp_mode == "citizen":
+			if _insp_cit_dest_bid > 0:
+				focus_building_requested.emit(_insp_cit_dest_bid)
+			return
 		if _insp_mode == "building" and _inspected_id > 0:
 			var bid := _inspected_id
 			close_inspector()
@@ -2769,7 +2813,10 @@ func _refresh_vehicle_inspector(v: Dictionary) -> void:
 		lines.append("출발: %s" % info["origin"])
 	if str(info["dest"]) != "":
 		lines.append("도착: %s" % info["dest"])
-	lines.append("현재 속도: 약 %d km/h · 경로 길이 %s" % [int(info["speed_kmh"]), ("%.1f km" % (float(info["route_m"]) / 1000.0)) if int(info["route_m"]) >= 1000 else ("%dm" % int(info["route_m"]))])
+	var rem_m: int = int(info.get("remain_m", info["route_m"]))
+	var rem_s: String = ("%.1f km" % (float(rem_m) / 1000.0)) if rem_m >= 1000 else ("%dm" % rem_m)
+	var tot_s: String = ("%.1f km" % (float(info["route_m"]) / 1000.0)) if int(info["route_m"]) >= 1000 else ("%dm" % int(info["route_m"]))
+	lines.append("현재 속도: 약 %d km/h · 남은 경로 %s (전체 %s)" % [int(info["speed_kmh"]), rem_s, tot_s])
 	if _insp_following:
 		lines.append("카메라 추적 중 (이동/WASD·Esc로 해제)")
 	_insp_stats.text = "\n".join(lines)
@@ -2778,6 +2825,43 @@ func _refresh_vehicle_inspector(v: Dictionary) -> void:
 	_style_btn(_insp_extra, ACCENT if _insp_following else BTN_BG)
 	_insp_hist.visible = false
 	_insp_reloc.visible = false
+	_insp_del.visible = false
+
+func _refresh_citizen_inspector(p: Dictionary) -> void:
+	if _sim == null:
+		return
+	var info := _sim.citizen_summary(p)
+	_insp_title.text = "%s  (%d세)" % [str(info["name"]), int(info["age"])]
+	var col: Color = info.get("color", Color(0.24, 0.94, 0.64))
+	_insp_icon.set_icon("person", Color(col.r, col.g, col.b, 1.0))
+	_insp_lvl.text = "%s · %s · 행복도 %d%%" % [str(info["role"]), str(info["activity"]), int(info["happiness"])]
+	_insp_bar.visible = true
+	_insp_bar.value = float(info["happiness"])
+	var lines: Array[String] = [
+		"학력: %s · 보행 속도 약 %d km/h" % [str(info["edu"]), int(info["speed_kmh"])],
+		"거주지: %s" % str(info["home"]),
+		"%s: %s" % ["학교" if str(info["age_group"]) == "child" else ("활동지" if str(info["age_group"]) == "elderly" else "직장"), str(info["work"])],
+		"목적지: %s%s" % [str(info["dest"]), (" (약 %dm)" % int(info["dist_m"])) if int(info["dist_m"]) > 0 else ""],
+		"💬 \"%s\"" % str(info["mood"])
+	]
+	if _insp_following:
+		lines.append("카메라 추적 중 (이동/WASD·Esc로 해제)")
+	_insp_stats.text = "\n".join(lines)
+	_insp_extra.visible = true
+	_insp_extra.text = "추적 해제" if _insp_following else "카메라 추적"
+	_style_btn(_insp_extra, ACCENT if _insp_following else BTN_BG)
+	_insp_cit_home_bid = int(info.get("home_bid", -1))
+	_insp_cit_dest_bid = int(info.get("dest_bid", -1))
+	_insp_hist.visible = _insp_cit_home_bid > 0
+	if _insp_hist.visible:
+		_insp_hist.text = "집 보기"
+		_insp_hist.tooltip_text = "이 시민의 거주지 건물로 카메라 이동"
+		_style_btn(_insp_hist, BTN_BG)
+	_insp_reloc.visible = _insp_cit_dest_bid > 0 and _insp_cit_dest_bid != _insp_cit_home_bid
+	if _insp_reloc.visible:
+		_insp_reloc.text = "목적지 보기"
+		_insp_reloc.tooltip_text = "이 시민의 목적지 건물로 카메라 이동"
+		_style_btn(_insp_reloc, Color(0.16, 0.36, 0.56))
 	_insp_del.visible = false
 
 func _refresh_road_inspector(seg: Dictionary, routes_info: Dictionary) -> void:

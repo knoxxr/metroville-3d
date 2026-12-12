@@ -78,9 +78,10 @@ var _active_touch_idx: int = -1
 var _hover_world := Vector3.ZERO
 var _hover_valid: bool = false
 
-# Stage 3: vehicle follow-cam & traffic routes 3D overlay
+# Stage 3: vehicle/citizen follow-cam & traffic routes 3D overlay
 var _follow_veh_id: int = -1
-var _route_mode: String = ""      # "" | "road" | "building" | "vehicle"
+var _follow_ped_id: int = -1
+var _route_mode: String = ""      # "" | "road" | "building" | "vehicle" | "citizen"
 var _route_id: int = -1
 var _route_refresh_t: float = 0.0
 var _relocate_bid: int = -1
@@ -198,7 +199,7 @@ func _ready() -> void:
 			undo.single("건물 철거", _rect_at(bb["pos"], 30.0), func(): return sim.bulldoze_by_id(bid))
 	)
 	hud.undo_requested.connect(_undo)
-	cam.user_panned.connect(func(): if _follow_veh_id > 0: _stop_follow(false))
+	cam.user_panned.connect(func(): if _follow_veh_id > 0 or _follow_ped_id > 0: _stop_follow(false))
 	hud.inspector_closed.connect(func(): _stop_follow(false); _clear_route_view())
 	hud.building_routes_toggled.connect(func(bid, show): _set_building_routes(bid, show))
 	hud.vehicle_follow_toggled.connect(func(vid, on):
@@ -206,6 +207,17 @@ func _ready() -> void:
 			_start_follow(vid)
 		else:
 			_stop_follow(false)
+	)
+	hud.citizen_follow_toggled.connect(func(pid, on):
+		if on:
+			_start_follow_citizen(pid)
+		else:
+			_stop_follow(false)
+	)
+	hud.focus_building_requested.connect(func(bid):
+		var fb := sim.get_building(bid)
+		if not fb.is_empty():
+			_focus_event(fb["pos"], bid)
 	)
 	hud.road_oneway_requested.connect(func(sid):
 		if not sim.roads.segments.has(sid):
@@ -579,6 +591,17 @@ func _select_vehicle(v: Dictionary) -> void:
 	hud.show_vehicle_inspector(v, false)
 	_refresh_route_view()
 
+func _select_citizen(p: Dictionary) -> void:
+	_stop_follow(false)
+	var pid := int(p.get("id", -1))
+	if pid <= 0:
+		return
+	_route_mode = "citizen"
+	_route_id = pid
+	_route_refresh_t = 0.0
+	hud.show_citizen_inspector(p, false)
+	_refresh_route_view()
+
 func _select_road(sid: int) -> void:
 	if not sim.roads.segments.has(sid):
 		return
@@ -610,6 +633,7 @@ func _start_follow(vid: int) -> void:
 		hud.toast("차량을 찾을 수 없습니다")
 		hud.set_vehicle_following(false)
 		return
+	_follow_ped_id = -1
 	_follow_veh_id = vid
 	hud.set_vehicle_following(true)
 	var vp := renderer.vehicle_visual_pos(sim, vid)
@@ -618,13 +642,34 @@ func _start_follow(vid: int) -> void:
 	cam.distance = clampf(cam.distance, 35.0, 120.0)
 	cam.pitch_deg = clampf(cam.pitch_deg, 18.0, 42.0)
 
-func _stop_follow(notify: bool) -> void:
-	if _follow_veh_id <= 0:
+func _start_follow_citizen(pid: int) -> void:
+	var p := renderer.find_pedestrian(pid)
+	if p.is_empty():
+		hud.toast("시민을 찾을 수 없습니다")
+		hud.set_citizen_following(false)
 		return
 	_follow_veh_id = -1
-	hud.set_vehicle_following(false)
+	_follow_ped_id = pid
+	hud.set_citizen_following(true)
+	var wp: Vector3 = p.get("wpos", p.get("pos", Vector3.INF))
+	if wp != Vector3.INF:
+		cam.target = wp + Vector3(0, 1.4, 0)
+	cam.distance = clampf(cam.distance, 20.0, 65.0)
+	cam.pitch_deg = clampf(cam.pitch_deg, 20.0, 42.0)
+
+func _stop_follow(notify: bool) -> void:
+	var was_veh := _follow_veh_id > 0
+	var was_ped := _follow_ped_id > 0
+	if not was_veh and not was_ped:
+		return
+	_follow_veh_id = -1
+	_follow_ped_id = -1
+	if was_veh:
+		hud.set_vehicle_following(false)
+	if was_ped:
+		hud.set_citizen_following(false)
 	if notify:
-		hud.toast("차량 추적 해제")
+		hud.toast("시민 추적 해제" if was_ped else "차량 추적 해제")
 
 func _clear_route_view() -> void:
 	_route_mode = ""
@@ -656,7 +701,15 @@ func _refresh_route_view() -> void:
 				_clear_route_view()
 				return
 			var s := sim.vehicle_summary(v)
-			renderer.show_routes(sim, [{"kind": s["kind"], "segs": s["segs"], "color": s["color"]}], int(v.get("seg_id", -1)))
+			var path := sim.vehicle_remaining_path(v)
+			renderer.show_entity_path(path["pts"], s["color"], renderer.vehicle_visual_pos(sim, _route_id), false)
+		"citizen":
+			var p := renderer.find_pedestrian(_route_id)
+			if p.is_empty():
+				_clear_route_view()
+				return
+			var path := sim.citizen_walking_path(p)
+			renderer.show_entity_path(path["pts"], Color(0.24, 0.94, 0.64), p.get("wpos", p.get("pos", Vector3.INF)), true)
 
 # ---------------------------------------------------------------------------
 # Tools
@@ -975,12 +1028,27 @@ func _process(delta: float) -> void:
 			var vp := renderer.vehicle_visual_pos(sim, _follow_veh_id)
 			if vp != Vector3.INF:
 				cam.target = vp + Vector3(0, 2.0, 0)
+	var sel_ped_id: int = _follow_ped_id if _follow_ped_id > 0 else (_route_id if _route_mode == "citizen" else -1)
+	renderer.update_ambient(delta * maxf(_speed_mult, 0.0), sim.roads, sel_ped_id)
+	if _follow_ped_id > 0:
+		var fp := renderer.find_pedestrian(_follow_ped_id)
+		if fp.is_empty():
+			_stop_follow(false)
+		else:
+			var wp: Vector3 = fp.get("wpos", fp.get("pos", Vector3.INF))
+			if wp != Vector3.INF:
+				cam.target = wp + Vector3(0, 1.4, 0)
+	if _route_mode == "vehicle" and _route_id > 0:
+		renderer.update_selection_ring(renderer.vehicle_visual_pos(sim, _route_id))
+	elif _route_mode == "citizen" and _route_id > 0:
+		var cp_sel := renderer.find_pedestrian(_route_id)
+		if not cp_sel.is_empty():
+			renderer.update_selection_ring(cp_sel.get("wpos", cp_sel.get("pos", Vector3.INF)))
 	if _route_mode != "":
 		_route_refresh_t += delta
-		if _route_refresh_t >= 0.5:
+		if _route_refresh_t >= 0.45:
 			_route_refresh_t = 0.0
 			_refresh_route_view()
-	renderer.update_ambient(delta * maxf(_speed_mult, 0.0), sim.roads)
 	pt = _pmark("ambient", pt)
 	_vis_hours = fmod(_vis_hours + delta * _speed_mult * 24.0 / 480.0, 24.0)
 	_cloud_t += delta * 0.004 * (0.5 + _speed_mult)
@@ -1701,7 +1769,7 @@ func _cancel_action() -> bool:
 	elif _tool != "" and _tool != "inspect":
 		hud.reset_tools()
 		hud.show_inspector({})
-	elif _follow_veh_id > 0:
+	elif _follow_veh_id > 0 or _follow_ped_id > 0:
 		_stop_follow(true)
 	elif hud.inspector_open():
 		hud.show_inspector({})
@@ -1865,31 +1933,36 @@ func _unhandled_input(event: InputEvent) -> void:
 					return
 				var from := cam.project_ray_origin(mb.position)
 				var dir := cam.project_ray_normal(mb.position)
-				var veh := renderer.pick_vehicle(sim, from, dir)
-				if not veh.is_empty():
-					_select_vehicle(veh)
+				var cam_h := cam.global_position.y - TerrainField.sample_height(cam.global_position.x, cam.global_position.z)
+				var ped: Dictionary = renderer.pick_pedestrian(from, dir) if cam_h <= 520.0 else {}
+				if not ped.is_empty():
+					_select_citizen(ped)
 				else:
-					var b := _pick_building(mb.position)
-					if not b.is_empty():
-						_stop_follow(false)
-						_clear_route_view()
-						hud.show_inspector(b)
+					var veh := renderer.pick_vehicle(sim, from, dir)
+					if not veh.is_empty():
+						_select_vehicle(veh)
 					else:
-						var gh := _raycast_ground(mb.position)
-						var picked_road := false
-						if gh["hit"]:
-							var on := sim.roads.nearest_on_segments(gh["pos"], 14.0)
-							if not on.is_empty():
-								var seg: Dictionary = sim.roads.segments[on["seg_id"]]
-								if float(on["dist"]) <= RoadNetwork.half_total_width(seg["type"]) + 3.0:
-									_select_road(int(on["seg_id"]))
-									picked_road = true
-						if not picked_road:
+						var b := _pick_building(mb.position)
+						if not b.is_empty():
 							_stop_follow(false)
 							_clear_route_view()
-							hud.close_inspector()
-							if gh["hit"] and sim.districts.at(gh["pos"]) > 0:
-								hud.show_district(sim.districts.at(gh["pos"]))
+							hud.show_inspector(b)
+						else:
+							var gh := _raycast_ground(mb.position)
+							var picked_road := false
+							if gh["hit"]:
+								var on := sim.roads.nearest_on_segments(gh["pos"], 14.0)
+								if not on.is_empty():
+									var seg: Dictionary = sim.roads.segments[on["seg_id"]]
+									if float(on["dist"]) <= RoadNetwork.half_total_width(seg["type"]) + 3.0:
+										_select_road(int(on["seg_id"]))
+										picked_road = true
+							if not picked_road:
+								_stop_follow(false)
+								_clear_route_view()
+								hud.close_inspector()
+								if gh["hit"] and sim.districts.at(gh["pos"]) > 0:
+									hud.show_district(sim.districts.at(gh["pos"]))
 			return
 		var hit := _raycast_ground(mb.position)
 		if not hit["hit"]:
@@ -3878,6 +3951,39 @@ func _parse_cli_screenshot_args() -> void:
 					hud.show_inspector(bp_b)
 					cam.target = bp_b["pos"] + Vector3(0.0, 18.0, 0.0)
 				cam.yaw_deg = 35.0; cam.pitch_deg = 26.0; cam.distance = 220.0
+			"--preset=v125_vehicle_path":
+				sim.step_frame(0.5, 1.0)
+				renderer.sync_vehicles(sim)
+				var pick_v: Dictionary = {}
+				for v in sim.vehicles:
+					if (v.get("segs", []) as Array).size() >= 4:
+						pick_v = v
+						break
+				if pick_v.is_empty() and not sim.vehicles.is_empty():
+					pick_v = sim.vehicles[0]
+				if not pick_v.is_empty():
+					_select_vehicle(pick_v)
+					var vp := renderer.vehicle_visual_pos(sim, int(pick_v["id"]))
+					cam.target = vp + Vector3(0.0, 3.0, 0.0)
+					cam.yaw_deg = 25.0; cam.pitch_deg = 54.0; cam.distance = 185.0
+			"--preset=v125_citizen_inspector":
+				sim.state["time_hours"] = 8.4
+				renderer.update_ambient(0.1, sim.roads)
+				var pick_p: Dictionary = {}
+				for p in renderer._peds:
+					if float(p.get("speed", 0.0)) > 0.5:
+						pick_p = p
+						break
+				if pick_p.is_empty() and not renderer._peds.is_empty():
+					pick_p = renderer._peds[0]
+				if not pick_p.is_empty():
+					var wp: Vector3 = pick_p.get("wpos", pick_p["pos"])
+					cam.target = wp + Vector3(0.0, 1.4, 0.0)
+					cam.yaw_deg = 32.0; cam.pitch_deg = 26.0; cam.distance = 36.0
+					cam.snap_immediately()
+					renderer.update_ambient(0.1, sim.roads, int(pick_p["id"]))
+					_select_citizen(pick_p)
+					hud.refresh_telemetry(sim)
 	if cam.is_processing():
 		cam.snap_immediately()
 

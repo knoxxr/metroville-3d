@@ -4839,7 +4839,7 @@ func vehicle_summary(v: Dictionary) -> Dictionary:
 		if v.get("is_truck", false):
 			kind = "cargo"
 		var tp: String = str(v.get("trip", ""))
-		purpose = {"work": "출근 통행", "home": "퇴근 귀가", "shop": "쇼핑 · 외출", "regional": "광역 시외 통행"}.get(tp, "시내 주행")
+		purpose = {"work": "출근 통행", "home": "퇴근 귀가", "shop": "쇼핑 · 외출", "regional": "광역 시외 통행", "event": "🎉 행사장 방문 이동"}.get(tp, "시내 주행")
 		origin = _place_label(int(v.get("from_bid", -1)))
 		dest = _place_label(int(v.get("to_bid", -1)))
 	var seg_id := int(v.get("seg_id", -1))
@@ -4852,11 +4852,254 @@ func vehicle_summary(v: Dictionary) -> Dictionary:
 		spd_kmh = int(round(sp_ms * 3.6))
 	var segs: Array = v.get("segs", [])
 	var dist_m := 0.0
-	for sid in segs:
+	var remain_m := 0.0
+	var cur_idx: int = clampi(int(v.get("idx", 0)), 0, maxi(0, segs.size() - 1))
+	var cur_t: float = clampf(float(v.get("t", 0.0)), 0.0, 1.0)
+	for i in range(segs.size()):
+		var sid: int = int(segs[i])
 		if roads.segments.has(sid):
-			dist_m += float(roads.segments[sid]["length"])
+			var slen: float = float(roads.segments[sid]["length"])
+			dist_m += slen
+			if i == cur_idx:
+				remain_m += slen * (1.0 - cur_t)
+			elif i > cur_idx:
+				remain_m += slen
 	return {"id": int(v["id"]), "kind": kind, "title": title, "purpose": purpose, "origin": origin, "dest": dest,
-		"speed_kmh": spd_kmh, "route_m": int(dist_m), "segs": segs, "color": ROUTE_COLORS.get(kind, ROUTE_COLORS["commute"])}
+		"speed_kmh": spd_kmh, "route_m": int(dist_m), "remain_m": int(round(remain_m)), "segs": segs,
+		"color": ROUTE_COLORS.get(kind, ROUTE_COLORS["commute"])}
+
+# Exact lane-following remaining polyline from a live vehicle's current position to its destination
+func vehicle_remaining_path(v: Dictionary) -> Dictionary:
+	var pts := PackedVector3Array()
+	var segs: Array = v.get("segs", [])
+	if segs.is_empty():
+		return {"pts": pts, "remain_m": 0}
+	var nodes: Array = v.get("nodes", [])
+	var is_bus: bool = v.has("bus_line")
+	var start_idx: int = clampi(int(v.get("idx", 0)), 0, segs.size() - 1)
+	var t0: float = clampf(float(v.get("t", 0.0)), 0.0, 1.0)
+	var ln: int = -1 if is_bus else int(v.get("lane", 0))
+	var total_steps: int = segs.size() if is_bus else (segs.size() - start_idx)
+	var remain_m := 0.0
+	var last_p := Vector3.INF
+	for step_i in range(total_steps):
+		var k: int = (start_idx + step_i) % segs.size()
+		var sid: int = int(segs[k])
+		if not roads.segments.has(sid):
+			continue
+		var seg: Dictionary = roads.segments[sid]
+		var slen: float = maxf(1.0, float(seg["length"]))
+		var fwd: bool = bool(v.get("forward", true)) if step_i == 0 else (int(seg["start_id"]) == int(nodes[k]) if k < nodes.size() else true)
+		var u0: float = t0 if step_i == 0 else 0.0
+		var seg_ln: int = ln
+		if not is_bus and int(seg.get("oneway", 0)) != 0 and int(v.get("id", 0)) % 2 == 1:
+			seg_ln += 8
+		remain_m += slen * (1.0 - u0)
+		var samples: int = clampi(int(ceil(slen * (1.0 - u0) / 8.0)), 3, 40)
+		for j in range(samples + 1):
+			var u: float = lerpf(u0, 1.0, float(j) / float(samples))
+			var p: Vector3 = roads.lane_pose_fast(seg, u, fwd, seg_ln)["pos"]
+			if last_p == Vector3.INF or p.distance_squared_to(last_p) > 0.35:
+				pts.append(p)
+				last_p = p
+	return {"pts": pts, "remain_m": int(round(remain_m))}
+
+# ---------------------------------------------------------------------------
+# Citizen (Pedestrian) profile & live walking route (Cities: Skylines style)
+# ---------------------------------------------------------------------------
+const CITIZEN_SURNAMES := ["김", "이", "박", "최", "정", "강", "조", "윤", "장", "임", "한", "오", "서", "신", "권", "황", "안", "송", "류", "전"]
+const CITIZEN_GIVEN := ["민준", "서연", "지훈", "하은", "수빈", "도윤", "지우", "현우", "서아", "민서", "예준", "지민",
+	"유진", "현준", "도현", "수아", "시우", "하윤", "지호", "채원", "준서", "지안", "건우", "예린"]
+
+func _nearest_building_matching(pos: Vector3, max_r: float, pred: Callable) -> Dictionary:
+	var best: Dictionary = {}
+	var best_d2 := max_r * max_r
+	for b in buildings_near(pos, max_r):
+		if b["status"] != "active":
+			continue
+		if not pred.call(b):
+			continue
+		var bp: Vector3 = b["pos"]
+		var d2 := (bp.x - pos.x) * (bp.x - pos.x) + (bp.z - pos.z) * (bp.z - pos.z)
+		if d2 < best_d2:
+			best_d2 = d2
+			best = b
+	return best
+
+func _ensure_citizen_profile(p: Dictionary) -> void:
+	if p.has("name"):
+		return
+	var pid: int = maxi(1, int(p.get("id", 1)))
+	var h1: int = (pid * 2654435761) & 0x7FFFFFFF
+	var h2: int = (pid * 1597334677) & 0x7FFFFFFF
+	var age_g: String = str(p.get("age_group", "adult"))
+	var age: int = 8 + (h1 % 6) if age_g == "child" else ((66 + (h1 % 16)) if age_g == "elderly" else (22 + (h1 % 36)))
+	var edu_r: float = float(h2 % 1000) / 1000.0
+	var edu_s := "고등"
+	if age_g == "child":
+		edu_s = "초등 재학"
+	elif edu_r < float(state.get("edu_high", 0.15)):
+		edu_s = "대졸"
+	elif edu_r < float(state.get("edu_high", 0.15)) + float(state.get("edu_well", 0.25)):
+		edu_s = "고졸"
+	elif edu_r < float(state.get("edu_high", 0.15)) + float(state.get("edu_well", 0.25)) + float(state.get("edu_basic", 0.35)):
+		edu_s = "중·초등"
+	else:
+		edu_s = "기초"
+	var pos: Vector3 = p.get("wpos", p.get("pos", Vector3.ZERO))
+	var home_b := _nearest_building_matching(pos, 750.0, func(b: Dictionary) -> bool: return int(b.get("residents", 0)) > 0)
+	var work_b: Dictionary = {}
+	if age_g == "child":
+		work_b = _nearest_building_matching(pos, 900.0, func(b: Dictionary) -> bool: return b["type"] in ["school", "library", "university"])
+	elif age_g == "elderly":
+		work_b = _nearest_building_matching(pos, 900.0, func(b: Dictionary) -> bool: return b["type"] in ["welfare", "park", "plaza", "community", "hospital"])
+	else:
+		work_b = _nearest_building_matching(pos, 900.0, func(b: Dictionary) -> bool: return int(b.get("jobs", 0)) > 0 and not is_res_type(b["type"]))
+	var shop_b := _nearest_building_matching(pos, 750.0, func(b: Dictionary) -> bool: return is_com_type(b["type"]) or b["type"] in ["market", "park", "plaza", "metro_station"])
+	p["name"] = CITIZEN_SURNAMES[h1 % CITIZEN_SURNAMES.size()] + CITIZEN_GIVEN[h2 % CITIZEN_GIVEN.size()]
+	p["age"] = age
+	p["edu"] = edu_s
+	p["home_bid"] = int(home_b.get("id", -1))
+	p["work_bid"] = int(work_b.get("id", -1))
+	p["shop_bid"] = int(shop_b.get("id", -1))
+
+func citizen_summary(p: Dictionary) -> Dictionary:
+	_ensure_citizen_profile(p)
+	var pid: int = int(p.get("id", 1))
+	var age: int = int(p.get("age", 30))
+	var age_g: String = str(p.get("age_group", "adult"))
+	var role := "어린이 · 학생" if age_g == "child" else ("어르신 · 은퇴자" if age_g == "elderly" else "성인 · 직장인")
+	var pos: Vector3 = p.get("wpos", p.get("pos", Vector3.ZERO))
+	var h := float(state.get("time_hours", 12.0))
+	var spd := float(p.get("speed", 1.2))
+	var home_bid: int = int(p.get("home_bid", -1))
+	var work_bid: int = int(p.get("work_bid", -1))
+	var shop_bid: int = int(p.get("shop_bid", -1))
+	var dest_bid := -1
+	var activity := "도보 이동 중"
+	var act_ev: Dictionary = state.get("active_event", {})
+	var park_v := sample_map("park", pos)
+	var transit_v := transit_access(pos)
+	if spd <= 0.01:
+		activity = "대중교통 대기 중" if transit_v > 0.45 else "거리에서 휴식 · 대화 중"
+		dest_bid = shop_bid if shop_bid > 0 else home_bid
+	elif not act_ev.is_empty() and (pid % 4 == 0):
+		dest_bid = int(act_ev.get("bid", -1))
+		activity = "🎉 행사 관람 이동 중 (%s)" % str(act_ev.get("title", "")).split("·")[0].strip_edges()
+	elif h >= 6.5 and h < 10.0:
+		if age_g == "child":
+			activity = "등교 중"; dest_bid = work_bid
+		elif age_g == "elderly":
+			activity = "아침 산책 · 외출 중"; dest_bid = work_bid if work_bid > 0 else shop_bid
+		else:
+			activity = "출근 이동 중"; dest_bid = work_bid
+	elif h >= 16.5 and h < 20.5:
+		activity = "하교 · 귀가 중" if age_g == "child" else ("저녁 산책 · 귀가 중" if age_g == "elderly" else "퇴근 귀가 중")
+		dest_bid = home_bid
+	elif h >= 20.5 or h < 6.5:
+		activity = "야간 귀가 중"
+		dest_bid = home_bid
+	else:
+		if age_g == "child":
+			activity = "방과 후 활동 이동 중"; dest_bid = shop_bid if shop_bid > 0 else work_bid
+		elif age_g == "elderly":
+			activity = "복지관 · 장보기 이동 중"; dest_bid = work_bid if work_bid > 0 else shop_bid
+		elif pid % 3 == 0:
+			activity = "공원 산책 · 여가 중"; dest_bid = shop_bid
+		else:
+			activity = "장보기 · 외근 이동 중"; dest_bid = shop_bid if shop_bid > 0 else work_bid
+	if dest_bid <= 0 or not _b_index.has(dest_bid):
+		dest_bid = home_bid if _b_index.has(home_bid) else (work_bid if _b_index.has(work_bid) else shop_bid)
+	var pm := float(state.get("pm25", 25.0))
+	var happy := clampf(float(state.get("happiness", 0.72)) + minf(0.12, park_v * 0.12) + minf(0.08, transit_v * 0.08) - clampf((pm - 40.0) * 0.003, 0.0, 0.15), 0.15, 0.99)
+	var mood := "오늘 도시 분위기가 활기차고 쾌적하네요!"
+	if not act_ev.is_empty() and dest_bid == int(act_ev.get("bid", -1)):
+		mood = "행사가 열린다고 해서 기대하며 가는 길이에요!"
+	elif pm >= 65.0:
+		mood = "초미세먼지가 심해서 마스크를 꼭 챙겼어요."
+	elif float(state.get("rain", 0.0)) > 0.3:
+		mood = "비가 내려서 발걸음을 서두르고 있어요."
+	elif park_v > 0.55:
+		mood = "주변에 녹지와 공원이 많아 걷기 참 좋아요!"
+	elif transit_v > 0.65:
+		mood = "지하철과 버스가 가까워 이동이 편리합니다."
+	elif float(state.get("pir", 8.0)) > 12.0 and age_g == "adult":
+		mood = "집값이 조금 부담되지만 일자리가 많아 만족해요."
+	var home_label := _place_label(home_bid) if home_bid > 0 and _b_index.has(home_bid) else "한빛시 주거지"
+	var work_label := _place_label(work_bid) if work_bid > 0 and _b_index.has(work_bid) else ("인근 학교" if age_g == "child" else ("지역 커뮤니티" if age_g == "elderly" else "시내 업무지구"))
+	var dest_label := _place_label(dest_bid) if dest_bid > 0 and _b_index.has(dest_bid) else "인근 거리"
+	var dist_m := 0
+	if dest_bid > 0 and _b_index.has(dest_bid):
+		var db: Dictionary = _b_index[dest_bid]
+		dist_m = int(round(Vector2((db["pos"] as Vector3).x - pos.x, (db["pos"] as Vector3).z - pos.z).length()))
+	return {
+		"id": pid, "name": str(p["name"]), "age": age, "age_group": age_g, "role": role, "edu": str(p["edu"]),
+		"activity": activity, "home_bid": home_bid, "work_bid": work_bid, "dest_bid": dest_bid,
+		"home": home_label, "work": work_label, "dest": dest_label, "dist_m": dist_m,
+		"happiness": int(round(happy * 100.0)), "mood": mood, "speed_kmh": int(round(spd * 3.6)),
+		"color": p.get("col", Color(0.24, 0.94, 0.64))
+	}
+
+# Sidewalk walking polyline from a pedestrian's live position along their heading / toward destination
+func citizen_walking_path(p: Dictionary) -> Dictionary:
+	var pts := PackedVector3Array()
+	var seg_id: int = int(p.get("seg", -1))
+	if not roads.segments.has(seg_id):
+		return {"pts": pts, "remain_m": 0}
+	var seg: Dictionary = roads.segments[seg_id]
+	var spec: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
+	var side: float = float(p.get("side", 1.0))
+	var lat: float = float(p.get("lat", 0.5))
+	var dir_f: float = float(p.get("dir", 1.0))
+	var t0: float = clampf(float(p.get("t", 0.5)), 0.0, 1.0)
+	var t_end: float = 0.96 if dir_f > 0.0 else 0.04
+	var sw_off: float = (float(spec["asphalt_w"]) * 0.5 + float(spec["sidewalk_w"]) * lat) * side
+	var remain_m: float = absf(t_end - t0) * float(seg["length"])
+	var n0: int = clampi(int(ceil(remain_m / 6.0)), 3, 28)
+	for j in range(n0 + 1):
+		var u: float = lerpf(t0, t_end, float(j) / float(n0))
+		var c := roads.sample_pos(seg, u)
+		var tv := roads.sample_tangent(seg, u)
+		var r := Vector3(-tv.z, 0.0, tv.x).normalized()
+		var wp := c + r * sw_off
+		if not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
+			wp.y = RoadNetwork.deck_y(seg, c, r)
+		pts.append(wp)
+	# If the citizen has a destination building, extend their sidewalk preview along the shortest road path (up to 5 segments)
+	var info := citizen_summary(p)
+	var dest_bid: int = int(info.get("dest_bid", -1))
+	if dest_bid > 0 and _b_index.has(dest_bid):
+		var from_n: int = int(seg["end_id"]) if dir_f > 0.0 else int(seg["start_id"])
+		var to_n: int = ServiceFleet.node_of(self, _b_index[dest_bid])
+		if from_n >= 0 and to_n >= 0 and from_n != to_n:
+			var route := roads.find_route(from_n, to_n)
+			if bool(route.get("found", false)):
+				var rsegs: Array = route["segments"]
+				var rnodes: Array = route["nodes"]
+				var max_s := mini(rsegs.size(), 5)
+				for si in range(max_s):
+					var rsid: int = int(rsegs[si])
+					if rsid == seg_id or not roads.segments.has(rsid):
+						continue
+					var rsg: Dictionary = roads.segments[rsid]
+					var rsp: Dictionary = RoadNetwork.ROAD_SPECS[rsg["type"]]
+					var fwd: bool = int(rsg["start_id"]) == int(rnodes[si])
+					var roff: float = (float(rsp["asphalt_w"]) * 0.5 + float(rsp["sidewalk_w"]) * 0.55) * (1.0 if fwd else -1.0)
+					var rlen: float = float(rsg["length"])
+					remain_m += rlen
+					var rn: int = clampi(int(ceil(rlen / 8.0)), 3, 24)
+					for j in range(1, rn + 1):
+						var u: float = float(j) / float(rn)
+						if not fwd:
+							u = 1.0 - u
+						var c := roads.sample_pos(rsg, u)
+						var tv := roads.sample_tangent(rsg, u)
+						var r := Vector3(-tv.z, 0.0, tv.x).normalized()
+						var wp := c + r * roff
+						if not rsg["is_bridge"] and int(rsg.get("elev", 0)) == 0:
+							wp.y = RoadNetwork.deck_y(rsg, c, r)
+						pts.append(wp)
+	return {"pts": pts, "remain_m": int(round(remain_m))}
 
 # Live trips passing through road segment `sid` (for Traffic Routes view + road inspector)
 func routes_for_segment(sid: int, max_routes: int = 36) -> Dictionary:

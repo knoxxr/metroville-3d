@@ -1124,5 +1124,41 @@ func city_simulator_lab() -> void:
 		and pk_ev == "퇴근 첨두" and str(rt_ev.get("btype", "")) == "airport" and rt_ev.get("color", null) is Color,
 		"pow=%.1f->%.1f tour=%d->%d peak=%s rt=%s" % [pow_pre, pow_ev, tour_pre, tour_ev, pk_ev, str(rt_ev.get("btype", ""))])
 
+	# 16) Single-vehicle remaining path line (no full-road highlight) (v1.25.0)
+	var test_v: Dictionary = {}
+	for v in sim_tr.vehicles:
+		if (v.get("segs", []) as Array).size() >= 3:
+			test_v = v
+			break
+	var v_sum := sim_tr.vehicle_summary(test_v) if not test_v.is_empty() else {}
+	var v_path := sim_tr.vehicle_remaining_path(test_v) if not test_v.is_empty() else {"pts": PackedVector3Array(), "remain_m": 0}
+	var v_pts: PackedVector3Array = v_path["pts"]
+	check("routes.single_vehicle_remaining_path",
+		not test_v.is_empty() and v_pts.size() >= 6
+		and int(v_path["remain_m"]) > 0 and int(v_path["remain_m"]) <= int(v_sum["route_m"]) + 2,
+		"pts=%d rem=%dm tot=%dm" % [v_pts.size(), int(v_path["remain_m"]), int(v_sum.get("route_m", 0))])
+
+	# 17) Citizen (pedestrian) selection, status profile & sidewalk walking route (v1.25.0)
+	var rend_c := CityRenderer.new()
+	rend_c.ped_cap = 120
+	rend_c.respawn_pedestrians(sim_tr.roads)
+	var pick_ok := false
+	var c_info := {}
+	var c_path := {"pts": PackedVector3Array(), "remain_m": 0}
+	if not rend_c._peds.is_empty():
+		var p0: Dictionary = rend_c._peds[0]
+		var wp0: Vector3 = p0["wpos"]
+		var hit_p := rend_c.pick_pedestrian(wp0 + Vector3(0.0, 12.0, 12.0), (wp0 + Vector3(0.0, 0.95, 0.0) - (wp0 + Vector3(0.0, 12.0, 12.0))).normalized())
+		pick_ok = not hit_p.is_empty() and int(hit_p["id"]) == int(p0["id"])
+		c_info = sim_tr.citizen_summary(p0)
+		c_path = sim_tr.citizen_walking_path(p0)
+	rend_c.free()
+	check("citizens.select_and_walking_profile",
+		pick_ok and str(c_info.get("name", "")) != "" and int(c_info.get("age", 0)) >= 7
+		and str(c_info.get("activity", "")) != "" and str(c_info.get("mood", "")) != ""
+		and (c_path["pts"] as PackedVector3Array).size() >= 3,
+		"pick=%s name=%s age=%d act=%s pts=%d" % [str(pick_ok), str(c_info.get("name", "")), int(c_info.get("age", 0)), str(c_info.get("activity", "")), (c_path["pts"] as PackedVector3Array).size()])
+
+
 
 
